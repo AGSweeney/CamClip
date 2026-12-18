@@ -1,0 +1,1921 @@
+\chapter{How CamClip Works: The Arrangement}\label{ch:arrangement}
+
+This chapter tells how CamClip calculates a region operation. All region operations use one machine: a planar
+arrangement of line and arc edges. The chapter gives the parts of that machine in the order in which they run. It
+starts with the frame of the operation, the curves and the pieces. Then it gives the box tree, the contacts between two
+pieces, and the noding step that makes the edges. It ends with the proofs of noding, what stays open, and the labels of
+the faces and the extraction of the result.
+
+Noding uses exact predicates, weighted vertex cells, struts and owner moves. Its drawings are planar by
+construction, and it has no round, no repair and no fallback. Sections~\ref{sec:ch09-propagate}
+to~\ref{sec:ch09-driver} describe the faces, the labels, the extraction and the driver as the code does them.
+Section~\ref{sec:ch09-tests6} gives what their tests measure, section~\ref{sec:ch09-open6} the limits of
+\code{makeRegion}, and section~\ref{sec:ch09-open7} the limits of the booleans (chapter~\ref{ch:booleans}), which run
+on the same machine.
+
+The chapter describes internal code in \file{src/}. The names in it are in the namespace \code{camclip::detail}. They
+are not part of the public interface, and a program must not use them. They are given here so that you can read the
+code and the test reports.
+
+\section{One Machine for Every Region Operation}\label{sec:ch09-machine}
+
+Every region operation is the same three steps:
+\begin{enumerate}
+\item \textbf{Build} a planar arrangement of line and arc edges. Equal curves are joined into curve classes. Every
+  common point of two pieces is calculated exactly. The vertices own cells, and each piece is cut into edges where it
+  passes through the cells. Near-coincident inputs are merged where Theorem 11 applies: an input segment within
+  $3\tol/2$ of a chain of segments of lower rank that have not moved, where the part of the chain between the points
+  nearest to the segment's ends is also within $3\tol/2$ of the segment, rides only on edges of lower rank near it. An edge carries the sum of the winding contributions of the segments that it carries.
+\item \textbf{Label} every face with integer winding numbers, one for each operand.
+\item \textbf{Select} faces with a predicate on the labels. Read the result off the arrangement: the edges between a
+  selected and an unselected face, chained into simple loops, with the hole tree from the adjacency of the faces.
+\end{enumerate}
+
+Only two things change from one operation to the next: the edges that go in, and the predicate that selects the
+faces. Table~\ref{tab:ch09-machine} gives them for each operation.
+
+\begin{table}[htbp]
+\centering
+\caption{What each region operation puts into the arrangement, and which faces it keeps.}
+\label{tab:ch09-machine}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}LP{3.9cm}@{}}
+\toprule
+Operation & Edges put in & Face predicate \\
+\midrule
+Boolean, \code{makeRegion} & The loops of the subject and the clip, each edge with its winding delta. & The fill rule on
+  each winding number, then the set operation. \\
+Offset, round joins & One closed raw curve for each source loop: an offset edge for each segment, a join arc for each
+  convex vertex, trims and covered chords at the concave vertices. & ``Covered'' or ``clear'', voted by the edges with
+  one distance query for each result edge. \\
+Miter and square offset & The round result, plus one corner polygon for each convex vertex. & Union (grow) or
+  difference (shrink). \\
+Open path with round ends, band & The same raw pieces on the two sides, and half-turn caps. & As for an offset. \\
+Sweep of a shape along a path & The shape at the start of the path, plus the positive pieces of the front faces of
+  the patch of each pair of a shape segment and a path segment. & Winding number at least 1. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/boolean.h}, \file{offset.h}, \file{sweep.h}}
+\end{table}
+
+Thus CamClip has one tolerance, one noding routine and one output routine. When a defect is repaired in one of them,
+it is repaired for all operations. A test that sends coincident arcs through the boolean entry also tests offsets and
+sweeps, because these operations make coincident arcs by construction.
+
+Open paths against a region do not use an arrangement. Each segment is split at its contacts with the boundary of the
+region, and each piece is located (chapter~\ref{ch:clip}). That code uses the contact kernel
+(section~\ref{sec:ch09-contacts}). Noding does not use the contact kernel. It has its own exact kernel
+(section~\ref{sec:ch09-exact}).
+
+Table~\ref{tab:ch09-modules} gives the files of the machine.
+
+\begin{table}[htbp]
+\centering
+\caption{The files of the arrangement machine.}
+\label{tab:ch09-modules}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}L@{}}
+\toprule
+File & Content \\
+\midrule
+\file{src/arr/arrangement.h} & The internal types: curve, owner, vertex, edge, arrangement. \\
+\file{src/geom/curve.h} & Supporting curves in the curvature form; signed distance \code{sd}. \\
+\file{src/kernel/contacts.h} & The contacts of two pieces. \\
+\file{src/index/boxtree.h} & The packed Hilbert R-tree. \\
+\file{src/arr/exact.h}, \file{exact.cpp} & The exact kernel of noding: the predicates X1 to X11. \\
+\file{src/arr/noding.h}, \file{normalize.cpp}, \file{weld.cpp}, \file{pieces.cpp}, \file{struts.cpp},
+  \file{noding.cpp}, \file{cells.cpp}, \file{merge.cpp}, \file{moves.cpp} & Noding: from the input paths to edges
+  whose drawings are planar, with the contract K1 to K12. \\
+\file{src/arr/drawing.cpp}, \file{rotation.cpp} & The exact drawing of an edge, and the rotation system. \\
+\file{src/arr/workspace.h} & The memory of one thread. \\
+\file{src/arr/topology.h}, \file{label.cpp}, \file{extract.cpp}, \file{driver.cpp}; the fans of
+  \file{rotation.cpp} & Faces, labels by propagation and by ray sums, the checks C2 to C5, extraction with the I1
+  repair of the output, the driver of the attempts. \\
+\file{src/boolean/boolean.cpp} & \code{makeRegion}: the fill rules as face selections. The booleans,
+  \code{unite} of a list, \code{intersectionArea}, \code{overlaps}, the $\tol$ of an operation and the safe results. \\
+\file{src/boolean/fastpath.h}, \file{fastpath.cpp} & The fast path of the booleans on regions, with its proof. \\
+\file{src/clip/clip\_ref.h}, \file{clip\_ref.cpp} & \code{clipOpenRef}: the reference \code{clipOpen} on the
+  arrangement, for the tests (P20). \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr}, \file{src/boolean}, \file{src/clip}}
+\end{table}
+
+\section{The Frame of an Operation}\label{sec:ch09-frame}
+
+Chapter~\ref{ch:tolerance} gives the numeric model for the user. This section gives the parts that the arrangement
+uses.
+
+An operation first finds the joint bounding box of all its input, with the extremes of the arcs. From that box it
+calculates the size $M$, the tolerance $\tol$ and the origin:
+\begin{itemize}
+\item $M$ is half the diagonal of the box, rounded up to a power of two. The decision is exact.
+\item $\tol$ is the rule of equation~\eqref{eq:ch04-rule}: $M \cdot 2^{-32}$ near the origin, and at least
+  $32\,\mathrm{ulp}(X)$ far from it. A caller's \code{Options::eps} is used down to the floor. A value below the floor is
+  raised to the floor.
+\item The origin is the centre of the box. The operation subtracts it from all points and works in this local frame.
+\end{itemize}
+
+The round trip $(x - o) + o$ is not exact in doubles. Thus the operation keeps a table of the original input points.
+A vertex whose representative is an input point remembers its row in that table. The output copies the row, bit for
+bit. Only points that CamClip calculated are translated back.
+
+All lengths of noding are fixed multiples of $\tol$ (table~\ref{tab:ch09-constants}). In this chapter, a length
+without a unit is in units of $\tol$.
+
+\begin{table}[htbp]
+\centering
+\caption{The constants of the arrangement. They are all derived from $\tol$.}
+\label{tab:ch09-constants}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}P{3.0cm}L@{}}
+\toprule
+Name & Value & Meaning \\
+\midrule
+Weld radius & $\tol/2$ & An input point or a calculated point within this distance of a vertex is that vertex. Any
+  two vertices are farther apart (R1). \\
+Cell radius $\rho$ & $11\tol/16$ & The radius of the cell of a vertex (section~\ref{sec:ch09-cells}). \\
+Separation & $\tol/4 - \tol \cdot 2^{-48}$ & The least distance of a vertex from the drawing of an edge that does not
+  end at it (K6). \\
+Rounding $\eta$ & $\tol/45$ & The largest move of a calculated point when it is rounded to the nearest double. \\
+Weight quantum $q$ & $\tol^2 \cdot 2^{-96}$ & The unit of the weights of the vertices (section~\ref{sec:ch09-weights}).
+  \\
+Strut reach $\delta_M$ & $3\tol/2$ & The reach of a strut, and the distance of a copy that is proven to merge
+  (section~\ref{sec:ch09-struts}). \\
+Move radius $R$ & $4\tol$ & An input segment moves only onto edges within this distance of itself
+  (section~\ref{sec:ch09-moves}). \\
+Contact residual & $\tol/8$ & The contact kernel only (clip): the largest distance of a calculated contact from either
+  curve. \\
+Radius cap $R_{\max}$ & $\tol \cdot 2^{44}$ & The largest radius that stays an arc. A larger arc is changed to chords on
+  entry. \\
+All-pairs limit & 48 pieces & Below this count, noding tests all pairs and does not build the tree. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/options.h}; \file{src/arr/noding.h} (\code{NodingOptions})}
+\end{table}
+
+\section{The Internal Types}\label{sec:ch09-types}
+
+The file \file{src/arr/arrangement.h} holds the contract of the kernel. Listing~\ref{lst:ch09-types} shows its main
+types.
+
+\begin{lstlisting}[caption={The arrangement types (abridged).},label={lst:ch09-types}]
+namespace camclip { namespace detail {
+
+enum Role : std::uint8_t { Boundary, Open, OffsetPiece, Connector, Strut };
+
+struct Vertex {
+    Point        p;          // local frame; fixed once created
+    std::int64_t j;          // weight index: the weight is j eps^2 2^-96
+    std::int32_t orig;       // row in the table of original input points, -1 if computed
+    std::uint8_t cls;        // 0 input point, 1 constructed, 2 crossing, 3 strut end
+};
+
+struct XBreak {              // an exact point on the boundary of a cell
+    std::int32_t u;          // the other vertex of a bisector
+    std::int8_t  kind;       // piece start, piece end, disc, or bisector
+    std::int8_t  index;      // the root of the condition on the piece
+};
+
+struct Edge {                // a sub-edge of a walk, v0 -> v1 along its piece
+    std::int32_t v0, v1;     // v0 != v1
+    std::int32_t curve;      // its curve class
+    std::int32_t piece;      // the piece that carries its curve part
+    XBreak       b, a;       // the joints: b on the cell of v0, a on the cell of v1
+    std::int32_t key;        // the least rank of its owners
+    std::int32_t owner;      // head of the owner list
+    std::int16_t dw[2];      // winding delta per channel, from its right to its left
+    std::uint8_t flags;      // EdgeRemoved
+};
+}}
+\end{lstlisting}
+\src{\file{src/arr/arrangement.h}}
+
+The important properties are these:
+\begin{itemize}
+\item A \term{vertex} never moves after it is made. Its class tells where it came from: an input point (class 0), a
+  constructed point such as an x-extreme of a circle (class 1), a crossing of two pieces (class 2), or the far end of
+  a strut (class 3). Its weight index \code{j} sets its weight (section~\ref{sec:ch09-weights}).
+\item An \term{edge} runs from \code{v0} to \code{v1} along its piece. The order is not the $(x, y)$ order. The edge
+  stores no parameter and no drawing of doubles. Its \term{drawing} is exact, and the function \code{edgePrims}
+  makes it when a caller asks for it (section~\ref{sec:ch09-drawings}).
+\item An \term{owner} is one input segment, or one strut, that an edge carries. Each owner has a channel (the operand,
+  0 or 1), a direction \code{dir} ($+1$ if the input runs from \code{v0} to \code{v1}) and a role.
+\item \code{dw[c]} is the sum of \code{dir} over the owners in channel $c$ whose role is neither \code{Open} nor
+  \code{Strut}. The region of a counter-clockwise loop is on the left of its direction. Thus, when you cross an edge
+  from its right to its left, the winding number changes by \code{dw}: $\wind_{\text{left}} = \wind_{\text{right}} +
+  \code{dw}$. The two sides are \code{SideRight} and \code{SideLeft}.
+\item The flag \code{EdgeRemoved} marks an edge that the clean-up or a move removed. The edge stays in the table, and
+  each later step skips it.
+\end{itemize}
+
+The structure \code{Curve} stays in the file. It is the curvature form for measuring (section~\ref{sec:ch09-pieces}).
+Noding does not fill \code{Arrangement::curve}. The offsets put each element of the raw curve into noding
+with the role \code{OffsetPiece}, so that noding removes no edge of the raw curve. The role \code{Connector}
+is not used. The role \code{Strut} is for the struts of noding
+(section~\ref{sec:ch09-struts}). A strut has direction 0, is in no channel, and adds nothing to \code{dw}.
+
+\section{Curves and Pieces}\label{sec:ch09-pieces}
+
+\subsection{Two Forms of a Curve}
+
+Each segment of the normalised input, $(\vecn{a}, \vecn{b}, \bulge)$, has two forms of its curve. Each form has one
+use.
+
+The \term{exact curve} is for topology. It is the line through $\vecn{a}$ and $\vecn{b}$, or the circle through them
+with that bulge:
+\begin{equation}
+\vecn{c} = \frac{\vecn{a} + \vecn{b}}{2} + k\,(\vecn{b} - \vecn{a})^{\perp}, \qquad k = \frac{1 - \bulge^2}{4\bulge},
+\qquad r^2 = \frac{\abs{\vecn{b} - \vecn{a}}^2 (1 + \bulge^2)^2}{16\,\bulge^2}.
+\label{eq:ch09-exactcurve}
+\end{equation}
+The centre and the squared radius are rational in the three doubles. Every topological decision of noding is made on
+the exact curve, by the kernel of section~\ref{sec:ch09-exact}.
+
+The \term{curvature form} is for measuring. It is an anchor $\vecn{a}$, the unit tangent $\vecn{t}$ at the anchor, and
+the signed curvature $k$: 0 for a line, $+1/r$ for a counter-clockwise arc and $-1/r$ for a clockwise arc. The signed
+distance $\code{sd}(\vecn{p})$ of a point from the curve is positive on the right of the curve's direction.
+Chapter~\ref{ch:numerics} gives its formula and tells why it keeps its digits for any radius. The contact kernel, the
+clip and the queries use \code{sd}. A curve that is made from another curve (the offset of a segment, a moved copy in a
+sweep) refers to its base curve and stores the signed offset $D$. Its signed distance is $\code{sd}_{\text{base}}
+(\vecn{p}) - D$. An offset arc keeps the exact centre of its base, and an offset line keeps the exact normal of its base.
+
+\subsection{Curve Classes}
+
+Two segments can lie on one exact curve: a pocket wall drawn twice, or the two halves of a circle. They must not be
+compared as two curves, because two equal curves have no finite set of common points. Thus noding joins them into one
+\term{curve class} before it looks for crossings.
+
+Two segments join when their boxes meet and their exact curves are equal. A class is a connected set of this relation.
+For lines, both ends of one segment must lie on the line of the other (X11). For circles, the kernel must find one curve
+(X1). A class carries its \term{owner intervals}: the segments on it, each with its interval and its direction along
+the class. Segments given by the same three doubles, or reversed, join the least of their copies first. Thus 32,767
+copies of a square need no quadratic number of pairs: they are noded in 0.25~s.
+
+Two segments of one curve in different classes meet at most in common ends. Those ends are piece ends of both classes,
+so the crossing pass can skip a pair of one curve.
+
+\subsection{Pieces}
+
+A class is cut into \term{pieces}:
+\begin{itemize}
+\item at every end of an owner interval;
+\item at each exact x-extreme $(c_x \mp r, c_y)$ of its circle that lies strictly inside the union of its owner
+  intervals.
+\end{itemize}
+An x-extreme is rounded to the nearest double and welded as a constructed vertex (class 1). A piece is thus a vertical
+segment, a segment strictly monotone in $x$, or an arc inside one half of its circle. It turns through at most half a
+turn. Every segment is the union of the pieces that it owns, in order along it. Figure~\ref{fig:ch09-monotone} shows
+the cut of an arc at an x-extreme.
+
+A piece is an \term{upper arc} (the centre is below the piece) or a \term{lower arc} (the centre is above the piece),
+or a line. Moving towards $+x$, a clockwise arc is the upper half of its circle, and a counter-clockwise arc is the
+lower half.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.05]
+  % Left: an arc of 110 degrees that passes the leftmost point of its circle.
+  \begin{scope}
+    \draw[constr] (0,0) circle[radius=2];
+    \node[vtx,fill=construct,label={[font=\footnotesize,text=construct]below right:$\vecn{c}$}] at (0,0) {};
+    \draw[constr] (-2,-2.4) -- (-2,2.4);
+    \draw[boundary,dirmark=0.55] (120:2) arc[start angle=120,end angle=180,radius=2];
+    \draw[offsetpath,dirmark=0.55] (180:2) arc[start angle=180,end angle=230,radius=2];
+    \node[vtx] at (120:2) {};
+    \node[vtx] at (230:2) {};
+    \node[vtx,fill=offsetline,minimum size=4pt] at (180:2) {};
+    \draw[constr] (0,0) -- (180:2);
+    \node[font=\footnotesize,anchor=east,align=right] at (-2.1,0.05) {cut point\\$(c_x - r,\ c_y)$};
+    \node[font=\footnotesize,text=regionline,anchor=west,align=left] at (-1.62,0.95) {upper arc\\(centre below)};
+    \node[font=\footnotesize,text=offsetline,anchor=west,align=left] at (-1.55,-0.95) {lower arc\\(centre above)};
+    \node[font=\footnotesize,text=construct,anchor=south] at (-2,2.4) {vertical tangent};
+    \node[font=\small\bfseries\sffamily] at (0,-2.9) {(a) Two pieces};
+  \end{scope}
+  % Right: an arc that has no x extreme inside it.
+  \begin{scope}[xshift=6.2cm]
+    \draw[constr] (0,0) circle[radius=2];
+    \node[vtx,fill=construct] at (0,0) {};
+    \draw[boundary,dirmark=0.55] (20:2) arc[start angle=20,end angle=110,radius=2];
+    \node[vtx] at (20:2) {};
+    \node[vtx] at (110:2) {};
+    \node[vtx,fill=white,draw=construct] at (0:2) {};
+    \node[vtx,fill=white,draw=construct] at (180:2) {};
+    \node[font=\footnotesize,text=regionline,anchor=south west] at (65:2.05) {one upper arc};
+    \node[font=\footnotesize,text=construct,align=left,anchor=west] at (2.1,-0.35) {x extremes\\not on the arc};
+    \node[font=\small\bfseries\sffamily] at (0,-2.9) {(b) One piece};
+  \end{scope}
+\end{tikzpicture}
+\caption{The x-monotone cut. (a) A counter-clockwise arc from $120^\circ$ to $230^\circ$ contains the leftmost point
+of its circle. It is cut there into an upper arc and a lower arc. The cut point is rounded to the nearest double and
+welded as a constructed vertex (class 1). (b) An arc from $20^\circ$ to $110^\circ$ contains neither the leftmost nor
+the rightmost point. It is one piece.}
+\label{fig:ch09-monotone}
+\end{figure}
+
+\src{\file{src/arr/pieces.cpp} (\code{buildClasses}, \code{resolvePieceEnds})}
+
+The cuts depend on the axes. Thus a turn of the input by a quarter turn is not a symmetry of noding. A circle of two
+half arcs from $(-3, 0)$ to $(3, 0)$ and back has its x-extremes at its input points and gets 2 vertices. Turned a
+quarter turn, its x-extremes lie inside both segments, and it gets 4 vertices. The tests check each
+orientation on its own. A scale by a power of two is a symmetry (section~\ref{sec:ch09-proofs}).
+
+\subsection{Input Points Are Welded First}
+
+The input points are the distinct points of the normalised input. Each one is welded once, in the order of its first
+row, before any other point (section~\ref{sec:ch09-weld}). Thus all rows of one point get one vertex, and a closed loop
+is closed by its structure, before any geometry is compared. An input path all of whose pieces stay in one cell keeps
+no edge. Noding counts it as a collapsed path, and the report adds it to \code{droppedSlivers}.
+
+The box of a piece holds the piece. The box tree needs this (section~\ref{sec:ch09-boxtree}).
+
+\section{The Box Tree}\label{sec:ch09-boxtree}
+
+One spatial structure serves the whole library: the class \code{BoxTree} in \file{src/index/boxtree.h}. It is a static
+packed R-tree:
+\begin{itemize}
+\item The fan-out is 16.
+\item The leaves are in the order of the Hilbert code of the box centre, 16 bits for each axis, radix sorted.
+\item Each level is a flat array of boxes. The box of a node is the union of the boxes below it, formed with
+  \code{min} and \code{max}, which do not round.
+\item The build is $O(n)$ after the sort. There is no insertion.
+\item The queries are iterative, with a fixed stack, and allocate nothing.
+\end{itemize}
+
+A uniform grid was not chosen. The digitised drawings mix steps of 0.1~mm with long frame lines, and a long line in a
+fine grid is the quadratic case.
+
+The tree stores boxes only. An item is a number from 0 to \code{size()}~$-$~1: the position of its box in the
+array given to \code{build()}. The caller knows what the item is: a piece in noding, a segment in a \code{Locator}.
+Queries that need the geometry of an item take a callback for it. Table~\ref{tab:ch09-queries} gives the queries.
+
+\begin{table}[htbp]
+\centering
+\caption{The queries of the box tree.}
+\label{tab:ch09-queries}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.2cm}L@{}}
+\toprule
+Query & Result \\
+\midrule
+\code{overlaps(box, f)} & Every item with \code{meet(box(item), box)}. \\
+\code{selfJoin(grow, f)} & Every pair $a < b$ whose boxes, each grown by \code{grow}, meet. Each pair once. \\
+\code{column(x, f)} & Every item whose box contains $x$ in its x range. For the ray crossing sums. \\
+\code{nearest(p, cutoff, dist)} & The item with the smallest \code{dist(item)}; ties go to the smallest item number.
+  Items farther than \code{cutoff} are not reported. \\
+\code{anyCloser(p, limit, hint, dist)} & True as soon as one item has \code{dist(item)} $<$ \code{limit}. The items
+  \code{hint}~$-$~1, \code{hint} and \code{hint}~+~1 are tried first. The answer does not depend on \code{hint}. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/index/boxtree.h}}
+\end{table}
+
+\subsection{Results Are Defined by Comparisons}
+
+The header defines each result by two comparisons in doubles:
+\begin{align}
+\code{meet}(A, B) &\iff A_{x\min} \le B_{x\max} \wedge B_{x\min} \le A_{x\max} \wedge A_{y\min} \le B_{y\max}
+  \wedge B_{y\min} \le A_{y\max}, \label{eq:ch09-meet}\\
+\code{grown}(A, g) &= \{A_{x\min} - g,\ A_{y\min} - g,\ A_{x\max} + g,\ A_{y\max} + g\}. \label{eq:ch09-grown}
+\end{align}
+Thus the statement ``every query equals brute force'' is exact. It is not true only up to a tolerance. The tests
+check it bit for bit.
+
+The tree prunes a subtree only when no item in it can pass the test. \code{meet}, \code{grown} and the column test are
+monotone under containment, also with rounding. For \code{nearest} and \code{anyCloser}, the distances are compared
+squared, so that a node costs no square root. A subtree is skipped only on a lower bound that is rounded down:
+\begin{equation}
+\code{lowerSquare}(\vecn{p}, B) = (d_x^2 + d_y^2)(1 - 2^{-48}), \qquad
+\code{upperSquare}(d) = d^2 (1 + 2^{-48}) + 8\,u_{\min},
+\label{eq:ch09-prune}
+\end{equation}
+where $d_x$ and $d_y$ are the gaps from $\vecn{p}$ to the box and $u_{\min}$ is the smallest subnormal double.
+\code{lowerSquare} is never above the true squared distance to the box. \code{upperSquare} is never below $d^2$.
+\code{nearest} skips a node when \code{lowerSquare} $>$ \code{upperSquare(best)}; \code{anyCloser} skips it when
+\code{lowerSquare} $\ge$ \code{upperSquare(limit)}. An infinite upper square proves nothing.
+
+The callback \code{dist(item)} must return a distance that is never below the distance to the box of the item. The
+query module widens the box of each segment by $2^{-40}$ of its largest coordinate for this reason.
+
+\subsection{Callbacks}
+
+Each query has a form with a function pointer and a context, implemented in \file{boxtree.cpp}, and a template form
+that takes any callable. Listing~\ref{lst:ch09-selfjoin} shows how noding finds its candidate pairs with the
+template form.
+
+\begin{lstlisting}[caption={Candidate pairs from the box tree, as in \code{crossingPass}.},label={lst:ch09-selfjoin}]
+ws.xtree.build(ws.xbox);
+ws.xtree.selfJoin(eps, [&ws](std::int32_t a, std::int32_t b) {
+    ws.xpairs.emplace_back(std::min(a, b), std::max(a, b));
+});
+std::sort(ws.xpairs.begin(), ws.xpairs.end());
+\end{lstlisting}
+\src{\file{src/arr/noding.cpp} (\code{crossingPass})}
+
+The pairs are sorted. Thus the tree and the all-pairs loop give the same list, and the result does not depend on the
+order in which the tree reports the pairs. The check N2.8 makes the construction both ways and compares the two bit
+for bit: 0 differences over \num{19258} compared runs.
+
+\subsection{Measured Cost}
+
+Table~\ref{tab:ch09-treecost} gives the times of test B3.8 on \file{bird1}, a digitised outline of 18,684 segments,
+in the guarantee report. Each value is the fastest of 5 runs (build) or 3 runs (queries).
+
+\begin{table}[htbp]
+\centering
+\caption{Box tree times on \file{bird1} (test B3.8).}
+\label{tab:ch09-treecost}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Work & Measured & Budget \\
+\midrule
+Build & 0.36 ms & 2.0 ms \\
+100,000 \code{nearest} queries & 93.6 ms & 200 ms \\
+100,000 \code{anyCloser} queries at a tool radius & 23.7 ms & 53.6 ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Contacts between Two Pieces}\label{sec:ch09-contacts}
+
+The function \code{contacts(A, B, eps)} in \file{src/kernel/contacts.h} tells where two pieces meet. A piece is a line
+segment or an arc of at most half a turn. It is the part $[s_0, s_1]$ of a supporting curve, in arc lengths. The type
+\code{ContactPiece} holds the curve table (so that \code{sd} goes through bases), the curve id, the two end points, the
+vertex ids of the ends (or $-1$) and an id that orders the pair.
+
+The clip of open paths uses this kernel (chapter~\ref{ch:clip}). Noding takes no vertex from it: the exact crossing
+pass finds every common point of two pieces (section~\ref{sec:ch09-crossings}).
+
+The function is evaluated once for each pair. It is symmetric: the pair is put in a fixed order (by id, then by the
+data) before any arithmetic. Thus \code{contacts(B, A)} is \code{contacts(A, B)} with the roles exchanged, bit for
+bit, with the same order of the list.
+
+\subsection{What a Contact Is}
+
+The result \code{ContactResult} holds up to 6 contacts (four ends and two interior points) and up to 3 overlaps.
+Table~\ref{tab:ch09-contacts} gives the kinds. Figure~\ref{fig:ch09-contacts} shows them.
+
+\begin{table}[htbp]
+\centering
+\caption{The kinds of contact.}
+\label{tab:ch09-contacts}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.6cm}L@{}}
+\toprule
+Kind & Meaning \\
+\midrule
+\code{End} & An end point of one piece lies within $\tol$ of the other piece's curve, and on the other piece. The
+  point is the end point itself, bit for bit. Nothing new is made. \\
+\code{Cross} & A calculated crossing of the two curves. Its residual must be at most $\tol/8$. \\
+\code{Touch} & A calculated point where the curves come within $\tol$ of each other and do not cross by more than
+  $\tol$. The point is the middle of the closest pair of points of the two curves. Its residual must be at most
+  $g/2 + \tol/8$, where $g$ is the gap. \\
+Overlap & A stretch of A between two known points that is within $\tol$ of B's curve at every point. No interior point
+  is looked for inside it. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/kernel/contacts.h}}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.95]
+  \begin{scope}
+    \draw[boundary] (0,0) -- (2.6,1.6);
+    \draw[offsetpath] (0,1.5) -- (2.6,0.1);
+    \node[vtx,fill=signal,minimum size=4pt] at (1.3,0.8) {};
+    \node[font=\footnotesize] at (1.3,0.22) {new vertex};
+    \node[font=\small\bfseries\sffamily] at (1.3,-0.8) {(a) Cross};
+  \end{scope}
+  \begin{scope}[xshift=3.6cm]
+    \draw[boundary] (0,0.88) -- (2.6,0.88);
+    \draw[offsetpath] (0.15,0.1) arc[start angle=150,end angle=30,radius=1.333];
+    \draw[construct,line width=0.4pt] (1.3044,0.7665) -- (1.3044,0.88);
+    \node[vtx,fill=signal,minimum size=4pt] at (1.3044,0.823) {};
+    \node[font=\footnotesize] at (1.3,0.4) {gap $g \le \tol$};
+    \node[font=\footnotesize,anchor=south] at (1.3,0.92) {middle of closest pair};
+    \node[font=\small\bfseries\sffamily] at (1.3,-0.8) {(b) Touch};
+  \end{scope}
+  \begin{scope}[xshift=7.2cm]
+    \draw[boundary] (0,0.4) -- (2.6,0.4);
+    \draw[offsetpath] (1.2,1.6) -- (1.3,0.4);
+    \node[vtx,fill=offsetline,minimum size=4pt] at (1.3,0.4) {};
+    \node[font=\footnotesize,anchor=north] at (1.3,0.3) {end point reused};
+    \node[font=\small\bfseries\sffamily] at (1.3,-0.8) {(c) End};
+  \end{scope}
+  \begin{scope}[xshift=10.8cm]
+    \fill[bandfill] (0.9,0.55) rectangle (2.0,0.95);
+    \draw[boundary] (0,0.75) -- (2.0,0.75);
+    \draw[offsetpath] (0.9,0.8) -- (2.6,0.8);
+    \node[vtx] at (0.9,0.8) {};
+    \node[vtx] at (2.0,0.75) {};
+    \node[font=\footnotesize,anchor=south] at (1.45,1.0) {overlap};
+    \node[font=\footnotesize,anchor=north,align=center] at (1.45,0.5) {two end contacts\\bound it};
+    \node[font=\small\bfseries\sffamily] at (1.3,-0.8) {(d) Overlap};
+  \end{scope}
+\end{tikzpicture}
+\caption{The kinds of contact between piece A (navy) and piece B (teal). Only (a) and (b) make a new point. In (c) and
+(d), the contacts are end points of the pieces, and the existing vertices are used.}
+\label{fig:ch09-contacts}
+\end{figure}
+
+\subsection{The Order of Decision}
+
+The kernel decides in five steps:
+\begin{enumerate}
+\item \textbf{End contacts.} Each of the four end points is tested against the other piece: $\abs{\code{sd}} \le \tol$,
+  and on the other piece by step 4. Two ends with the same coordinates are one contact. An end that the caller names as
+  shared (the same vertex id on the two pieces, as for consecutive segments of one path) is known. It is not reported,
+  but it still bounds overlaps.
+\item \textbf{Overlaps.} The known points of step 1 are put in order along A. Two consecutive known points more than
+  $\tol$ apart bound a stretch. The stretch is an overlap if its middle is on B and the whole stretch is within $\tol$
+  of B's curve. Along A, the distance from B's curve has its extremes only at the ends of the stretch and at the
+  \term{critical points}: where the normal of A passes through B's centre, or is parallel to B's normal. Thus the
+  middle and the critical points inside the stretch are tested. Centres and radii are never compared to decide
+  coincidence.
+\item \textbf{Interior points.} The crossings of the two curves, and the touches. Two lines closer to parallel than
+  $\tol$ over the longer piece, and two arcs of one circle ($D + \abs{r_1 - r_2} \le \tol$), have no interior point:
+  the ends decide. A point is kept only if:
+  \begin{itemize}
+  \item it is within the extent of both pieces (the allowance at the ends of step 4 does not apply);
+  \item it is outside every overlap;
+  \item it is not the meeting that a known point already stands for. It must be more than $\tol/2$ from the known point,
+    and between the two points at least one piece must leave the $\tol$ band of the other curve.
+  \end{itemize}
+\item \textbf{On a piece.} A point is on a piece if it is within $\tol$ of one of its end points, or if its projection
+  onto the curve lies in the range $[s_0, s_1]$. The design used the side of the chord here. That test is not
+  sufficient for a point that is near the circle but not on it: for a flat arc, such a point beyond an end can lie on
+  the line of the chord.
+\item \textbf{Residual check (C1).} Every interior point is measured against both curves with \code{sd}. A point above
+  its bound is moved onto the curves and measured again: a crossing is projected onto each curve in turn, twice; a
+  touch is moved to the middle of its two projections, twice. A point that is still above the bound is kept, marked
+  and counted in \code{residualFailures}, which goes to \code{Report::kernelResiduals}.
+\end{enumerate}
+
+\begin{keyresult}
+The kernel never asks ``are these two curves the same circle?'' It asks only ``is this point within $\tol$ of that
+curve?'' The same test decides collinear lines, arcs of one circle, arcs of nearly the same circle with different
+centres, and a flat arc that runs along a line.
+\end{keyresult}
+
+Chapter~\ref{ch:numerics} gives the formulas of step 3 and their accuracy.
+
+\subsection{Why the Shallow Meeting Rule Is Needed}
+
+Near a shallow meeting, a calculated crossing is known along the curves only to $\tol/\sin\varphi$, where $\varphi$ is
+the crossing angle. Two nearly parallel lines that meet at an end contact can thus give a second, calculated crossing
+far from the end. The tests found such points at 31.8$\tol$ (a line that ends on a line) and at 341.8$\tol$ (a hairpin
+of two lines at a shared vertex) from the known point. Both were one intersection reported as two vertices.
+
+The rule ``the straight segment between the two points stays within $\tol$ of both curves'' is too weak for arcs. Two
+arcs at a shared vertex can cross again $8 \times 10^4\,\tol$ further on and part by 1.37$\tol$ between the two
+crossings, while the chord between them stays within $\tol$ of both arcs. Thus the rule tests the pieces themselves,
+as an overlap is tested.
+
+\subsection{Measured Results}
+
+\tname{t_contacts} compares the kernel with a reference in long double (chapter~\ref{ch:numerics}). Some results of
+the guarantee report (\num{1492681} checks, 0 failures):
+\begin{itemize}
+\item Symmetry, bit for bit, on \num{235104} pairs (K9).
+\item 0 structural disagreements with the reference on \num{231962} pairs (K3).
+\item Scaling by $2^k$ scales every number of the result, bit for bit, from $2^{-960}$ to $2^{1000}$ (K11x: 35,028
+  comparisons).
+\item Crossing position: $\abs{\vecn{p} - \vecn{x}}\sin(\varphi/2) \le \tol/16$, worst 0.037 of the bound over
+  \num{56100} crossings (K4).
+\item Overlaps: every point within $\tol + \tol/16$ of B, measured at 257 points of each overlap; worst 0.941 of the
+  bound (K7).
+\end{itemize}
+\src{\file{tests/unit/t\_contacts.cpp}}
+
+
+\section{The Exact Kernel of Noding}\label{sec:ch09-exact}
+
+Every topological decision of noding is exact. Noding does not compare a distance with a margin, and it does not
+round a point and then decide on the rounded point. The kernel in \file{src/arr/exact.h} gives the decisions as eleven
+families of predicates, X1 to X11 (table~\ref{tab:ch09-predicates}).
+
+The inputs of the kernel are doubles: the input points, the bulges, $\tol$, and the weights of the vertices. Every
+constant is an integer times a power of two. A curve is $E(\vecn{X}) = W\abs{\vecn{X}}^2 + \vecn{G} \cdot \vecn{X} + K$
+with $W \ge 0$: the line or circle of a segment, the disc of a cell, or a power bisector of two vertices. A point is a
+double, or a point $(\vecn{p} + \vecn{q}\sqrt{D}) / d$ made from curves: the common point of two curves, the
+x-extreme of a circle, or the foot of a point on a curve. Every decision is the sign of a polynomial in the inputs,
+of $P + Q\sqrt{D}$, or of an element with two square roots. Section~\ref{sec:ch10-drawing} gives how the kernel takes
+these signs and why the answer is exact.
+
+\begin{table}[htbp]
+\centering
+\caption{The predicates of the exact kernel.}
+\label{tab:ch09-predicates}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.2cm}LP{3.8cm}@{}}
+\toprule
+Family & Question & Used by \\
+\midrule
+X1 & The common points of two curves, in order along a line or the radical axis, or ``one curve''. & Classes, crossing
+  pass \\
+X2 & The nearest double to a coordinate of an exact point, ties to even. & Crossings, x-extremes, struts \\
+X3 & Is $\abs{\vecn{p} - \vecn{v}} \le \tol/2$ for two doubles? & Weld \\
+X4 & The power of a point for one vertex against the power for another. & Weld, weights, cells \\
+X5 & Is a point in the closed disc $\abs{\vecn{X} - \vecn{v}} \le r$? & Cells, struts \\
+X6 & Where a piece meets a condition of a cell: the disc, or a power bisector. & Cells \\
+X7 & The order of two points along a piece. & Cells, walks, crossing pass \\
+X8 & The angular order of two spokes at a vertex. & Rotation system \\
+X9 & Is the point of a primitive at a given abscissa below a double point? & Ray sums of the labels \\
+X10 & Does a primitive lie inside $N(S, R)$, the points within $R$ of a segment $S$? & Moves \\
+X11 & The side of a point against the curve of a segment, its foot, and its distance against $\delta_M$. & Classes,
+  struts \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/exact.h}}
+\end{table}
+
+\section{The Noding Contract}\label{sec:ch09-rules}
+
+Noding hands an arrangement to the faces and labels with a contract. The contract has twelve items, K1 to K12
+(table~\ref{tab:ch09-rules}). File \file{src/arr/noding.h} states them, and the tests check each one exactly. The
+faces and labels use them and do not check them again. Lengths are in units of $\tol$, and $\rho = 11/16$.
+
+\begin{table}[!t]
+\centering
+\caption{The noding contract after \code{node} returns \code{Status::Ok}.}
+\label{tab:ch09-rules}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.4cm}LP{2.2cm}@{}}
+\toprule
+Item & Statement & Proof \\
+\midrule
+K1 Planar & The drawings of two live edges meet only at a common end vertex, and there only their spokes meet. Every
+  drawing is a simple path. & Theorem 1 \\
+K2 Shape & A drawing is the spoke $[\vecn{v}_0, \vecn{b}]$, a part of one exact curve from $\vecn{b}$ to $\vecn{a}$, and
+  the spoke $[\vecn{a}, \vecn{v}_1]$. $\vecn{v}_0 \ne \vecn{v}_1$. & Construction \\
+K3 Monotone parts & Each spoke is a segment. Each curve part is strictly monotone in $x$ or a vertical segment. The
+  drawing as a whole need not be monotone. & Pieces \\
+K4 Joints & At a joint, the spoke and the curve part leave in different directions. & Lemma F \\
+K5 Fans & The spokes at a vertex lie on different rays from it. X8 never returns 0 for two different edge ends. &
+  Theorems 1, 3 \\
+K6 Separation & Every vertex is at least $1/4 - 2^{-48}$ from every drawing that does not end at it. & Lemma A \\
+K7 Balance & At every vertex, \code{dw} summed over the edge ends, signed by direction, is zero in each channel. &
+  Lemma M \\
+K8 Lenses & Two live edges can share both vertices. There is no loop ($\vecn{v}_0 = \vecn{v}_1$). & Walks \\
+K9 Labels & At each point on no drawing and farther than 4 from every input segment, the winding number of the live
+  edges, weighted by \code{dw}, is the winding number of the input paths, in each channel. & Theorems 8, 9 \\
+K10 Distances & The bounds of table~\ref{tab:ch09-distances}. & Theorem 12 \\
+K11 Merge & The post-conditions of the moves, and what Theorem 11 proves for a copy within $3/2$ of its source. Nothing about faces: thin faces can stay, also between copies, and their labels obey K9. & Theorems 10, 11 \\
+K12 Determinism and scale & The output is a function of the input doubles and the options. A scale by $2^k$ inside
+  the domain scales every vertex exactly and changes no index, weight, joint, key or owner. & Theorem 14 \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/noding.h}}
+\end{table}
+
+The status of \code{node} is \code{Ok} or \code{InvalidInput}. It is never \code{Fallback}. \code{InvalidInput}
+comes with an empty arrangement, for these causes only: input outside the domain, refused options, a winding delta
+beyond \code{int16}, a kernel error, or a move defect. A kernel error is a predicate that met a
+value that is not finite or an exact stage that did not settle. A move defect is a step of the moves whose premise a
+theorem proves and which was not met. Inside the domain neither occurs. Thus noding never gives an answer that rests
+on a failed predicate or a broken premise.
+
+Beside the contract, R1 holds: any two vertices are more than $1/2$ apart. K8 allows lenses, and a lens is a face
+like any other.
+
+\section{Noding, Step by Step}\label{sec:ch09-noding}
+
+Noding changes the input paths into edges that satisfy K1 to K12. It runs once, in a fixed order. No step is
+repeated, and no vertex moves after it is made. The function \code{node} in \file{src/arr/noding.h} runs all steps.
+Each step is also a function of its own, so that the offsets and the sweeps can put constructed curves into the
+arrangement between the steps. Table~\ref{tab:ch09-steps} gives the steps in order.
+
+\begin{table}[htbp]
+\centering
+\caption{The steps of noding.}
+\label{tab:ch09-steps}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.9cm}P{3.4cm}P{2.7cm}L@{}}
+\toprule
+Step & Function & File & Work \\
+\midrule
+1 & \code{prepareInput} & \file{normalize.cpp} & Checks the input. Calculates the joint box, $\tol$ and the origin.
+  Normalises every path. Records the original points. \\
+2 & \code{weldInputPoints} & \file{pieces.cpp}, \file{weld.cpp} & Welds the distinct input points (class 0). \\
+4 & \code{buildStruts} & \file{struts.cpp} & Adds the struts of rules S-a and S-b. \\
+3 & \code{buildClasses} & \file{pieces.cpp} & Makes the curve classes over the input segments and the struts, and
+  their pieces. Welds the x-extremes that cut a class (class 1). \\
+4 & \code{weldStrutEnds} & \file{struts.cpp} & Welds the far ends of the crossing struts (class 3). \\
+5, 6 & \code{crossingPass} & \file{noding.cpp} & Finds the candidate pairs. Calculates every common point of two
+  pieces exactly, rounds it, and welds it (class 2). \\
+7 & \code{computeWeights} & \file{cells.cpp} & Gives each vertex its weight. \\
+8, 9 & \code{computeCellVisits} & \file{cells.cpp} & Finds the visits of each piece to the cells, and its walk. \\
+10, 11 & \code{buildSubEdges} & \file{merge.cpp} & Makes an edge for each two consecutive visits of a walk, with its
+  joints, owners, \code{dw} and key. \\
+12, 13 & \code{moveOwners} & \file{moves.cpp} & Phase M1 moves each input segment; phase M2 moves the owners of each
+  edge. \\
+14 & \code{cleanUpEdges} & \file{merge.cpp} & Removes the edges that carry no winding and no open path. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/noding.h}, \file{src/arr/noding.cpp}}
+\end{table}
+
+The struts are made before the classes. A strut can lie on the line of an input segment, and it must then join the
+class of that segment. The order in which the vertices are made stays: input points, x-extremes, far ends of
+struts, then crossings in the sorted order of the candidate pairs.
+
+\subsection{Calling Noding}
+
+Noding is internal. The region operations call it. The tests call it directly.
+Listing~\ref{lst:ch09-node} shows a call with two operands.
+
+\begin{lstlisting}[caption={A call of noding (internal interface).},label={lst:ch09-node}]
+#include "arr/noding.h"
+
+using namespace camclip;
+using namespace camclip::detail;
+
+Path subject = rect(0.0, 0.0, 3.0, 3.0);
+Path clip    = circle(Point{3.0, 1.5}, 1.2);
+
+NodingPath in[2];
+in[0].path = &subject;  in[0].channel = 0;  in[0].role = Boundary;
+in[1].path = &clip;     in[1].channel = 1;  in[1].role = Boundary;
+
+NodingOptions opt;              // eps 0: automatic; epsScale 1; allPairsBelow 48
+Workspace& ws = threadWorkspace();
+const Status st = node(in, 2, opt, ws);   // Ok, or InvalidInput (never Fallback)
+
+computeRotation(ws);            // the fans, on demand (K5)
+Report report;
+addToReport(ws.stats, report);  // eps, maxWeld, chordedArcs,
+                                // and collapsed paths into droppedSlivers
+endCall(ws);                    // releases the workspace above 64 MB
+\end{lstlisting}
+\src{\file{src/arr/noding.h}, \file{src/arr/workspace.h}, \file{include/camclip/types.h}}
+
+The options have these rules:
+\begin{itemize}
+\item The $\tol$ of a run is the caller's \code{eps} (or the automatic value of the joint box) times \code{epsScale},
+  then raised to the floor of the joint box. A caller's $\tol$ is honoured as given. Scaling the input and the
+  caller's $\tol$ by one power of two scales the result exactly.
+\item \code{eps} 0 is automatic. A negative \code{eps}, an \code{eps} that is not finite, and a product beyond
+  \code{DBL\_MAX} give \code{Status::InvalidInput}.
+\item \code{epsScale} must be a power of two. Each other value is refused. Attempt~2 of the retry order passes the
+  $\tol$ of attempt 0 and 16 (section~\ref{sec:ch09-driver}).
+\item A path outside the input domain gives \code{Status::InvalidInput}. The $\tol$ of \code{NodingOptions} is not
+  checked against the domain, because attempt~2 passes back a calculated value. The caller's \code{Options} is checked
+  where it goes into the public function.
+\item \code{allPairsBelow} is the limit of 48 pieces.
+\end{itemize}
+
+\subsection{Step 2: Welding}\label{sec:ch09-weld}
+
+The function \code{weldExact} gives the vertex for a point. If a vertex lies within $\tol/2$, the function returns the
+nearest one, and records the displacement of an input point in \code{maxWeld}. If not, the point becomes a new vertex,
+a \term{representative}. Both decisions are exact: ``within $\tol/2$'' is X3, and ``nearest'' is X4 with weight 0.
+Ties go to the smaller $x$, then to the smaller $y$.
+
+Representatives never move. Thus a cluster has the radius $\tol/2$ and cannot chain: a point is never dragged along a
+row of points. Any two vertices are more than $\tol/2$ apart (R1). Figure~\ref{fig:ch09-cells}(a) shows this.
+
+A hash grid with cells of $\tol/2$ (\code{WeldGrid}) gives the candidates. It gives every vertex within $\tol$, not
+only within $\tol/2$: the double arithmetic of the grid can err by $\tol/64$, so a radius of $\tol/2$ could miss a
+vertex at exactly $\tol/2$. The weld works in the local frame. The proofs need R1 between the positions of
+the vertices themselves, so the weld does not compare input points in the frame of the caller.
+\code{Report::maxWeld} is at most $\tol/2$.
+
+\subsection{Steps 3 and 4: Classes and Struts}\label{sec:ch09-struts}
+
+Section~\ref{sec:ch09-pieces} gives the curve classes and the pieces. This section gives the struts.
+
+Two near-coincident inputs, for example a pocket wall and its copy $\tol$ away, cross nowhere. Without help, noding
+would give them no common vertex, and the merge would have no path from one to the other. A \term{strut} is a line
+segment of zero weight that gives them common vertices. Its ends are input points, which are exact doubles.
+
+For every input point $\vecn{p}$, noding adds these struts:
+\begin{itemize}
+\item[(S-a)] A strut $[\vecn{p}, \vecn{p}']$ to every input point $\vecn{p}'$ with $0 < \abs{\vecn{p} - \vecn{p}'}
+  \le 3/2$, once for each pair.
+\item[(S-b)] A strut to each segment $S$ whose distance from $\vecn{p}$ is more than 0 and at most $3/2$, whose
+  nearest point $\vecn{f}$ to $\vecn{p}$ is inside $S$, and whose two ends are both farther than $3/2$ from
+  $\vecn{p}$. If $\vecn{f}$ is within 1 of an end of $S$, the strut goes to that end. If not, it is a
+  \term{crossing strut} $[\vecn{p}, \vecn{E}]$ that crosses $S$ once.
+\end{itemize}
+
+The far end $\vecn{E}$ of a crossing strut is a double that noding chooses. $\vecn{f}'$ is the exact foot rounded to
+the nearest double (X2, within $1/45$), $\vecn{n}$ is the normal of $S$ at the foot, away from $\vecn{p}$, and
+$\vecn{E} = \vecn{f}' + \vecn{n}/8$. An exact check then proves that $\vecn{E}$ is strictly on the other side of the
+curve, that $\abs{\vecn{E} - \vecn{f}} \le 1/4$, and that the crossing lies within $1/16$ of $\vecn{f}$, which puts
+it on $S$. The error of $\vecn{E}$ is below $0.05$, so the check cannot fail. A failure is a kernel error, and the run
+fails. The check N2.6c measures $\abs{\vecn{E} - \vecn{p}} - \dist(\vecn{p}, S)$ at worst
+$0.125$ against $1/4$ on \num{4284} crossing struts.
+
+A strut has the role \code{Strut}, direction 0, and no channel. It joins a curve class and is noded like any other
+curve. It adds nothing to \code{dw}. The number of struts is linear on outline data, where each point has two incident
+segments. A cluster of $k$ distinct input points within $3/2$ of each other gives up to $k^2/2$ struts.
+
+\subsection{Steps 5 and 6: The Crossing Pass}\label{sec:ch09-crossings}
+
+The candidate pairs are the pairs of pieces whose boxes, each grown by $\tol$, meet. Below 48 pieces noding tests all
+pairs; from 48 pieces on, it uses \code{selfJoin} of the box tree. The pairs are sorted in both cases.
+
+For each candidate pair of pieces of different classes, \code{crossingPass} calculates the exact common points of the
+two curves (X1) and keeps each one that lies on both pieces (X7). A kept point is rounded to the nearest double (X2) and
+welded at $\tol/2$ as a vertex of class 2. The set $P^*$ holds these points and every piece end: input points,
+x-extremes and strut ends. Each point of $P^*$ is exact. Tangent curves have one common point and give one vertex.
+
+A circle that is made tangent in doubles is tangent only to the rounding. Its exact curve can miss the other curve by
+a gap far below $\tol$, and then the two curves have no common point. The crossing pass therefore also welds a touch point for such a pair (\code{touchCandidate}). For a pair of pieces of different classes whose
+curves have no common point, with at least one a circle $C$, a double point $p$ is proposed where the curves come
+closest. $X$ is the exact point of $C$ nearest to $p$ (or farthest from it, where $C$ is the smaller of two circles
+inside each other). The pair gets a vertex at $T$, $X$ correctly rounded, if $X$ lies on the closed piece of $C$ (X7)
+and the nearest point $Y$ of the other curve to $T$ is within $3/16$ of $T$ and on its closed piece (X5, X7). $T$ is
+welded at $1/2$ like a crossing, and both pieces visit it. Every decision is exact. $T$ is not a point of $P^*$ and
+needs no weight, so the proofs of noding hold unchanged (\code{NodingStats::xTouches} counts the new vertices).
+
+The rounding is correct: each coordinate goes to the nearest double, ties to even. Thus the set of vertices does not
+depend on how a crossing is approximated. A coordinate below $\tol \cdot 2^{-600}$ goes to $+0$. Without that flush a
+crossing near zero can round to a subnormal double, and its rounding does not scale with the input. The
+rounding moves a point by at most $\tol/45$. With the weld, every point of $P^*$ is within $1/2 + 1/45 = 47/90$ of a
+vertex (P1). Check N2.1 measures at worst $0.5$ on \num{471173} points.
+
+\paragraph{Two pieces that leave a common end apart.}\label{sec:ch09-sharedend} In a tangent chain
+of arcs (the output of \code{fitArcs} and of an offset) most candidate pairs are two arc pieces with a common stored
+end $A$. For such a pair, and for a line piece and an arc piece, the crossing pass first tries a test in
+doubles. For each piece the test finds the direction $t$ in which the piece leaves $A$ and a bound $h$ of half its
+sweep $\sigma$. A point $W \ne A$ that an arc reaches from $A$ after the sweep $\varphi$ is seen from $A$ at the angle
+$\varphi/2$ from $t$ (the angle between a tangent and a chord). Thus, if the angle between $t_1$ and $t_2$ is more
+than $\sigma_1/2 + \sigma_2/2$, the two closed pieces have no common point other than $A$. This is true for one
+circle, for tangent circles, and for two pieces with two common ends (a lens), where the angle is exactly the bound.
+For two arcs on distinct circles a second bound applies: the circles meet again only at the mirror image $W$ of $A$ in
+the line through their centres, which an arc of radius $r$ reaches from $A$ at the angle $\arcsin(d/r)$ from its
+tangent, where $d$ is the distance of $A$ from that line. So each half sweep is replaced by the smaller of it and a
+bound of $\arcsin(d/r)$, with $d$ bounded for the centres within their slack. Where the circles are tangent
+($d = 0$) and the pieces leave $A$ apart, the pair is decided for any sweeps.
+The test adds the error of each direction, which comes from the long double centre of the circle, and a spare margin
+of $10^{-9}$. When the test is true, the crossing pass records $A$ as the only crossing of the pair and does not call
+the exact kernel. When it is false, the exact path runs. The test can only abstain: each answer that it gives is the
+exact answer, so the vertices, the edges and the result are the same, bit for bit, as without the test. The output
+check of the extraction (section~\ref{sec:ch09-extract}) uses the same test for two whole segments. For a radius
+below about $2^{-511}$ or above $2^{511}$ the products of the directions are not normal doubles, and the test could
+say ``apart'' for pairs that have a second common point; it therefore abstains for a radius outside
+$[2^{-480}, 2^{480}]$. A piece of the domain has a radius between $\tol/4$ and $\tol \cdot 2^{44}$.
+\tname{t_shared_end} compares the test with the exact kernel (section~\ref{sec:ch11-tangent}).
+
+\subsection{Step 7: Weights}\label{sec:ch09-weights}
+
+The cell of a vertex is set by the power of a point. For a vertex $\vecn{v}$ with weight $w_v$, the power of
+$\vecn{X}$ is $\pi_v(\vecn{X}) = \abs{\vecn{X} - \vecn{v}}^2 - w_v$. With all weights 0, a crossing can lie exactly on
+the perpendicular bisector of two vertices. Both cells then hold it on their boundary, and two drawings can share a
+point there. An example: vertices $(0, 0)$ and $(5/8, 0)$ and a crossing at $(5/16, 5/16)$.
+
+\code{computeWeights} removes every such tie. For each vertex $\vecn{v}$ in index order, $j_v$ is the least integer
+$\ge 0$ such that $\pi_v(\vecn{X}) = \pi_u(\vecn{X})$ for no point $\vecn{X}$ of $P^*$ within $\rho$ of $\vecn{v}$
+and no earlier vertex $\vecn{u}$ within $\rho$ of $\vecn{X}$. The weight is $w_v = j_v q$, with $q = \tol^2 \cdot
+2^{-96}$. Each test is one exact power comparison (X4).
+
+At most 14 vertices lie within $\rho$ of one point, because they are more than $1/2$ apart. Each pair of a point and a
+vertex forbids at most one value of $j_v$. Thus $j_v \le 14\,\abs{P^* \cap D(\vecn{v}, \rho)}$, and every weight is
+below $\tol^2 \cdot 2^{-48}$ (Lemma W). The weights change no distance bound by more than $2^{-48}$.
+
+\subsection{Steps 8 and 9: Cells, Visits and Walks}\label{sec:ch09-cells}
+
+The \term{owner} of a point is the vertex of least power, with ties to the smaller index. The \term{cell} of a vertex
+is
+\begin{equation}
+C(\vecn{v}) = \{\vecn{p} : \abs{\vecn{p} - \vecn{v}} \le \rho \text{ and } \vecn{v} \text{ is the owner of }
+\vecn{p}\}.
+\label{eq:ch09-cell}
+\end{equation}
+It is the disc of radius $\rho$ cut by the power bisectors of $\vecn{v}$ with the other vertices. A bisector is closed
+on the side of the larger index and open on the side of the smaller. Noding takes the bisectors with every vertex
+within $3/2$. With weights, a vertex up to $\rho + \sqrt{\rho^2 + 2^{-48}}$ away can bound a cell, which is more than
+$2\rho$.
+
+For each piece and each vertex within $\rho$ of it, \code{computeCellVisits} finds the exact points where the piece
+meets the disc and the bisectors (X6). It puts them in order along the piece (X7). Between two consecutive breakpoints
+no condition changes sign, so each open interval is inside or outside the cell. The sign of a condition on an interval
+is its sign at an end that is not one of its roots. Where both ends are roots of one condition, a rule on the data
+decides: on a line the disc is negative between its roots; on a circle the disc is negative on the arc that holds the
+point of the circle nearest to $\vecn{v}$; and a bisector on a circle has the sign of the side to which the arc bulges.
+
+The maximal runs of positive length inside $C(\vecn{v})$ are the \term{visits} of the piece to $\vecn{v}$. A visit is
+stored as its two end points, each as an exact reference: the piece, the condition and the root. The visits of a piece
+in order along it, with consecutive visits of one vertex joined into one (rule W2), are its \term{walk}. The walk
+starts at the owner of the start of the piece. That owner need not be the vertex to which the start was welded: a
+vertex made later can be nearer in power.
+
+\subsection{Shortcuts of the Weights, the Cells and the Walks}\label{sec:ch09-cellshortcuts}
+
+Steps 7 to 9 ask the exact kernel many questions whose answer is clear from a few long double operations. Each
+shortcut below answers such a question only where a stated error bound proves the answer, and otherwise lets the
+kernel decide. Every answer that a shortcut gives is the exact one, so the vertices, the walks, the edges and the
+result are the same, bit for bit, as without the shortcuts; a shortcut can only abstain. A test hook turns each group
+off, and \tname{t_cell_shortcuts} compares the arrangements with the shortcuts on and off
+(section~\ref{sec:ch11-cellshortcuts}). Every comparison in long double has a relative margin of $2^{-30}$, far above
+its rounding error at a precision of 53 or 64 bits.
+
+\begin{itemize}
+  \item \textbf{A clear cell.} If every vertex near $\vecn{v}$ is farther than $2\rho$ from it, then
+    $\pi_u - \pi_v \ge \abs{\vecn{u} - \vecn{v}}(\abs{\vecn{u} - \vecn{v}} - 2\rho) - w > 0$ on the closed disc
+    $D(\vecn{v}, \rho)$ for each such $\vecn{u}$. No bisector condition of $\vecn{v}$ then has a root in the disc,
+    and the runs of a piece in $C(\vecn{v})$ are its part inside the disc.
+  \item \textbf{The walk of a piece across two cells.} A line or arc piece with exactly two candidate vertices, one
+    near each end, each end strictly inside one disc and outside the other, the two clear and more than $2\rho$
+    apart along the piece, has a walk of two runs: from its start to the root of the first disc, and from the root of
+    the second disc to its end. An arc piece must have a radius above $4\rho$ and a chord above $4\rho$. Its ends may
+    be the x-extremes of its circle, known in long double within a bound (\code{xEndApprox}) that each test of an end
+    adds to its margin. The index of a root of an arc is decided by \code{xArcRootIndex}: the tangent at the end,
+    oriented by the chord, against the radical axis of the two circles. The proof bounds the turn of the tangent by
+    $2 q_{err}/R$ and the turn of the chord by $2 c_{err}/\abs{\mathit{chord}}$, where $q_{err}$ and $c_{err}$ are the
+    errors of the end and of the chord, and adds both turns to the margins of the decisions ($2^{-10}$ for the
+    orientation and $1/2$ for the index).
+  \item \textbf{The run of a line in a clear cell.} For a line piece with double ends and a clear vertex
+    $\vecn{v}$, the run in $C(\vecn{v})$ is the part of the line inside the disc. With the ends strictly inside or
+    outside the disc, it is the whole piece, the piece from one end to a root, nothing (the line farther than $\rho$
+    from $\vecn{v}$, or the foot of $\vecn{v}$ beyond an end), or the piece between the two roots (the foot between
+    the ends). The distance from $\vecn{v}$ to the line and the side of the foot are taken with explicit bounds on
+    their error and decided only where the margins exceed them.
+  \item \textbf{The order of runs by the key coordinate.} A point of a run of $\vecn{v}$ lies in the disc
+    $D(\vecn{v}, \rho)$. If the key coordinates of two vertices (x, or y on a vertical line) differ by more than
+    $2\rho$, every point of a run of one is ordered against every point of a run of the other by the vertices
+    themselves, times the direction of the piece. The direction of a piece on its key coordinate is decided once for
+    each piece (X7 on its ends), not for each comparison.
+  \item \textbf{The grouping of breakpoints.} The breakpoints of a piece are sorted by X7; the grouping that follows
+    asks again for the order of neighbours in that sort. The answers of the sort are kept, both ways round, and a pair
+    that the sort did not compare is decided by X7.
+  \item \textbf{The weights.} The comparison of an x-extreme of an arc in $P^*$ with $\rho$ (X5 in
+    \code{computeWeights}) is decided in long double where the distance, within the error of the extreme and its
+    rounding, is clear of $\rho$ by the margin. The exact x of an extreme has the square root of the radius in it,
+    which the filters of X5 rarely decide next to the vertex to which the extreme was welded.
+  \item \textbf{Identities of X7.} X7 orders two points by their descriptions before it computes. An x-extreme of the
+    piece's own circle against a point of that circle is ordered by the signs of $y - c_y$ and $x - c_x$, which do
+    not cancel near the extreme. Two meets of one curve with the bisector of $\vecn{v}$ and $\vecn{u}$, one given as
+    the bisector of $\vecn{v}$ and $\vecn{u}$ and the other as that of $\vecn{u}$ and $\vecn{v}$, are the same point:
+    the second curve is the first negated, and root $i$ of one is root $1 - i$ of the other. The identity still
+    constructs both points, so that a meet that does not exist is a kernel error as without it. The premises come
+    from the descriptions of the points, never from a caller.
+\end{itemize}
+
+On the cases of \tname{t_cell_shortcuts}, the coordinates decide 78.5\,\% of the orders of runs, the sort answers
+every order of the grouping, the run of a line in a clear cell gives 22.3\,\% of the (piece, vertex) pairs, and X7
+takes its stages 1.35 times as often with the shortcuts off (table~\ref{tab:ch11-cs}).
+
+\subsection{Steps 10 and 11: Edges and Their Drawings}\label{sec:ch09-drawings}
+
+An edge joins two consecutive visits $(\vecn{v}_i, \vecn{v}_{i+1})$ of a walk. Its \term{joints} are the exit point
+$\vecn{b}$ of visit $i$ and the entry point $\vecn{a}$ of visit $i + 1$. Its \term{drawing} is three primitives:
+\begin{itemize}
+\item the \term{spoke} $[\vecn{v}_i, \vecn{b}]$;
+\item the \term{curve part} of the piece from $\vecn{b}$ to $\vecn{a}$, which is empty when $\vecn{b} = \vecn{a}$;
+\item the spoke $[\vecn{a}, \vecn{v}_{i+1}]$.
+\end{itemize}
+Nothing is rounded. A drawing is stored as its two vertices, its piece and its two joint references. The function
+\code{edgePrims} makes its exact primitives, and \code{edgeJointApprox} gives a joint rounded to doubles for output
+only. Figure~\ref{fig:ch09-cells}(b) shows a drawing.
+
+Every owner of the piece rides on the edge, with its direction along the piece. \code{dw[c]} is the sum of the
+directions of the owners in channel $c$ that are neither \code{Open} nor \code{Strut}: an open path bounds nothing. The \term{rank} of an input segment is its order by channel, path and segment. A strut has no rank; its
+\term{key} is the least rank of the segments at its two ends. The key of an edge is the least of two values: the least
+rank of its owners that are not struts, and the least key of its strut owners. Constructed curves rank after every
+input curve.
+
+Step 11 merges exact duplicates: sub-edges of one class with the same vertices and the same curve part. With the
+present classes there are none. Two sub-edges of one class lie on one piece, where the visits are disjoint, or on two
+pieces, whose curve parts share no point.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % (a) weld
+  \begin{scope}
+    \foreach \x in {0,1,2,3} \draw[rule,line width=0.4pt] (\x,0) -- (\x,3);
+    \foreach \y in {0,1,2,3} \draw[rule,line width=0.4pt] (0,\y) -- (3,\y);
+    \draw[constr] (1.4,1.3) circle[radius=1];
+    \node[vtx,minimum size=4.5pt,label={[font=\footnotesize]below:$R$}] (R) at (1.4,1.3) {};
+    \node[vtx,fill=white,draw=regionline] (p1) at (1.9,1.85) {};
+    \node[vtx,fill=white,draw=regionline] (p2) at (0.75,0.8) {};
+    \node[vtx,minimum size=4.5pt,label={[font=\footnotesize]right:$R'$}] (p3) at (2.65,0.55) {};
+    \draw[-{Stealth[length=1.6mm]},construct] (p1) -- (R);
+    \draw[-{Stealth[length=1.6mm]},construct] (p2) -- (R);
+    \draw[dim] (1.4,1.3) -- ++(150:1);
+    \node[font=\footnotesize,anchor=south] at (0.9,1.75) {$\tol/2$};
+    \draw[dim] (0,-0.25) -- (1,-0.25);
+    \node[font=\footnotesize,anchor=north] at (0.5,-0.3) {cell $\tol/2$};
+    \node[font=\small\bfseries\sffamily] at (1.5,-1.0) {(a) Weld};
+  \end{scope}
+  % (b) cells and a drawing
+  \begin{scope}[xshift=4.2cm,yshift=0.6cm]
+    \draw[constr] (0.3,1.0) circle[radius=0.95];
+    \draw[constr] (3.1,1.2) circle[radius=0.95];
+    \draw[construct,line width=0.6pt] (-0.75,0.45) -- (4.15,0.45);
+    \draw[offsetpath] (0.3,1.0) -- (1.0746,0.45) -- (2.5169,0.45) -- (3.1,1.2);
+    \node[vtx,label={[font=\footnotesize]above:$\vecn{v}_0$}] at (0.3,1.0) {};
+    \node[vtx,label={[font=\footnotesize]above:$\vecn{v}_1$}] at (3.1,1.2) {};
+    \node[vtx,fill=offsetline,minimum size=3.6pt,label={[font=\footnotesize]below:$\vecn{b}$}] at (1.0746,0.45) {};
+    \node[vtx,fill=offsetline,minimum size=3.6pt,label={[font=\footnotesize]below:$\vecn{a}$}] at (2.5169,0.45) {};
+    \node[font=\footnotesize,text=construct,anchor=south] at (0.3,1.95) {cell $C(\vecn{v}_0)$};
+    \node[font=\footnotesize,text=offsetline,anchor=north] at (1.8,0.38) {curve part};
+    \node[font=\footnotesize,text=offsetline,anchor=east] at (0.55,0.55) {spoke};
+    \node[font=\footnotesize,text=construct,anchor=north west] at (3.35,0.42) {piece};
+    \node[font=\small\bfseries\sffamily] at (1.7,-1.6) {(b) Cells and a drawing};
+  \end{scope}
+  % (c) a strut and a move
+  \begin{scope}[xshift=9.2cm,yshift=0.6cm]
+    \fill[bandfill] (0,0.55) -- (3.2,0.55) arc[start angle=-90,end angle=90,radius=0.75] -- (0,2.05)
+      arc[start angle=90,end angle=270,radius=0.75] -- cycle;
+    \draw[boundary] (0,0.8) -- (3.2,0.8);
+    \draw[offsetpath,dashed] (0,1.3) -- (3.2,1.3);
+    \draw[openpath,line width=0.9pt] (0,1.3) -- (0,0.8);
+    \draw[openpath,line width=0.9pt] (3.2,1.3) -- (3.2,0.8);
+    \foreach \p in {(0,0.8),(3.2,0.8),(0,1.3),(3.2,1.3)} \node[vtx] at \p {};
+    \draw[construct,-{Stealth[length=1.6mm]}] (1.6,1.28) -- (1.6,0.84);
+    \node[font=\footnotesize,anchor=west] at (1.65,1.06) {move};
+    \node[font=\footnotesize,text=offsetline,anchor=south] at (1.6,1.33) {copy $o$};
+    \node[font=\footnotesize,text=regionline,anchor=north] at (1.6,0.76) {$S$, lower rank};
+    \node[font=\footnotesize,text=openline,anchor=east] at (-0.05,1.05) {strut};
+    \node[font=\footnotesize,anchor=south] at (1.6,2.08) {$T_o$};
+    \node[font=\small\bfseries\sffamily] at (1.6,-1.6) {(c) A strut and a move};
+  \end{scope}
+\end{tikzpicture}
+\caption{Weld, cells and the merge. (a) The two open points lie within $\tol/2$ of the representative $R$ and become
+$R$. The third point is farther away and becomes a new representative $R'$. $R$ does not move, so a cluster cannot
+chain. (b) A piece passes through the cells of $\vecn{v}_0$ and $\vecn{v}_1$. The drawing of its edge is the spoke from
+$\vecn{v}_0$ to the joint $\vecn{b}$ where the piece leaves the cell, the curve part to the joint $\vecn{a}$ where it
+enters the next cell, and the spoke to $\vecn{v}_1$. (c) A copy $o$ lies within $3\tol/2$ of the segment $S$ of lower
+rank. Struts join their end points. Phase M1 moves $o$ onto the walk strut, $S$, strut, which lies inside $T_o$, the
+points within $4\tol$ of $o$. The edges of $o$ alone are removed. At a corner of the copy, the two copy segments that
+meet there often run over one strut in opposite directions, and its \code{dw} cancels. This is not guaranteed: a thin
+face can stay between the copies (section~\ref{sec:ch09-open}).}
+\label{fig:ch09-cells}
+\end{figure}
+
+\subsection{Steps 12 and 13: The Moves}\label{sec:ch09-moves}
+
+The moves merge near-coincident inputs. A move takes a set of owners off one walk and puts them on another walk with
+the same ends. It deletes edges and adds none, so the map stays planar. The region of an input segment $S_o$ is $T_o
+= N(S_o, 4)$, the points within $4\tol$ of it. For a line, $T_o$ is a stadium. For an arc, it is an annular sector
+with two discs at the ends. An owner moves only inside its own region.
+
+\paragraph{Phase M1.} Each input segment $o$, in increasing rank, moves once:
+\begin{enumerate}
+\item Its walk runs from $\vecn{v}_s$, the owner of its start point, to $\vecn{v}_e$, the owner of its end point.
+\item $H_o$ is the set of live edges whose drawing lies in $T_o$ (X10) and whose key is less than the rank of $o$.
+\item The search finds a walk in $H_o$ from $\vecn{v}_s$ to $\vecn{v}_e$. It prefers the walk whose largest key is
+  least, then the walk with the fewest edges, then the least sequence of edge indices. It is a minimax search
+  followed by a breadth-first search over sorted adjacency, so it is deterministic.
+\item If such a walk exists, $o$ moves onto it.
+\end{enumerate}
+The search grows only through edges that pass X10, so the walk that it finds lies in $T_o$.
+
+\paragraph{Phase M2.} Each live edge $e$ that has an owner other than a strut, in decreasing key and then decreasing
+index, moves once. $T_e$ is the intersection of the regions of its owners that are not struts. $H_e$ is the set of the
+other live edges inside $T_e$ with a key less than that of $e$. If $H_e$ holds a walk between the ends of the
+\term{chain} of $e$, all owners of $e$, struts included, move from the chain onto that walk. The chain is the longest
+walk through $e$ whose inner vertices have exactly two live edges with owners, both on the walk, and whose edges all
+carry the owner records of $e$. The chain closes the lens that a copy makes at a point where a loop crosses
+itself: in the case of the report, the chain of two edges moves onto the two edges of the original segment, and the
+four \code{dw} cancel.
+
+\paragraph{Why these rules.}
+\begin{itemize}
+\item A move is tested against the own input segment of each moving owner. Nothing is tested against a merged edge,
+  so the merge cannot drift.
+\item The search runs inside the tested region. Thus the walk that it finds passes the test.
+\item Owners move only onto edges of smaller key. In M1 an owner never moves onto something that moves after it, so
+  no cycle of moves can form.
+\item Each move in M2 empties at least one edge, and each move in M1 empties one walk. Thus the merge ends.
+\end{itemize}
+
+A region is usable only if the points outside it are connected: for a line always, and for an arc when it turns
+through at most half a turn ($\abs{\bulge} \le 1$) or its chord is longer than 8 (Lemma N). If not, the segment does
+not move. Two shortcuts are proofs, not estimates: an edge whose end vertex lies outside the box of $S_o$ widened by
+$4.25$ is not inside $T_o$; and a line edge whose two vertices are within $4 - \rho = 53/16$ of a line segment $S_o$ is
+inside $T_o$. On the pencils of 100 lines the second shortcut answers 97\,\% of the questions. A move onto
+the walk that it came from changes nothing and is not made. Thus \num{32767} coincident squares take 0.4~s, not
+minutes.
+
+\subsection{Step 14: Clean-Up}
+
+An edge is removed if its \code{dw} is zero in every channel and all its owners have the role \code{Boundary} or
+\code{Strut}. This removes the edges that a move emptied, the edges of struts alone, and the edges on which opposite
+boundaries cancel. No later step has a ``coincident'' branch. Edges with an owner of role \code{Open},
+\code{OffsetPiece} or \code{Connector} stay, because the offset votes use them. A sum of \code{dw} that does not fit in
+\code{std::int16\_t} fails the operation with \code{Status::InvalidInput}: \num{32767} coincident squares are
+\code{Ok}, and \num{32768} are refused.
+
+
+\section{Why Noding Is Correct}\label{sec:ch09-proofs}
+
+This section gives the proofs of the contract in outline. Lengths are in units of $\tol$. Each proof uses only R1, the
+rounding bound of P1, and the exact decisions of the kernel. No proof uses a margin, a probe point or a property of
+the contact kernel.
+
+\subsection{The Cells}
+
+\textbf{Lemma A.} Each cell is convex, the cells are pairwise disjoint, $\vecn{v}$ is inside $C(\vecn{v})$, and
+$C(\vecn{v})$ contains the disc of radius $1/4 - 2^{-48}$ about $\vecn{v}$.
+
+A cell is a disc cut by half-planes, because the difference of two powers is affine in the point. A point has one
+owner, so the cells are disjoint. Near $\vecn{v}$, another vertex is more than $1/2$ away (R1), and the weights are
+below $2^{-48}$, so $\vecn{v}$ owns every point within $1/4 - 2^{-48}$.
+
+\textbf{Lemma C.} After step 7, every point $\vecn{X}$ of $P^*$ lies inside the cell of exactly one vertex, in the
+closure of no other cell, and within $0.523$ of that vertex.
+
+The nearest vertex has a power of at most $(1/2 + 1/45)^2 < 0.273$ at $\vecn{X}$ (P1). A vertex farther than $\rho$ has
+a power above $\rho^2 - 2^{-48} > 0.472$. Among the vertices within $\rho$, the weights make the least power strict. So
+all conditions of that cell hold strictly at $\vecn{X}$. Gate G3 measured the owner distance at worst $0.5$ on
+\num{6227819} points.
+
+\textbf{Lemma E.} For an edge with joints $\vecn{b}$ and $\vecn{a}$: the open curve part meets the inside of no cell;
+$\vecn{b}$ and $\vecn{a}$ lie on the boundaries of their cells and inside no cell; a spoke $[\vecn{v},
+\vecn{Q})$ with $\vecn{Q}$ in the closure of $C(\vecn{v})$ lies inside $C(\vecn{v})$; and $\vecn{b}$ and $\vecn{a}$
+are not in $P^*$. The first holds because a point of the curve part inside a cell would be a visit between two
+consecutive visits. The others follow from Lemmas A to C.
+
+\textbf{Lemma F.} At a joint, the spoke and the curve part leave in different directions. A curve that leaves the
+joint along the spoke would enter the cell at once and extend the visit.
+
+\subsection{Planarity}
+
+\textbf{Theorem 1.} After step 11, the drawings of two different live edges have no common point other than a common
+end vertex, and at that vertex only their spokes meet. Every drawing is a simple path.
+
+The proof takes a primitive of each edge and a common point $\vecn{Z}$:
+\begin{itemize}
+\item \textit{Two curve parts of different classes.} $\vecn{Z}$ is on two pieces, so it is in $P^*$ and inside a cell
+  (Lemma C). A curve part meets no cell inside (Lemma E). So there is no such $\vecn{Z}$.
+\item \textit{Two curve parts of one class.} The visits cut the class into curve parts that depend only on the curve
+  and the cells. Two of them are equal or disjoint.
+\item \textit{A spoke and a curve part.} The spoke without its outer end lies inside its cell; the curve part meets
+  no inside. A common outer end would be a point of two pieces, in $P^*$, which a joint is not (Lemma E).
+\item \textit{Two spokes.} Spokes in different cells lie in disjoint insides. Two spokes in one cell lie on different
+  rays from the vertex, because a ray from an inside point meets the boundary of a convex set once.
+\end{itemize}
+Struts are pieces like any other, so the theorem covers them. Moves only delete edges, so the theorem holds after
+them (Theorem 9). Gate G4 tests every pair of primitives of every two live edges exactly and finds no common point
+(section~\ref{sec:ch09-tests}).
+
+\textbf{Theorem 3.} The rotation of the spokes at each vertex, by X8 on the joints, is the rotation system of the plane
+embedding of the drawings. Face tracing on it gives the faces, and Euler's formula $V_K - E_K + F_K = 2$ holds for
+each connected component $K$. This follows from Theorem 1: near a vertex the only primitives are its spokes, which are
+segments on different rays.
+
+\subsection{Labels}
+
+\textbf{Theorem 4 (ray sums).} Take a set of live edges that balances at every vertex (K7), and a point $\vecn{y}$ on
+no drawing. The winding number of the edges, weighted by \code{dw}, about $\vecn{y}$ is a sum over the primitives
+below $\vecn{y}$: each primitive that is not vertical, with $x_0 \le y_x < x_1$, counts $+\code{dw}$ if it runs left to
+right along its edge and $-\code{dw}$ if not. The proof takes the downward ray from a point just right of $\vecn{y}$.
+Each primitive is monotone in $x$ (K3), so it crosses that ray at most once.
+
+\textbf{Theorem 8 (labels of the construction).} Before the moves, the label of each point that is farther than $3\rho
+= 33/16$ from every input path is the winding number of the input paths. The weighted cycle of the edges is the sum of
+the walks of the input paths. A walk replaces the run of its path inside a cell by the two spokes to the vertex. The
+straight homotopy between the run and the spokes stays in the convex hull of the run and the cell, which lies within
+$2\rho$ of the vertex and so within $3\rho$ of the path. A point outside that band sees no change of winding number.
+
+\textbf{Lemma N.} The points outside $T = N(S, R)$ form a connected set: always for a line segment, and for an arc
+when it turns through at most half a turn or its chord is longer than $2R$. Thus a closed curve inside $T$ winds about
+no point outside $T$.
+
+\textbf{Lemma M (a move).} A move of a set of owners from a walk $\sigma$ to a walk $\tau$ with the same ends keeps
+the balance K7 at every vertex. It changes the label of a point $\vecn{q}$ by the winding number of the closed curve
+$\sigma\tau^{-1}$ about $\vecn{q}$, once for each moving owner. If $\sigma$ and $\tau$ lie in $T_o$ for each moving
+owner $o$, and $\vecn{q}$ is outside $T_o$, the label does not change (Lemma N). The move adds no drawing, so it keeps
+K1 to K6 and K8.
+
+\textbf{Theorem 9 (soundness of the merge).} After steps 12 to 14, K1 to K8 hold, every edge that an owner rides on
+lies in its region or on its own walk, and the label of every point farther than $4$ from every input segment is the
+winding number of the input. Each move passes X10 for every moving owner, so Lemma M applies to each. The clean-up
+removes only edges with \code{dw} zero, which changes no label. A point farther than 4 is outside every region and
+farther than $33/16$, so Theorem 8 covers it.
+
+\subsection{The Merge}
+
+\textbf{Theorem 10 (post-conditions).} After step 13:
+\begin{itemize}
+\item[(M1)] each input segment whose walk is not empty and whose region is usable either moved, or at its turn $H_o$
+  held no walk from $\vecn{v}_s$ to $\vecn{v}_e$;
+\item[(M2)] for each live edge with an owner other than a strut, $H_e$ holds no walk between its ends.
+\end{itemize}
+After the turn of an edge, edges are only deleted or gain owners of higher rank. So keys never fall, $T_e$ can only
+shrink, and a walk that did not exist does not appear. For a chain, the post-condition holds at its turn (M2c).
+It is not claimed at the end of the phase: a later move of lower key can empty a third edge at an end of the chain and
+make it longer. Gate G6 checks M1, M2 and M2c exactly against a brute force over every edge.
+
+\textbf{Theorem 11 (a copy is merged).} Let $o$ be an input segment, a line or an arc that satisfies Lemma N with
+$R = 4$. Let $\Pi$ be a chain of consecutive segments of one input path, each of rank below that of $o$, such that:
+\begin{itemize}
+\item[(Q1)] every point of $S_o$ is within $3/2$ of $\Pi$, and every point of $\Pi$ between the points nearest to the
+  ends of $S_o$ is within $3/2$ of $S_o$;
+\item[(Q2)] the ends of $S_o$ are within $3/2$ of $\Pi$;
+\item[(Q3)] no segment of $\Pi$ moved before the turn of $o$ in M1.
+\end{itemize}
+Here $\vecn{v}_s$ and $\vecn{v}_e$ are the owners of the ends of $S_o$, not the vertices that the ends are welded into:
+a later vertex can own a welded point, so the two can differ either way. Then:
+\begin{itemize}
+\item[(a)] if the walk of $o$ is not empty ($\vecn{v}_s \ne \vecn{v}_e$), $o$ moves at its turn in M1. If it is empty,
+  because one vertex owns both ends of $o$, $o$ rides on no edge before or after the moves, and M1 skips it. Q1 to Q3 allow this: a copy segment shorter than $\tol/2$ can have both ends owned by one vertex together
+  with points of $\Pi$;
+\item[(b)] after the moves, $o$ rides only on edges inside $T_o$ whose key is below its rank;
+\item[(c)] every edge of its walk before the moves that carried $o$ and no other record is removed;
+\item[(d)] an edge of that walk that carried $o$ and struts only is removed, unless a later move puts a segment on it
+  again. That can be any move whose region holds the edge: $o$ itself, where its new walk runs over the edge,
+  a segment of higher rank whose walk in M1 runs over it, or the owners of an edge in M2.
+\end{itemize}
+Theorem 11 says nothing about faces. That copies within $3/2$ then behave as one edge, with faces only near the
+corners of the copy, is false, also inside the class of the theorem (section~\ref{sec:ch09-open}).
+
+For a walk that is not empty, the proof builds a walk in $H_o$: a strut from each end of $S_o$ to $\Pi$ (rules S-a
+and S-b give one), then the
+walk of $\Pi$ between the two struts. All its drawings lie within $3.71$ of the end of $S_o$ or within $3/2 + \rho =
+2.19$ of $S_o$, so inside $T_o$. The largest of these radii sets the move radius: $R \ge 3/2 + 2.22$. For (b), a
+record of lower key on an edge with $o$ leaves the edge only together with $o$, in a move of M2 onto edges of still
+lower key inside $T_o$. For (c), an edge of $o$ alone has the key of $o$ until its turn, so the walk of $o$ does not use
+it; after the turn it carries no record, its key is above every limit of a later search, and the clean-up removes it.
+The CAM cases that follow are a pocket wall drawn twice, and an offset by $d \le 3/2$ along its source (parallel lines
+and concentric arcs). Exactly coincident segments are one curve class, and need no move.
+
+\textbf{Proposition 11b (the tip of an acute inward offset).} Let two line segments of the input meet at $\vecn{C}$
+with the angle $\theta < \pi$, and let their inward offsets by $d$ meet at $\vecn{A}'$. Then $\abs{\vecn{A}' -
+\vecn{C}} = d/\sin(\theta/2)$, and $\vecn{A}'$ is the point of each offset segment nearest to $\vecn{C}$. Thus, if
+$d/\sin(\theta/2) > 4 + 0.523$, no edge at the vertex of $\vecn{C}$ ever carries an offset segment: such an edge would
+have to lie inside $T_o$, and its end vertex is farther than 4 from $S_o$. The face between the source corner and
+the offset corner then reaches about $d/\sin(\theta/2)$ from the offset corner. This grows without bound as the corner
+gets sharper, and no move radius closes it for every angle.
+
+\subsection{Termination, Distances, Domain and Scale}
+
+\textbf{Theorem 13.} Every step is one pass. The number of struts, vertices, points of $P^*$, weight tests, visits
+and moves is bounded by an explicit function of the number of segments, input points, candidate pairs and sub-edges.
+Each owner moves at most once in M1, and each edge is searched at most once in M2. There is no round.
+
+\textbf{Theorem 12.} The distance bounds of table~\ref{tab:ch09-distances} hold after step 14. The tests measure each
+one.
+
+\begin{table}[htbp]
+\centering
+\caption{The distance bounds of noding, in units of $\tol$ (K10).}
+\label{tab:ch09-distances}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{2.0cm}P{3.6cm}@{}}
+\toprule
+Quantity & Bound & Measured worst \\
+\midrule
+Any two vertices (R1) & $> 1/2$ & $0.500004$ (G4.9b) \\
+An input point to its vertex (\code{maxWeld}) & $\le 1/2$ & --- \\
+A point of $P^*$ to the owner of its cell & $< 0.523$ & $0.5$ (N3.1) \\
+An end vertex of an edge to its joint, on the piece & $\le \rho = 11/16$ & $0.6875$ (G4.7) \\
+The drawing of an edge to its own piece & $\le \rho$ & --- \\
+A point of a piece to the drawings of its walk & $\le 2\rho = 11/8$ & --- \\
+A vertex to a drawing that does not end at it (K6) & $\ge 1/4 - 2^{-48}$ & $0.2954$ (G4.6b) \\
+An edge that an owner $o$ rides on, to $S_o$ & $\le R = 4$ & exact (G6.3) \\
+The drawing of a strut, to the input point it starts from & $\le 3.19$ & --- \\
+Labels & correct beyond 4 & 0 wrong (G4.17, G6.13) \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/noding.h} (K10)}
+\end{table}
+
+\textbf{Theorem 14.} Every decision of noding is exact on the input domain, and every double that it makes is finite.
+A scale of the input by $2^k$ inside the domain gives the same vertices, scaled, and the same edges, owners and
+rotation. The output is the same bit for bit on every build with IEEE doubles, \code{-ffp-contract=off} and no
+\code{-ffast-math}. Every predicate is homogeneous in the coordinates, $\tol$ and the weights, so a scale changes no
+sign. Correct rounding commutes with the scale, because the flush below $\tol \cdot 2^{-600}$ keeps every other rounded
+coordinate a normal double at every scale. Every order is fixed by vertex index, rank, key and edge index.
+
+\section{What Is Proven and What Stays Open}\label{sec:ch09-open}
+
+\begin{keyresult}
+Proven on every input of the domain: the drawings are planar (K1); the rotation system is correct and Euler's formula
+holds for each component (Theorem 3); noding ends, with explicit counts (Theorem 13); the distance bounds of
+table~\ref{tab:ch09-distances} hold; labels are the input winding numbers at every point farther than $4\tol$ from the
+input (K9); an input segment that meets Q1 to Q3 of Theorem 11 (within $3\tol/2$ of a chain $\Pi$ of segments of
+lower rank, the part of $\Pi$ between the points nearest to its ends within $3\tol/2$ of it, and no segment of $\Pi$
+moved before its turn) moves if its walk is not empty, rides only on edges of lower key near it, and the edges that
+it alone carried are removed (Theorem 11); and the result scales exactly by powers of two (Theorem 14).
+\end{keyresult}
+
+The open items are all limits of the merge. None of them affects planarity, termination, the distances or the labels.
+In each of them the fallback is the same, and it keeps the guarantees G1 to G16:
+\begin{itemize}
+\item a thin face stays in the map as an ordinary face;
+\item its label is the input winding number wherever it is more than $4\tol$ from the input (K9);
+\item if it becomes a result loop with an area of at most $\tol$ times its length, extraction drops it (G12);
+\item \tname{t_moves} counts these faces for each family and reports them.
+\end{itemize}
+
+The open items are these:
+\begin{enumerate}
+\item \textbf{Copies farther apart than $3\tol/2$.} Not proven. To widen the class, raise $\delta_M$ and $R$ together
+  ($R \ge \delta_M + 2.22$). The bound of G3 would then be $R$. This is a choice of policy, not a gap in a proof.
+  \tname{t_moves} runs each shape of the corpus with a copy at 2, 5/2 and $3\tol$ and reports the faces left.
+\item \textbf{Chains of copies.} A copy within $3\tol/2$ of a copy that is itself within $3\tol/2$ of the first
+  drawing. The middle copy can move away and leave the outer one behind (Q3 fails). Not proven. \tname{t_moves} runs
+  each shape of the corpus with a copy and a copy of that copy, checks Theorem 11 on every segment that meets its
+  hypotheses against any chain of lower rank, and reports the faces left.
+\item \textbf{Stretches that begin or end without an input point}, for example a shallow crossing, or an offset that
+  leaves its source tangentially. No strut reaches the place where they part.
+\item \textbf{Faces between copies.} That copies within $3\tol/2$ leave no face between them except near the
+  corners of the copy is false, also inside the class of Theorem 11. It is not claimed for any class. Four
+  kinds of face are known, and all are open. Each keeps K1 and K9:
+  \begin{itemize}
+  \item \emph{Corner struts.} At a corner of a copy, the two copy segments can leave through different strut walks.
+  \item \emph{Acute corners of an inward offset.} The face reaches about $d/\sin(\theta/2)$ from the offset corner
+    (Proposition 11b): $4.12\tol$ at $d = \tol$ and a half-angle of $14^\circ$, and $12.1\tol$ at $d = 3\tol/2$ and
+    $7.1^\circ$.
+  \item \emph{Features narrower than $3\tol$.} The opposite wall lies inside $T_o$ and can have a lower key than the
+    source of the copy, so M1 can move the copy onto it. In a rectangle $2\tol$ wide with a copy $\tol$ to $3\tol/2$
+    off, the opposite wall is itself a $\Pi$ of the copy, and Theorem 11 covers the move. In a short feature it is
+    not: the copy of a long wall of a rectangle $2.5\tol$ by $33.55\tol$, moved inwards and along, rides on the
+    opposite wall without any $\Pi$ along the whole feature, $32.5\tol$ from every corner of the copy.
+  \item \emph{Crossings.} Where an input crosses itself, or a third path crosses a shape and its copy, the copy of
+    one crossing segment can ride on the walk of the other segment. In every run measured these edges lie near a
+    corner of the copy and leave no thin face. This is not proven, and no failure is known.
+  \end{itemize}
+  A change of M1 that prefers the source $\Pi$ would need M1 to find $\Pi$, which is a notion of the proof. No such
+  change is proven to keep Theorem 10 and K9, so the method does not make it.
+\item \textbf{Small arcs over half a turn} with a chord of at most $8\tol$. They make no moves (Lemma N).
+\item \textbf{The cost on degenerate input.} Each exact sign is bounded, but the share of exact decisions is high where
+  ties are made on purpose.
+\item \textbf{The operand size} of the exact stage is bounded by a degree. It affects cost only.
+\end{enumerate}
+
+What the faces and labels may assume is written in \file{src/arr/noding.h} (K11): thin faces can exist anywhere,
+between copies too, and need no special case. Each is an ordinary face of the planar map, and its label is the
+winding number of the input at each of its points farther than $4\tol$ from the input (K9). \tname{t_moves} runs the
+four kinds of face as permanent regression cases with every proven check, and reports the faces left
+(section~\ref{sec:ch09-tests}).
+
+Three more limits are open:
+\begin{itemize}
+\item The chain post-condition M2c holds at the turn of each edge (checked by G6.1b), not at the end of phase M2.
+  The post-condition M2 for each edge holds at the end (G6.2).
+\item \code{NodingStats::walkDefects} of step 9 is proven 0 and counted. Unlike a move defect, it does not fail the run.
+\item X9 has no caller in noding. The ray sums of the labels use it (section~\ref{sec:ch09-propagate}). Check G6.10d
+  injects failures into it directly.
+\end{itemize}
+
+
+\section{What the Tests Measure}\label{sec:ch09-tests}
+
+Each step of the method has its test. The oracles of the tests share no code with \file{exact.cpp}. They use
+rational numbers of any length and square roots with an exact sign (\file{tests/unit/planarity\_oracle.h},
+\file{noding\_oracle.h}, \file{drawing\_oracle.h}). Table~\ref{tab:ch09-gates} gives the tests, with the checks of
+their default runs in the guarantee report. Each has a long form (label \code{long}, configuration \code{Long}) that
+runs the full corpus: \tname{t_exact_kernel_long_X1} to \tname{_X11} with \num{1000000} random cases of each family,
+\tname{t_construct_long} in eight parts, \tname{t_cells_long}, the parts of \tname{t_noding_long} (catalogue,
+pencils, large cases and the F8 seeds), and \tname{t_moves_long} in four parts.
+
+\begin{table}[htbp]
+\centering
+\caption{The tests of noding}
+\label{tab:ch09-gates}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.8cm}LP{3.0cm}@{}}
+\toprule
+Test & What it checks & Default run \\
+\midrule
+G1 kernel (\tname{t_exact_kernel}) & Every family X1 to X11 against the oracle, each filter stage alone and all stages,
+  random and degenerate cases. Wrong answers of the filters; degree and length of each value; rounding; scale. &
+  \num{2760532} checks, 0 failures \\
+G2 construction (\tname{t_construct}) & P1 by the oracle, R1 exact, classes, pieces, struts against the rules by brute
+  force, tree against all pairs, scales. & \num{1000116} checks, 0 failures \\
+G3 cells and G4w weights (\tname{t_cells}) & Lemma C on every point of $P^*$, walks against a brute force, Lemma W,
+  balance, owners, scales. Forced ties of a crossing on a bisector; with the weights switched off, the oracle must
+  find a meeting. & \num{270953} checks, 0 failures \\
+G4 planarity (\tname{t_noding}) & Every pair of primitives of two live edges, exactly; K2 to K7, K10, R1, K12 and K9,
+  in all 8 orientations. & \num{6695} checks, 0 failures \\
+G6 merge (\tname{t_moves}) & Theorem 10 by brute force, Theorem 11 (a) to (d), planarity and labels, scales bit
+  for bit, kernel errors and move defects injected; the four kinds of face as regression cases; copies of copies and
+  far copies; faces reported. & \num{21572} checks, 0 failures \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}; \file{tests/unit}}
+\end{table}
+
+Some results of the tests:
+\begin{itemize}
+\item G4 measures the smallest distance of a vertex from a drawing that does not end at it as $0.3209\tol$, against
+  $\tol/4 - \tol \cdot 2^{-48}$, and the least distance of two vertices as $0.5037\tol$, against $\tol/2$.
+\item G6 compares scaled runs with scale 1 bit for bit, runs the exact planarity oracle on each run, and checks the
+  labels at uniform samples and at samples $4\tol$ to $6\tol$ from the input.
+\item The samples near the input are needed. A wrong move changes labels only within a few $\tol$ of the input. On an
+  arrangement changed as a wrong move would change it, 400 samples near the input find 25 wrong labels, and 400
+  uniform samples find 0 (G6.13b).
+\item The faces left are reported, not checked against a bound. A face is thin when it is bounded and its area is at
+  most $\tol$ times its perimeter. On the acute offsets, no face reaches beyond $d/\sin(\theta/2)$. On the thin
+  features, the farthest face, along the whole length of a rectangle $2\tol$ wide, is the rectangle's own face: it is
+  there without the copy. The crossing inputs leave no thin face.
+\end{itemize}
+
+Section~\ref{sec:ch01-timing} gives the cost of noding inside the operations.
+
+\subsection{The Workspace}
+
+All vectors of an arrangement, and all scratch lists of noding, live in a workspace of the thread
+(\code{threadWorkspace()} in \file{src/arr/workspace.h}). Each per-thread object of the library is reached by
+\code{perThread<T>()} in \file{src/core/threadstate.h}: a \code{thread\_local} pointer, with no destructor, to an
+object on the heap. A key of the thread library frees the objects of a thread when it ends. No \code{thread\_local}
+object of the library has a destructor; \tname{t_threads} checks this (T1). Between calls the workspace is cleared,
+not freed: the vectors keep their capacity. The word pool of the exact stage grows a vector that it gives out to the
+largest capacity that any returned vector had. After warm-up an operation allocates only its result. Check G4.13
+counts every \code{operator new} of a third run in one workspace and finds 0 for a circle and a rectangle, a
+digitised outline of 1,500 points, the pencil of 100 lines at gap $\tol$, and F8 seed 77 \#429518. At the end of a
+call, \code{endCall} releases a workspace that holds more than 64~MB.
+
+\section{The Rotation System}\label{sec:ch09-fans}
+
+The \term{fan} of a vertex is the cyclic order of the edge ends at it. The function \code{computeRotation} in
+\file{src/arr/rotation.cpp} gives the fans of all vertices: the ends of the live edges in counter-clockwise order of
+their spokes, from the direction $(1, 0)$. It sorts by X8 on the joints. By K5 the order is strict: no tie, and
+\code{fanTies} stays 0. Noding does not call it; the faces and the tests call it.
+
+The fan needs no probe point, no pseudo-angle and no rule about the far end of an edge. Near a vertex the only
+primitives are the spokes, so their angular order is the order of the edges in the plane (Theorem 3).
+
+\section{Faces and Labels}\label{sec:ch09-propagate}
+
+The faces and labels work on the rotation system (\file{src/arr/label.cpp}, \file{rotation.cpp}; declared in
+\file{src/arr/topology.h}). It has no sweep, and it decides nothing from rounded geometry: the fans by X8 on the exact
+joints, the ray sums by X7 and X9 on the exact primitives of the drawings, and the labels by integer sums of
+\code{dw}. It adds and moves no vertex and no edge. The steps are these:
+\begin{enumerate}
+\item \textbf{Darts and faces.} Live edge $e$ has two darts: $2e$ from $\vecn{v}_0$ to $\vecn{v}_1$, and $2e + 1$
+  back. Each dart has one face on its left. The boundary cycle of a dart comes from the rule ``next edge clockwise at
+  the head'': $\mathrm{next}(d) = \mathrm{fan}[\mathrm{cw}(\mathrm{pos}(d \oplus 1))]$. The connected components come
+  from a union-find over the edges (\code{buildFaces}). For each component, $V - E + \text{cycles} = 2$ is check C4.
+  By Theorem 3 it holds, so a failure is a defect.
+\item \textbf{The down wedge.} At each vertex, the wedge that holds the direction just counter-clockwise of
+  $(0, -1)$ is found by a binary search with X8 against that direction (\code{downWedgeEntry}).
+\item \textbf{The ray sum} at a double point $\vecn{y}$ is the sum of $\pm\code{dw}$ over the primitives that pass
+  below $\vecn{y}$ at $y_x$, with the half-open rule $x_0 \le y_x < x_1$ (Theorem 4). A box-tree query of the vertical
+  line gives the edges that can count. At a vertex $\vecn{v}$, the sum over every primitive except the spokes at
+  $\vecn{v}$ is the label of the down wedge of $\vecn{v}$. The spokes are left out because the ray starts on them, and
+  the half-open rule cannot decide a primitive through the origin of the ray.
+\item \textbf{Labels by propagation} (\code{labelPropagate}, the primary labeller). For each component $K$, the
+  ray sum at its least vertex $\vecn{v}_K$ labels the cycle of the down wedge of $\vecn{v}_K$. From that cycle the
+  labels are propagated across the edges, breadth first: crossing an edge from its right to its left adds its
+  \code{dw}. Check C2 then tests every edge. Check C3 takes the part of the ray sum that comes from the other
+  components: the sum below $\vecn{v}_K$ and the sum above it must add to 0.
+\item \textbf{Labels by ray sums} (\code{labelRaySums}, the second labeller). Every vertex labels its down wedge by
+  its own ray sum. The cycles that hold no down wedge get their labels by propagation. C2 tests every edge and every
+  vertex. Attempt~1 of the driver uses this labeller, so that it does not depend on the propagation of attempt~0.
+\item \textbf{The comparison} (\code{checkSecondLabeller}). The ray sum of every vertex is compared with the label
+  that the primary labeller gave its down wedge (P8). It runs in builds with \code{CAMCLIP\_PARANOID} and in the
+  tests.
+\end{enumerate}
+
+A selection must not keep the unbounded face, which has the label 0. A region is bounded; with the unbounded face
+selected, its boundary comes out as holes at depth 0 and C5 fires. Each fill rule of \code{makeRegion} is false at 0.
+
+Figure~\ref{fig:ch09-union} shows the faces and their winding numbers for a union of a square and a circle.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.45]
+  % Selected faces: the union of the square [0,3]^2 and the disc about (3,1.5) of radius 1.2.
+  \fill[regionfill] (0,0) -- (3,0) -- (3,0.3) arc[start angle=-90,end angle=90,radius=1.2] -- (3,3) -- (0,3) -- cycle;
+  \fill[steel!26] (3,0.3) arc[start angle=270,end angle=90,radius=1.2] -- cycle;
+  % Interior edges (not boundary edges of the union).
+  \draw[boundary,dashed] (3,0.3) -- (3,2.7);
+  \draw[boundary,dashed,draw=offsetline] (3,2.7) arc[start angle=90,end angle=270,radius=1.2];
+  % Result boundary.
+  \draw[offsetpath,line width=1.6pt,dirmark=0.62]
+    (0,0) -- (3,0) -- (3,0.3) arc[start angle=-90,end angle=90,radius=1.2] -- (3,3) -- (0,3) -- cycle;
+  % Vertices.
+  \foreach \p in {(0,0),(3,0),(3,3),(0,3),(3,0.3),(3,2.7),(1.8,1.5),(4.2,1.5)} \node[vtx] at \p {};
+  % Face labels (w0, w1).
+  \node[font=\small] at (0.95,1.5) {$(1, 0)$};
+  \node[font=\small] at (2.45,1.5) {$(1, 1)$};
+  \node[font=\small] at (3.62,1.5) {$(0, 1)$};
+  \node[font=\small] at (4.6,2.75) {$(0, 0)$};
+  % Edge annotations.
+  \node[font=\footnotesize,anchor=north] at (1.5,-0.05) {\code{dw} $= (+1, 0)$};
+  \node[font=\footnotesize,anchor=south] at (1.5,3.05) {\code{dw} $= (+1, 0)$};
+  \draw[construct,-{Stealth[length=1.5mm]}] (-0.15,2.3) .. controls (1.0,2.5) and (2.2,2.4) .. (2.95,2.1);
+  \node[font=\footnotesize,anchor=east,align=right] at (-0.15,2.3) {inside: the same\\selection on both sides};
+  \node[font=\footnotesize,anchor=west,text=construct] at (4.25,1.2) {x extreme of the circle};
+\end{tikzpicture}
+\caption{The faces of the arrangement of a square (channel 0) and a circle (channel 1), each labelled with
+$(\wind_0, \wind_1)$. Each edge runs in the direction of its counter-clockwise input, so the inside is on its left and
+its \code{dw} is $+1$ in its channel. A union selects the faces with $\wind_0 \ne 0$ or $\wind_1 \ne 0$ (shaded). The
+result boundary (teal) is the set of edges with a selected face on exactly one side. The dashed edges have selected
+faces on both sides and are not in the result. An intersection with the same arrangement selects only the face
+$(1, 1)$.}
+\label{fig:ch09-union}
+\end{figure}
+
+\subsection{The Checks}
+
+The checks C1 to C5 run in every operation, in release builds:
+
+\begin{table}[htbp]
+\centering
+\caption{The checks of the arrangement.}
+\label{tab:ch09-checks}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.0cm}LP{4.3cm}@{}}
+\toprule
+Check & Test & Finds \\
+\midrule
+C1 & The contact residual (section~\ref{sec:ch09-contacts}). Used by the clip. & A crossing formula
+  outside its accuracy. \\
+C2 & Every edge that the propagation does not use demands $\wind(\text{left}) = \wind(\text{right}) + \code{dw}$ in
+  each channel. & An inconsistent \code{dw}, a wrong rotation. \\
+C3 & The ray sum below the least vertex of a component and the ray sum above it agree. & A wrong reference value. \\
+C4 & Euler's formula $V - E + \text{cycles} = 2$ for each component. & A rotation system that is not planar. \\
+C5 & Every traced loop closes (\code{c5Trace}). The depth parity of each result loop agrees with the sign of its
+  area (\code{c5Depth}). \code{nest} finds no two loops that cross (\code{c5Crossing}) or are equal
+  (\code{c5Duplicate}). The exact I1 check of the output leaves no pair of segments that meet badly
+  (\code{i1Unrepaired}, counted as \code{c5Crossing}). & An inconsistent selection; output segments that cross. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/topology.h} (\code{TopologyStats})}
+\end{table}
+
+By Theorems 1, 3 and 4, C2 to C4 never fire on what noding hands over. A failure is a defect, not a case to retry.
+C5 is different. The output rule puts each output part within $3\tol/2$ of its piece, but it does not keep two
+output parts from crossing. The exact I1 check of section~\ref{sec:ch09-extract} finds such a pair, and C5 fires
+where the repair cannot part it (section~\ref{sec:ch09-open6}). C5 counts per call of the extraction, so one C5 on a
+topology does not make the later selections on it fail. The offsets add three more checks, C6 to C8. Chapter~\ref{ch:booleans} describes the offsets.
+
+\section{Reading a Result}\label{sec:ch09-extract}
+
+The function \code{extractRegion} (\file{src/arr/extract.cpp}) takes a face selection and gives a \code{Region}. The
+loops come from the rotation and the labels. Rounding occurs only in what is written out, and the I1 check decides
+on what is written, exactly. The steps are these:
+\begin{enumerate}
+\item \textbf{Boundary darts} are the darts with a selected face on their left and an unselected face on their right.
+\item \textbf{Loops.} From a boundary dart, the next boundary dart is found at its head: rotate clockwise through the
+  fan from the dart's own end, and cross every edge that has the selected face on both sides. A loop that comes back to
+  a vertex that it passed before is cut off there (\code{cutLoops}), so that every output loop is simple. A trace that
+  does not close is C5 (\code{c5Trace}).
+\item \textbf{Reference segment.} The reference segment $S$ of an edge is the owner of its piece of least rank that is
+  not a strut, with ties to the smaller segment. If struts alone own the piece, it is the strut of least rank
+  (\code{RefSeg::strut}). The winning owner of the edge gives the tag: its owner record of least rank that is not
+  a strut. \code{Tag::Shared} is set if the edge has more than one owner with the role \code{Boundary} or
+  \code{OffsetPiece}.
+\item \textbf{Runs.} Consecutive darts of a loop make one output segment when they have the same reference segment,
+  the same direction along it, the same curve and the same winning segment, and the loop passes their common vertex
+  only once. This undoes the x-monotone cuts and the cuts by edges that are not in the result, and removes the
+  vertices of degree 2 that the struts leave. A run is never more than one input segment.
+\item \textbf{Geometry out.}
+  \begin{itemize}
+  \item A vertex with an original row gets the original coordinates, bit for bit. Any other vertex is translated back
+    from the local frame, with one rounding.
+  \item On a line $S$, the output is the straight segment between the two vertices. It is not checked: both ends lie
+    within $\rho$ of $S$ (Lemma O), and the set of points within $\rho$ of a segment is convex.
+  \item A run that is the whole input segment $S$, between its own two points, gets the bulge of $S$, bit for bit
+    (G15).
+  \item Any other run on an arc goes from the joint of its first dart to the joint of its last dart. Its sweep is taken
+    between the two joints and clamped to the sweep of $S$; a run whose joints come in the reverse order gets sweep 0
+    and is written as its chord (\code{reversedRuns}). Its bulge comes from its chord and its apex:
+    $\bulge = -2\,(\vect{d} \times (\vecn{m} - \vecn{p}_0)) / \abs{\vect{d}}^2$, clamped.
+  \item Each such arc is checked exactly: it must lie within $3\tol/2$ of $S$ (X10 with $R = 3/2$, in the local
+    frame). If it does not, it is split at the middle angle, and each half is checked again. A part at most $\tol/4$
+    long is written as a line. The split ends after at most 48 levels (\code{splitCapHits}), and every output part lies
+    within $3\tol/2$ of $S$ (Lemma O).
+  \end{itemize}
+\item \textbf{The chord rule on the written points}. R1 keeps the vertices more than $\tol/2$ apart in the
+  local frame, but the output is written in the coordinates of the caller, with one rounding. Far from the origin, or
+  with copies moved by $\tol/2$, two written vertices can then be $\tol/2$ apart or less (one case: $0.498\tol$).
+  Thus every written chord of $\tol/2$ or less, decided exactly on the written doubles, has its two ends welded. The
+  points joined by such chords make classes across all loops. Each class becomes its input point (G15; the least in
+  $(x, y)$ order if there are several), or else its least point. A segment that became a point is removed, and the
+  vertex before it takes the bulge, tag and data of the segment after it. There are at most 8 rounds
+  (\code{weldShortChords}, \code{outputWelds}). A weld moves a vertex by at most a few $\tol/2$, within the bound of
+  G3, and G3 and I1 are checked after it.
+\item \textbf{Slivers.} A loop with $\abs{\area} \le \tol \cdot \text{length}$ is dropped, unless a loop that is kept
+  lies inside it (\code{dropSlivers}). The loops are judged from the innermost out on the tree of all loops. A
+  dropped loop is counted in \code{Report::droppedSlivers}; a sliver kept because it holds a loop is counted in
+  \code{keptSlivers}. This is the only place where anything small is removed.
+\item \textbf{I1 of the output, exactly}. Every pair of output segments whose boxes meet is tested with the
+  kernel in the stored doubles: X1 gives the common points of the two curves, X4 tells whether each lies on the
+  segments, and X5 whether it is a common stored end. Two segments on one curve must not share a stretch. A pair that
+  fails and has a common stored end $\vecn{v}$ is repaired at $\vecn{v}$: an arc whose reference is an arc is written
+  as the chord from $\vecn{v}$ to the point of its curve at $1/2, 1/4, \ldots$ of its sweep, the first chord that lies
+  in $N(S, 3/2)$ exactly and is longer than $\tol/2$, followed by the rest of the arc. The loops are checked again, at
+  most 6 rounds (\code{i1Rounds}, \code{i1Repairs}). A pair that still fails, a pair that meets away from every common
+  stored end, or a pair of two lines makes C5 fire (\code{i1Unrepaired}). Thus a region with \code{Status::Ok} or
+  \code{Status::Repaired} holds I1 exactly, by the check. The check runs after the slivers, and the slivers are judged
+  again after a repair. After a repair, the chord rule on the written points runs again, and if it moves a vertex, I1
+  is checked again.
+
+  The repair has these further cases:
+  \begin{itemize}
+  \item \textbf{Merged line runs.} Far from the origin, two input lines of one loop at a small angle can pass the
+    same two vertices through different inner vertices. Each run would become the same chord, a stretch that two
+    output segments share. The repair writes such a run of a failing pair again through its inner vertices
+    (\code{i1Unmerged}). That is the arrangement's own drawing, which is simple by K1.
+  \item \textbf{Spikes.} Two consecutive arcs of one loop leave a stored vertex $\vecn{v}$ nearly
+    tangent and curve to the same side, so they cross again near $\vecn{v}$; for example, arcs that leave $\vecn{v}$
+    about $6^\circ$ apart and cross again about $3.7\tol$ from it. The two longest chords would then cross the rest
+    of the other arc, away from $\vecn{v}$. The two chords of such a pair are chosen together: the pairs
+    $(k_\text{in}, k_\text{out})$ of the chords at $1/2^{k}$ of each sweep are tried in the order of their sum, up to
+    30 each, the least first. The first pair whose new segments pass the exact check of every pair is kept
+    (\code{repairOutputI1}, \code{rewriteWithChords}; counted in \code{i1SpikeChords}). The least pair is the choice
+    of the single repair above. Every chord lies in $N(S, 3/2)$ and is longer than $\tol/2$.
+  \item \textbf{The tip of a thin spike}. Where the two sides of a spike stay within $\tol$ of each other
+    for a long stretch, the written arcs can cross far from $\vecn{v}$, where no chord reaches; for example, arcs that
+    meet at $\vecn{v}$ at an angle of about \num{3e-9} and again about \num{3e7}~$\tol$ from it. Where no pair
+    of chords serves, the tip is cut off (\code{rewriteSpikeTip}): $A$ to the point $p$ at arc length $L$ before
+    $\vecn{v}$, a line from $p$ to the point $q$ of $B$ at arc length $L$ after $\vecn{v}$, then $B$ from $q$, for
+    $L$ = step/32 of the shorter side, step 1 to 32. The least step whose new segments pass the exact check is taken.
+    A tip is cut only where it is a sliver: its side on $A$ lies in $N(B, 3/2)$ and its side on $B$ in $N(A, 3/2)$,
+    decided exactly (X10). Counted in \code{i1SpikeTips}.
+  \item \textbf{Two loops joined at a horn}. A hole that touches its outer loop at $\vecn{v}$ makes two
+    horns, each bounded by arcs of two loops that leave $\vecn{v}$ and curve to the same side. Where no chords part
+    them, the two loops become one: loop $a$ up to $\vecn{v}$, loop $b$ from $\vecn{v}$ round to $\vecn{v}$, then
+    the rest of $a$. The segments stay the same, each in its direction, so the region does not change. The two arcs
+    are then a spike, and the next round treats them as above. Counted in \code{i1CuspJoins}.
+  \item \textbf{The fan at a common stored end}. With $\vecn{v}$ at
+    the origin, the tangent along $x$ and the centres above, the chord of the arc of radius $r_j$ at sweep $t_j$,
+    $y = x\,t_j/2$, meets an arc of radius $r_i < r_j$ again at $x = r_i t_j$, before its own end $r_j t_j$. Thus
+    the arc that curves more must be cut beyond that point, with $t_i > t_j$, for each pair. Chords chosen two arcs at
+    a time do not ensure this for three or more arcs. All segments with the stored end $\vecn{v}$ are placed
+    together. Lines, merged runs, chords fixed by another rule and arcs that cannot be cut come first. The other
+    arcs follow in the order of their reference radius, the least first, each with the least $k$ whose new segments
+    meet the segments placed before it only at common stored ends (exact). An arc left whole that blocks a chord is cut too, and the fan is
+    placed again. Where an arc finds no $k$, its nearest partner across the horn gets a tip cut (one loop) or a join
+    (two loops). Counted in \code{i1CuspChords}. The fan only chooses among outputs that the exact I1 check then
+    judges, so it cannot make a region wrong.
+  \item \textbf{No loop that passes a point twice}. A joined loop passes $\vecn{v}$ twice. Where the next
+    round parts the two arcs by chords and not by a tip cut, both chords end at $\vecn{v}$, and the exact I1 check
+    accepts the loop, because its segments meet only at a common stored end. After the I1 check passes, each loop
+    that passes a written point twice is cut there into two loops (\code{splitAtRepeatedPoints}, counted in
+    \code{i1LoopSplits}). Each segment keeps its direction and order, so the boundary, the region and I1 do not change.
+    A cut counts as a repair for the chord rule and G12 that follow.
+  \end{itemize}
+
+  Three more steps serve curves tangent at one point with near-equal radii. Two such
+  circles of radii $r < R$ are about $s^2 (R - r) / (2 r R)$ apart at arc length $s$ from the touch point, so their
+  written arcs can cross far beyond the reach of every chord. Each step only proposes an output, and the exact
+  I1 check of the whole output judges it:
+  \begin{itemize}
+  \item \textbf{The pin}. A pair that meets badly with no common stored end has no chord to try. For an
+    output arc $u$ of such a pair and each end $e$ of the other segment whose angle about the centre of $u$'s
+    reference is in the sweep of $u$, more than $\tol$ of arc length from its ends, the point $X$ of the reference at
+    that angle is taken if it is within $2\tol$ of $e$. Then $u$ is written again from its start to $X$ and from $X$
+    to its end, each piece in $N(S, 3/2)$, exactly. Near $X$ the written pieces follow the reference to the rounding,
+    so they pass $e$ on the side of the reference. A pin is refused where a written chord would be $\tol/2$ or
+    shorter. Counted in \code{i1Pins}.
+  \item \textbf{The family cut}. The output is written again from the whole boundary cycles of the selected
+    faces, so that each wedge of the region at a vertex $\vecn{w}$ that is passed twice is a spike. For $L = 2\tol$,
+    $4\tol$, $8\tol$, \ldots{} the tips at arc length $L$ that are slivers are all cut at the same $L$, and the least
+    $L$ whose output passes the exact I1 check is taken. Counted in \code{i1FamilyCuts}.
+  \item \textbf{The wedge cut}. At a stored vertex $\vecn{w}$ the arriving and leaving sides
+    alternate around $\vecn{w}$. Between them lie wedges of the region and wedges of its complement. Each pair of
+    adjacent sides that meets badly is cut at its own $L$, the thinnest wedge first: the tip of a wedge of the region
+    is removed, and the tip of a wedge of the complement is filled. The cut is at $L = 2\tol \cdot 2^{i/4}$,
+    $i = 0, 1, \ldots$, the least $L$ at which the tip is a sliver (each side within $3\tol/2$ of the other side's
+    reference, decided exactly), the written points $p$ and $q$ of the two sides at $L$ are more than $\tol/2$ apart,
+    the new segments meet neither each other nor the sides next to the pair badly, and $L$ is strictly below the $L$
+    of each cut made inside the pair. The window in which $p$ and $q$ are apart and the tip is still a sliver has the
+    ratio $\sqrt{3}$ in $L$, and the step $2^{1/4}$ puts at least two values of $L$ in it. The vertices to
+    cut are the ends of the pairs that meet badly in the cut's own output before repair. Counted in
+    \code{i1WedgeCuts}.
+  \end{itemize}
+
+  The driver tries the repair (with the pin), then the family cut, then the wedge cut. The loops of a step are taken
+  only if they pass the exact I1 check and then the other invariants of a region and C5. If either check
+  refuses them, the next step is tried, and C5 fires only when all three are refused.
+\item \textbf{Full circles.} A full circle that no other kept loop touches at its vertices is split at its leftmost and
+  rightmost points. A circle that another loop touches keeps its two vertices (\code{touchingCircles}). This is done
+  before the tree, so that C5 judges the loops as they are stored.
+\item \textbf{Tree and C5.} \code{nest(kept, eps)} gives the tree of the loops. An outer loop (counter-clockwise) must
+  be at an even depth and a hole at an odd depth (\code{c5Depth}); \code{nest} must find no crossing and no duplicate.
+  Then \code{RegionAccess::assemble} makes the region from the loops and the parents.
+\end{enumerate}
+
+The bulge from the chord and the radius would be simpler, but it is wrong near half a turn. An end that moved by $\tol$
+along the curve would move the apex by $\sqrt{2 r \tol}$. Chapter~\ref{ch:numerics} tells more about arcs near half a
+turn.
+
+With Lemma N, the output check gives G3: the closed curve made of the output of an edge and its drawing backwards
+lies within $3\tol/2$ of the reference segment $S$, so it winds about no point farther away. With K9, a point farther
+than $4\tol$ from every input segment is on the correct side of the result. The check is made against $S$, which
+holds the piece $P_e$ of the edge. $N(P_e, 3/2)$ is inside $N(S, 3/2)$, so it is weaker than a check against $P_e$.
+It is enough for G3, because $S$ is an arc of at most half a turn whose neighbourhood
+holds both the output and the drawing. Where $S$ is a strut, the output lies within $5\tol/2$ of an input
+segment, not $3\tol/2$: each point of a strut is within $15\tol/16$ of an input segment.
+
+\section{The Driver and the Order of Attempts}\label{sec:ch09-driver}
+
+The driver, \code{runRegionOperation} in \file{src/arr/driver.cpp}, runs noding, the faces, a labeller, the checks
+and the extraction. It is the only place that knows about retries and fallbacks. Noding has no loop and no fallback
+(Theorem 13). The attempts are a protection against a defect in C2 to C5. When those checks fail, the operation is
+repeated in a fixed order, and \code{Report::attempt} records how far it went. The tests require
+\code{attempt == 0} on the catalogue.
+
+\begin{table}[htbp]
+\centering
+\caption{The order of attempts.}
+\label{tab:ch09-attempts}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.3cm}P{2.2cm}P{2.6cm}L@{}}
+\toprule
+Attempt & Noding & Labelling & Why it is a different try \\
+\midrule
+0 & at $\tol$ & propagation & \\
+1 & reused & ray sum at each vertex & It uses no propagation. It does not change the extraction: the labels are
+  the same (P8). \\
+2 & at $16\tol$ & propagation & It welds and merges what was near at $\tol$. \code{Report::eps} returns the value
+  used. \\
+3 & reused & ray sum at each vertex & \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/driver.cpp}, \file{src/arr/noding.h} (\code{NodingOptions::epsScale})}
+\end{table}
+
+If attempt 3 fails, the operation returns its safe result with \code{Status::Fallback}. Each operation has a safe
+result (table~\ref{tab:ch07-fallback}). For example, a boolean on regions returns its first operand unchanged, and a
+shrinking offset returns an empty region. The safe result of \code{makeRegion} is the empty region. The degenerate
+catalogue must finish with \code{attempt == 0}. In the fuzz driver \tname{d_fuzz}, the cases with \code{attempt > 0}
+must stay under 1 in \num{100000}. Chapter~\ref{ch:verification}
+gives the test policy.
+
+Three more rules of the driver are in the code:
+\begin{itemize}
+\item \code{InvalidInput} from noding is kept for input outside the domain, refused options and a \code{dw} beyond
+  16 bits. It gives an empty region with \code{Status::InvalidInput}.
+\item A kernel error or a move defect in noding is a failure of the method, not an answer about the input. It fails
+  both attempts that use that noding, and the driver goes on to the next noding, then to \code{Fallback}.
+\item A kernel error after noding (X8, X9 or X10 in the fans, the ray sums or the output check) fails its attempt like
+  a check.
+\end{itemize}
+Topology memory above the workspace limit is released after the call. The test hook
+\code{setTopologyCheckFailForTest(n)} makes the next $n$ attempts fail their checks; \tname{t_label} L8 uses it for
+P19.
+
+\section{What the Tests of the Faces and Labels Measure}\label{sec:ch09-tests6}
+
+Three tests and one cost test check the topology, the labels and the extraction (table~\ref{tab:ch09-tests6}).
+\tname{t_label} runs the corpus of the noding tests: the catalogue of degenerate cases and the random families F0 to
+F9. Its short run takes the catalogue without its large cases in orientations 0 and 1. The long test
+\tname{t_label_long} runs every orientation and the large cases, in four parts. Section~\ref{sec:ch11-region} gives
+the measured worst cases.
+
+\begin{table}[htbp]
+\centering
+\caption{The tests of the faces, the labels and the extraction}
+\label{tab:ch09-tests6}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.6cm}L@{}}
+\toprule
+Test & What it checks \\
+\midrule
+\tname{t_label} L1 to L4 & C4; the fans strictly sorted by X8 on every tangent case (K5); C2 and C3; the second
+  labeller against the propagation at every vertex, and the labels of attempt 1 against those of attempt 0 (P8). \\
+L5 & Membership (G3): at random points farther than $4\tol$ from the input, the region of each label agrees with the
+  winding number of the input; each point of winding $w \ne 0$ finds a selection of label $w$. \\
+L6 & C5 never fires; each extracted region holds I1 exactly, by the oracle \file{tests/unit/region\_i1\_oracle.h}. \\
+L7 & Each output part lies within $3\tol/2$ of its reference curve, exactly (all parts, by
+  \code{setOutputCheckAllForTest}); each output segment within $3\tol/2$ of an input segment, or $5\tol/2$ where it is
+  drawn on a strut, and within $11\tol/2$ of the segment of its tag. The measured worst distance is printed. \\
+L8, L9 & P19: forced check failures give attempts 1 and 2 and then \code{Fallback}; copies of a loop shifted by 0.02
+  to $3.5\tol$, which make edges on struts alone. \\
+L10 & The driver on the catalogue: each channel of closed loops through \code{makeRegion} with \code{NonZero} and
+  \code{EvenOdd}, \code{Status::Ok} at attempt 0 with no fan tie; P4, G3 against the winding of the channel, and the
+  area against the label regions within $8\tol$ times the length. \\
+\tname{p_region} & P4: the structure of each result, with I1 exact; P7: pass-through of untouched segments (G15);
+  P27 and G14: determinism, scaling and translation. It runs the touching catalogue in 8 orientations and 3 fill rules,
+  each result also turned a quarter turn and mirrored, 300 pairs of kissing circles, and the sliver regressions. \\
+\tname{d_region} & \code{makeRegion} against Clipper2 under the four fill rules, by bracketing: membership (DR1),
+  area (DR2), status \code{Ok} at attempt 0 (DR3), the tree against \code{PolyTreeD} (DR4). \\
+\tname{t_region_cost} & R1 and R2: \code{node} and \code{makeRegion} on \textit{bird1} under 30~ms and 100~ms
+  (measured 20.6 and 39.7~ms on an Intel Core i9-14900T). R3 and R4: the filter frame and the fast paths change no arrangement. \\
+\bottomrule
+\end{tabularx}
+\src{the headers of \file{tests/unit/t\_label.cpp}, \file{tests/property/p\_region.cpp},
+\file{tests/diff/d\_region.cpp} and \file{tests/unit/t\_region\_cost.cpp}; \file{docs/guarantees.md}}
+\end{table}
+
+The catalogue of \tname{t_label} runs at the scales $2^k$ for $k = -250, -200, \ldots, 250$, each also moved far
+out, wherever the case is in the domain, and the G14 check of \tname{p_region} scales by $2^k$ for the same values of
+$k$. L10 runs 476 calls of \code{makeRegion} in the short run, each \code{Ok} at attempt~0.
+
+\section{Limits of \texttt{makeRegion}}\label{sec:ch09-open6}
+
+Two rules of the extraction keep it correct at the edges of the domain and on dense pencils:
+\begin{itemize}
+\item \textbf{Small $\tol$.} The input domain bounds the numbers that a caller gives, not the $\tol$ that an operation
+  forms, which reaches $2^{-282}$ inside the domain. The extraction therefore calls \code{detail::nestLoops}, the work
+  of \code{nest} without its domain check, and so do the input check of a boolean, \code{locate} and \code{length} in
+  the fast path, and \code{length} in \code{clip\_ref}. \code{makeRegion} and the boolean of loose paths refuse a
+  caller's $\tol$ outside $\{0\} \cup [2^{-250}, 2^{250}]$ with \code{InvalidInput}, as the operations on regions do.
+\item \textbf{Merged runs on one line.} A merged run of edges on one input line written as one chord, without its
+  inner vertices, could pass an inner vertex on the wrong side. Such a run is written through its inner vertices. The
+  closed pencil of \num{1000} lines at gap $\tol$ extracts all 90 label regions with no C5 in orientations 1 and 2.
+  For an edge that is not merged, the chord never passes a vertex on the wrong side. That two such chords never cross
+  is not proven; none is known, and the exact I1 check decides each result.
+\end{itemize}
+
+These items are open (items 1 to 3 of section~\ref{sec:ch01-items}):
+\begin{enumerate}
+\item \textbf{Attempt 1 repeats attempt 0 for extraction defects.} When C5 fires in the extraction, attempt 1 labels
+  the same arrangement by ray sums, gets the same labels, and fails again. Thus attempt 2 always follows, at the cost
+  of one more pass of labels and extraction. Attempt 1 is kept, because it is the only defence against a defect of
+  the labeller.
+\item \textbf{Cost on dense input.} No test measures the budgets of G8 on dense input, and not all are met. The
+  closed pencil of \num{1000} lines meeting within $\tol$: \code{makeRegion} takes 380 to 391~s (two runs) on an AMD EPYC 4124P
+  (\code{bench\_workload -{}-full}), against 2~s for \code{node} in each orientation. Fifty tangent circles:
+  \code{node} takes 0.13~s and \code{makeRegion} 0.13~s, against 0.5~s (Intel Core i9-14900T). Twenty circles
+  through one stored point with radius ratios from 0.99 to $1 - 10^{-12}$: \code{makeRegion} takes 0.024 to
+  0.045~s; other placements of the touch point have no cost measurement. The results are correct
+  (\code{Ok} at attempt~0); \tname{t_region_cost} passes as configured.
+\item \textbf{Proofs and stated bounds.} The repairs of the output (the chords, the tip cut, the join, the fan, the
+  pin and the family cut) are checked exactly by the next I1 check, but they are not proven to succeed. The wedge cut
+  is proven to succeed for one class of tangent curves; item 1 of section~\ref{sec:ch09-open7} gives the cases that
+  are only measured. The bulge tolerance of \num{1e-9} in G14 is stated, not derived, against a measured worst of
+  \num{2.23e-12}. The output check is against $S$, not $P_e$ (section~\ref{sec:ch09-extract}). No input of the tests
+  fails the completeness check of L5, because that needs a wrong label.
+\item \textbf{Diagnosis.} The test hook \code{setI1FailuresForTest} in \file{topology.h} lists the pairs that the I1
+  check cannot repair; it is kept for diagnosis.
+\end{enumerate}
+
+\section{Limits of the Booleans}\label{sec:ch09-open7}
+
+These cases of curves that touch have tests of their own:
+\begin{itemize}
+\item \textbf{Three mutually tangent curves.} A circle made tangent in doubles is tangent only to the rounding, so
+  without a weld the arrangement would have no vertex where it touches the other curve, and the written arcs would
+  cross with no common stored end. The crossing pass welds a touch point (section~\ref{sec:ch09-crossings}).
+  \code{makeRegion(\{a, b, c\})} of \code{genThreeKissingCircles(1, 2, 0.5)} gives \code{Ok} at attempt~0 and the area
+  16.493361431346354. \tname{t_boolean} B12 tests this row of the catalogue.
+\item \textbf{Small scales.} \tname{t_boolean} B13 tests the operations at $2^k$ for $k = -250$ to 249 and far from
+  the origin.
+\item \textbf{A hole that touches its outer loop.} At the touch point the two horns have arcs that curve to the same
+  side, and chords chosen one arc at a time would cross the rest of the other arc. The chords of such a pair are
+  chosen together, and where no pair serves, the two loops are joined and the tip of the horn is cut off
+  (section~\ref{sec:ch09-extract}). \tname{t_boolean} B14 tests it.
+\item \textbf{Three or more circles tangent at one point, in any orientation.} The chords at a common stored end are
+  chosen for all its arcs together (the fan).
+\item \textbf{A loop that passes a stored point twice.} A join can give a loop that touches itself. Each such loop is
+  cut at the repeated point. Joins are rare, and the cut is never reached end to end in the scans; a unit test of the
+  cut and the P4 check of every result cover it.
+\item \textbf{Rows of the catalogue as operands.} \tname{t_boolean} B15 runs the other rows as operands of the
+  booleans: a hole that touches its outer loop, the D shape, the lens, circle halves, pencils, arcs at $R_{\max}/2$,
+  $R_{\max}$ and $2R_{\max}$, and the centre form with radii \num{1e-6} apart. The long test \tname{t_boolean_long}
+  runs B1, B2, B9, B14 and B15 at every scale $2^k$, $k = -10$ to 10.
+\item \textbf{P2 by membership.} $A + A = A$, $A \cdot A = A$ and $(A - B) - C = A - (B + C)$ are also checked by
+  membership against the ray-cast windings.
+\item \textbf{The ends of P20.8.} Each reference piece's ends are checked against the points of the path, within
+  $\tol/16$.
+\item \textbf{Circles tangent at one point with radii a few $\tol$ apart.} Three or more circles tangent at one
+  point, with radii a few $\tol$ to a few hundred $\tol$ apart. The family cut, the wedge cut and the pin
+  (section~\ref{sec:ch09-extract}) part the written arcs. \tname{t_boolean} B16 to B22 test these families, with
+  the touch point stored on all, some or none of the curves and arcs that end before they part, at random scales,
+  moves and turns; every result is \code{Ok} at attempt~0. \tname{t_boolean_long} and the seed sweeps of B16, B21
+  and B22 run them in the long suite.
+\item \textbf{The box of an output loop.} \code{Contour::bounds} is exact: each side is the exact extreme of the loop
+  rounded outward to a double, decided with exact sign tests. A loop inside another has its box inside the other's,
+  so the P4 tree check does not report a fault on a correct region. \tname{t_region} I5.1 checks \num{20000} random
+  arcs, and I5.2 arcs whose radius is beyond the doubles.
+\item \textbf{The oracle at flat arcs.} A winding number formed from the centre of a flat arc would carry a rounding
+  far above the arc's sagitta. The test oracle judges an arc of at most half a turn as its chord and the circular
+  segment between the chord and the arc. \tname{t_oracle} O0.5 checks it.
+\end{itemize}
+
+These items are open (items 6 to 9 of section~\ref{sec:ch01-items}):
+\begin{enumerate}
+\item \textbf{Attempt 0 for tangent curves with near-equal radii is proven only in part.} The wedge cut is proven for
+  one class: arcs tangent at a stored vertex $\vecn{v}$, on one side of their common tangent, the touch point stored
+  on every curve, each side reaching beyond the window where the two sides part, and each rest ending at a stored
+  point of its reference. For that class the wedge cut of the whole family exists and its output passes the exact I1
+  check. The wedge cut finds its vertices from its own data, and a step before it that is refused by I1 or C5 does
+  not end the attempt. So the result is \code{Ok} at attempt~0 for the class, whatever the repair, the pin and the
+  family cut do. The case where both sides lie on one apex circle and the face between them is selected is proven
+  too: the loop of the two arcs has an area far below the sliver size and is dropped. These cases are measured, not
+  proven:
+  \begin{itemize}
+  \item the touch point not stored on every curve;
+  \item arcs that end before they part, where one side ends and the other goes on, or where the two apex circles are
+    the same and the face between them is not selected. The case where both sides end at one common vertex, each
+    written as one arc on different circles, is proven: two different circles meet in at most two points;
+  \item a rest whose far end is a vertex that is not a stored point of its reference. There the written point can be
+    up to $0.523\tol + \rho$ from the reference, so the bound on the rest is an estimate.
+  \end{itemize}
+  No failing input is known. \tname{t_boolean} B16, B21 and B22 check these cases; B22 builds each case on purpose
+  (the same apex circle, one side that ends before the sides part, and a touch point not stored on every curve) at
+  random scales, moves and turns, in the default suite and in two seed sweeps of the long suite. Every output is
+  checked exactly before it is accepted, so a failure here is a retry, not a wrong region.
+\item \textbf{The order of the corrections of the driver.} A step that passes I1 but fails C5 moves on to the next
+  step. No input is known where this occurs. B23 checks the property through a test hook: the driver refuses the
+  loops of the repair as if C5 had failed on them, and B23 checks that the family cut or the wedge cut then gives an
+  \code{Ok} result at attempt~0. The check of B20 that drops the trouble points of the steps before the wedge cut
+  (the test hook \code{setWedgeTroubleDroppedForTest}) is a check of the result, not a test that a change of the cut
+  would fail.
+\item \textbf{P5 uses the library's own xor, and P20.8 does not check that sides alternate.} P5 measures a set
+  difference with \code{exclusiveOr}. That welds within $\tol$ and drops slivers under $\tol$ times the length, so it
+  cannot see a difference thinner than about $2\tol$, nor a fault that the xor and the operation share. P20.8 does
+  not check that sides alternate where pieces are joined (P20.9 compares the side at the middle of each piece); the
+  header of \tname{t_clip_ref} says so.
+\item \textbf{A comment of the clip.} The comment of \file{src/clip/window.cpp} says that \code{boundsInWindow} is
+  exact to the cut points, within $\tol/8$. A vertex within $4\tol$ of a side of the window can count as inside, so
+  the box is exact to $4\tol$ (G3). Measured worst: $1.875\tol$, only far from the origin.
+\item \textbf{Other items.} The counter \code{TopologyStats::i1SpikeChords} is for diagnosis; no test prints it. The
+  safe result of a \code{Fallback} is stamped with the $\tol$ of the operation, at which it may not hold G12. The
+  default run of \tname{p_boolean} has 600 cases; only the parts of the long test run \num{25000} each. The regression
+  of \tname{d_boolean} is one fixed case; the seeds 201 to 204 are not in CTest.
+\end{enumerate}

@@ -1,0 +1,1049 @@
+\chapter{Numerical Methods}\label{ch:numerics}
+
+This chapter gives the numerical methods of CamClip. CamClip works in doubles. It does not round its input to a grid,
+and it has no integer path. Thus every formula must keep its digits for the inputs that CAM drawings contain: flat arcs
+of large radius, small loops far from the origin, arcs near a half turn or a full turn, and coordinates anywhere in
+the input domain (section~\ref{sec:ch04-domain}).
+
+The methods are of three kinds:
+\begin{itemize}
+\item \textbf{Exact predicates.} Some decisions must be exact: the orientation of three points, the sign of an area,
+  and every topological question of noding, the weld included. They use error-free transforms, expansions, and
+  integers (sections~\ref{sec:ch10-eft} to~\ref{sec:ch10-area}, and section~\ref{sec:ch10-drawing}).
+\item \textbf{Formulas without cancellation.} Most quantities are formed so that no step subtracts two large, nearly
+  equal numbers. Examples are the signed distance from a circle, the crossings of two curves, the bulge of an arc and
+  the chord count (sections~\ref{sec:ch10-sd} to~\ref{sec:ch10-chords}).
+\item \textbf{Scaling by powers of two.} A product of two coordinates overflows above about $2^{512}$ and underflows
+  below about $2^{-512}$. Where that can occur, the operands are scaled by a power of two first. Scaling by a power of
+  two is exact, so the result is the plain result scaled, bit for bit (section~\ref{sec:ch10-scale}).
+\end{itemize}
+
+Each formula in this chapter gives its source file. Where a plainer form loses a case that CAM drawings contain, the
+section names the case, so that the reason for the form is on record.
+
+In this chapter, $u = 2^{-53}$ is the unit roundoff of a double, $\operatorname{fl}(\cdot)$ is a value rounded to the
+nearest double, and $\operatorname{ulp}(x)$ is the unit in the last place of $x$.
+
+\section{The Rules for Floating Point}\label{sec:ch10-rules}
+
+The library is built with the flags of table~\ref{tab:ch10-flags}. They are part of the contract.
+
+\begin{table}[htbp]
+\centering
+\caption{The floating-point flags of the build.}
+\label{tab:ch10-flags}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.6cm}L@{}}
+\toprule
+Flag & Purpose \\
+\midrule
+\code{-ffp-contract=off} & No fused multiply-add. Each product and each sum is rounded once, as the source is written
+  (section~\ref{sec:ch10-contract}). \\
+No \code{-ffast-math} & The compiler must not reorder, simplify or remove floating-point operations. \\
+\code{-O2}, not \code{-O3} & The CMake file changes \code{-O3} to \code{-O2} in the release flags. \\
+SSE2 doubles & The default of x86-64. No extended precision in registers. \\
+\code{/fp:precise} (MSVC) & The flag that the CMake file sets for MSVC. \\
+\bottomrule
+\end{tabularx}
+\src{\file{CMakeLists.txt}}
+\end{table}
+
+\begin{note}
+GCC and Clang are tested, on x86-64 and on 64-bit ARM (table~\ref{tab:platforms}), and MSVC on x86-64 with its
+default suite. Where long double is a 53-bit double (MSVC, Apple ARM), the long double stages run in double.
+\end{note}
+
+\section{Error-Free Transforms}\label{sec:ch10-eft}
+
+An \term{error-free transform} gives the rounded result of an operation and its rounding error, both as doubles, so that
+their sum is the exact result. CamClip uses two of them. Both need round-to-nearest, and each operation must be rounded
+once, as written.
+
+\subsection{The Sum of Two Doubles}
+
+Knuth's \code{twoSum} gives $s + e = a + b$ exactly:
+\begin{equation}
+s = \operatorname{fl}(a + b), \quad b_v = \operatorname{fl}(s - a), \quad a_v = \operatorname{fl}(s - b_v), \quad
+e = \operatorname{fl}\bigl(\operatorname{fl}(a - a_v) + \operatorname{fl}(b - b_v)\bigr).
+\label{eq:ch10-twosum}
+\end{equation}
+The form holds for any order of magnitude of $a$ and $b$, provided that nothing overflows.
+
+\subsection{The Product of Two Doubles}
+
+The Dekker and Veltkamp \code{twoProduct} gives $p + e = x y$ exactly. First each factor is split into two halves of 26
+bits or fewer, with the constant $2^{27} + 1 = \num{134217729}$:
+\begin{equation}
+c = \operatorname{fl}\bigl((2^{27} + 1)\,x\bigr), \qquad x_h = \operatorname{fl}\bigl(c - \operatorname{fl}(c - x)\bigr),
+\qquad x_l = \operatorname{fl}(x - x_h).
+\label{eq:ch10-split}
+\end{equation}
+The same is done for $y$. A product of two halves is exact in a double. Then
+\begin{equation}
+p = \operatorname{fl}(x y), \qquad e = \bigl((x_h y_h - p) + x_h y_l + x_l y_h\bigr) + x_l y_l,
+\label{eq:ch10-twoproduct}
+\end{equation}
+with each step rounded in this order. The transform is exact while the product and its low word are normal doubles. It
+does not need a fused multiply-add.
+
+\src{\file{src/query/locate.cpp}}
+
+\section{Expansions}\label{sec:ch10-expansion}
+
+An \term{expansion} is a sum of doubles that do not overlap, in increasing order of magnitude. Its exact value is the
+sum of its components. Shewchuk's \term{grow-expansion} adds one double $q$ to an expansion $(e_1, \ldots, e_n)$ without
+error:
+\begin{equation}
+\text{for } i = 1, \ldots, n: \quad (q, h_i) = \code{twoSum}(q, e_i); \qquad
+\text{result} = (h_1, \ldots, h_n, q),
+\label{eq:ch10-grow}
+\end{equation}
+with the zero components dropped. Because the components do not overlap, the sign of the exact sum is the sign of the
+largest nonzero component. A predicate can thus read its sign without rounding.
+
+A sum of products goes into an expansion in two steps: \code{twoProduct} gives the two words of each product, and both
+words are added. Table~\ref{tab:ch10-expansions} gives where CamClip takes an exact sum, and in which form.
+
+\begin{table}[htbp]
+\centering
+\caption{The exact sums of CamClip.}
+\label{tab:ch10-expansions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}LP{4.3cm}@{}}
+\toprule
+Use & Form & Source \\
+\midrule
+Orientation of three points & An expansion: 6 products, 12 terms, at most 16 components & \file{src/query/locate.cpp}
+  (\code{orientExact}) \\
+Area of a loop & One integer of 64-bit words: the products of the significands and the rounded arc terms
+  (section~\ref{sec:ch10-area}) & \file{src/geom/arcmath.cpp} (\code{ExactArea}, \code{pathArea}) \\
+Weld and the predicates of noding & Integers of any length times powers of two, after two filter stages
+  (section~\ref{sec:ch10-drawing}) & \file{src/arr/exact.cpp} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Exact Orientation}\label{sec:ch10-orient}
+
+The winding number of a point (chapter~\ref{ch:measure}) is decided on a ray from the point. Every tie on the ray is
+broken by one symbolic perturbation, and the orientation of three points is decided exactly. The function is
+\code{orientExact(a, b, p)}: the sign of the orientation, positive if $\vecn{p}$ is to the left of $\vecn{a} \to
+\vecn{b}$. It is exact for all finite coordinates, subnormals included. It works in three tiers.
+
+\subsection{Tier 1: The Filter}
+
+The determinant is formed in doubles, with a bound on its rounding:
+\begin{align}
+L &= (a_x - p_x)(b_y - p_y), \qquad R = (a_y - p_y)(b_x - p_x), \qquad \det = L - R, \label{eq:ch10-det}\\
+B &= (3 + 16u)\,u\,\bigl(\abs{L} + \abs{R}\bigr) + 2^{-1060}. \label{eq:ch10-filter}
+\end{align}
+$(3 + 16u)u = \num{3.3306690738754716e-16}$ is Shewchuk's first error bound for this form. It covers the relative
+rounding. A product that underflows is off by up to $2^{-1075}$ absolutely, and the term $2^{-1060}$ covers that (a
+difference that underflows is exact). If $\det > B$, the sign is $+1$; if $-\det > B$, it is $-1$. A product that
+overflows makes $\det$ or $B$ infinite or NaN, and the filter then does not decide.
+
+\begin{lstlisting}[caption={The filter of the exact orientation.},label={lst:ch10-filter}]
+const double detLeft = (a.x - p.x) * (b.y - p.y);
+const double detRight = (a.y - p.y) * (b.x - p.x);
+const double det = detLeft - detRight;
+const double bound = 3.3306690738754716e-16 * (std::fabs(detLeft) + std::fabs(detRight)) +
+                     0x1p-1060;
+if (det > bound && det < HUGE_VAL)
+    return 1;
+if (-det > bound && -det < HUGE_VAL)
+    return -1;
+\end{lstlisting}
+\src{\file{src/query/locate.cpp} (\code{orientExact})}
+
+\subsection{Tier 2: The Expansion}
+
+If the filter does not decide, the determinant is expanded into six products of the coordinates themselves:
+\begin{equation}
+\det = a_x b_y - a_x p_y - p_x b_y - a_y b_x + a_y p_x + p_y b_x.
+\label{eq:ch10-six}
+\end{equation}
+Each product goes into an expansion with \code{twoProduct}, and the sign is read off. This is exact while every
+coordinate is 0 or has a magnitude in $[2^{-480}, 2^{480}]$: then every product and every partial product of the split
+is a multiple of $2^{-1064}$ below $2^{962}$.
+
+\subsection{Tier 3: Integers}
+
+Outside that range, the six products are formed as integers. A double is $m \cdot 2^{E}$, with $m$ an integer,
+$\abs{m} < 2^{53}$ and $-1126 \le E \le 971$, subnormals included. A product of two is $m_1 m_2 \cdot 2^{E_1 + E_2}$,
+with $\abs{m_1 m_2} < 2^{106}$. The positive and the negative products are added as natural numbers in 70 words of 64
+bits (4,480 bits) and compared. Nothing is rounded.
+
+\begin{keyresult}
+Without the third tier, a square at $2^{513}$ would have the winding number $-1$ at its centre, and a square at
+$2^{-600}$ would have 0 inside. The test Q3.7 checks loops scaled by $2^k$ for 13 values of $k$ between $-1000$ and
+$990$, with 0 wrong winding numbers.
+\end{keyresult}
+
+\section{The Exact Weld Test}\label{sec:ch10-weld}
+
+The weld (chapter~\ref{ch:arrangement}) decides whether two points are within $\tol/2$ of each other. Two vertices must
+be more than $\tol/2$ apart (R1), and the proofs of noding rest on R1. Thus the test must be exact.
+
+The weld is the predicate X3 of the exact kernel: the sign of
+\begin{equation}
+\abs{\vecn{p} - \vecn{v}}^2 - (\tol/2)^2
+\label{eq:ch10-weld}
+\end{equation}
+for two doubles $\vecn{p}$ and $\vecn{v}$, a polynomial of degree 2 in the inputs. The three stages of
+section~\ref{sec:ch10-drawing} take its sign. The nearest of several candidates is chosen by X4, the exact power
+comparison, with weight 0. The candidates come from a hash grid with cells of $\tol/2$. The grid gives every vertex
+within $\tol$, because its double arithmetic can err by $\tol/64$.
+
+\src{\file{src/arr/exact.cpp} (\code{xWeldCompare}), \file{src/arr/weld.cpp} (\code{weldExact})}
+
+\section{The Area of a Loop}\label{sec:ch10-area}
+
+The signed area of a loop is the polygon part (the shoelace sum) plus one term for each arc: the area between the arc
+and its chord.
+
+\subsection{The Polygon Part Is Exact}
+
+The shoelace sum $\tfrac12 \sum (x_i y_{i+1} - y_i x_{i+1})$ has terms of the size of the square of the coordinates. For a
+small loop far from the origin, these terms are far larger than the area, and a rounded sum loses the area. A thin loop
+has the opposite problem: its area can be far below the products of its coordinates, and below the smallest double.
+
+CamClip forms no product of the area in doubles. It splits each coordinate into its 53-bit integer
+significand and its exponent, which is exact also for subnormal doubles. The product of two coordinates is the exact
+106-bit product of their significands, formed from four 32-bit partial products, with the sum of their exponents. Each
+arc term is formed in a frame of its own size and rounded once. All terms go into one integer (\code{ExactArea}): words
+of 64 bits, as wide as the exponents of the terms need, with two words to spare for carries. The sum is rounded once to
+the nearest double, ties to even. The orientation of the loop is the sign of the integer.
+
+Nothing can overflow or underflow on the way, for any finite coordinates and bulges. Thus the area needs no scaling.
+For a loop of segments, the area is the correct rounding of the exact area, and its sign is the exact orientation,
+whatever the size, thickness and position of the loop. An exact sum of 0 gives $+0$, also when its terms are
+negative.
+
+A compensated sum in two words would round each addition of its low word by about $X^2 \cdot 2^{-106}$ for
+coordinates near $X$: a relative error of 0.13 for a loop of radius $10^{-4}$ at $10^{10}$. An expansion of the
+two-word products would be exact only while every product and its low word are normal doubles: a loop of $10^{-30}$
+by $10^{-300}$ would get the orientation 0. Tests X2.1 to X2.4 in \file{t\_extremes} check these cases.
+
+\code{Region::area} is one such sum over the terms of all the loops of the region, rounded once. The sum of the
+rounded areas of the loops would lose the digits of an outer loop and a hole that nearly cancel: on \num{17517} of
+\num{20044} regions of the test, by a relative error of at most \num{6.2e-9}.
+
+\subsection{The Arc Term without Cancellation}
+
+The area between an arc and its chord is $r^2(\sweepang - \sin\sweepang)/2$. For a flat arc, $\sweepang - \sin\sweepang$
+cancels: the relative error is about one unit divided by $\sweepang^2$. CamClip writes the term in the chord $c$ and the
+bulge $\bulge$:
+\begin{equation}
+A_{\text{arc}} = \frac{c^2}{8}\, g(\bulge), \qquad
+g(\bulge) = \frac{(1 + \bulge^2)^2 \arctan \bulge - \bulge(1 - \bulge^2)}{\bulge^2}.
+\label{eq:ch10-arcarea}
+\end{equation}
+The two terms of the numerator still cancel as $\bulge \to 0$ (their difference is $8\bulge^3/3$). Thus for
+$\bulge^2 \le 0.09$ ($\abs{\bulge} \le 0.3$) the function sums the series to the last place:
+\begin{equation}
+g(\bulge) = 8 \sum_{n \ge 1} \frac{(-1)^n \bulge^{2n - 1}}{(2n + 1)(2n - 1)(2n - 3)}
+= 8\left(\frac{\bulge}{3} + \frac{\bulge^3}{15} - \frac{\bulge^5}{105} + \frac{\bulge^7}{315} - \cdots\right).
+\label{eq:ch10-series}
+\end{equation}
+
+A closed form with a two-term series below $\abs{\bulge} = 10^{-3}$ would not do: at $\abs{\bulge} = 10^{-3}$ the
+closed form has a relative error of $4 \times 10^{-11}$, and the two-term series is good only to $\bulge^4/35$
+relative. There is no bulge at which the two forms meet within $10^{-13}$. The full series closes this gap.
+Above $\abs{\bulge} = 2^{100}$ the function divides through by $\bulge^2$.
+
+\src{\file{src/geom/arcmath.cpp} (\code{arcAreaFactor}, \code{arcAreaTerm}, \code{pathArea})}
+
+\begin{note}
+For a crescent (two arcs on one chord that bulge the same way), the area is a small difference of two arc terms. No
+evaluation in doubles can give $10^{-13}$ of that difference. The guarantee that holds for every path is: the error is at
+most $10^{-13}$ of the sum of the sizes of the arc terms. The polygon part adds no error.
+\end{note}
+
+\section{The Signed Distance from a Curve}\label{sec:ch10-sd}
+
+Every side test and every distance test of the kernel uses the signed distance \code{sd} of a point from a supporting
+curve. This section derives it.
+
+\subsection{The Curvature Form}
+
+A supporting curve has an anchor $\vecn{a}$, a unit tangent $\vecn{t}$ at the anchor, and a signed curvature $k$: 0 for
+a line, $+1/r$ for a counter-clockwise arc, $-1/r$ for a clockwise arc. Let $\vecn{n}$ be the left normal of $\vecn{t}$.
+The centre of an arc is $\vecn{c} = \vecn{a} + \vecn{n}/k$. Figure~\ref{fig:ch10-sd} shows the quantities.
+
+For a point $\vecn{p}$, let $\vecn{d} = \vecn{p} - \vecn{a}$ and
+\begin{equation}
+f = \frac{k}{2}\abs{\vecn{d}}^2 - \vecn{d} \cdot \vecn{n}.
+\label{eq:ch10-f}
+\end{equation}
+Then
+\begin{equation}
+k^2 \abs{\vecn{p} - \vecn{c}}^2 = k^2 \abs{\vecn{d} - \vecn{n}/k}^2 = k^2\abs{\vecn{d}}^2 - 2k\,\vecn{d}\cdot\vecn{n} + 1
+= 1 + 2kf.
+\label{eq:ch10-g}
+\end{equation}
+Thus $g = 1 + 2kf = (\abs{\vecn{p} - \vecn{c}}/r)^2$. The signed distance, positive on the right of the curve's
+direction, is $\abs{\vecn{p} - \vecn{c}} - r$ for a counter-clockwise arc and $r - \abs{\vecn{p} - \vecn{c}}$ for a
+clockwise arc. In both cases it is $(\sqrt{g} - 1)/k$. Multiply numerator and denominator by $\sqrt{g} + 1$:
+\begin{equation}
+\boxed{\;\code{sd}(\vecn{p}) = \frac{2f}{1 + \sqrt{1 + 2kf}}\;}
+\label{eq:ch10-sd}
+\end{equation}
+For a line, $k = 0$ and $\code{sd} = -\vecn{d}\cdot\vecn{n}$. The unsigned distance is
+\begin{equation}
+\delta = \abs{\code{sd}} = \frac{2\abs{f}}{1 + \sqrt{1 + 2kf}}.
+\label{eq:ch10-delta}
+\end{equation}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.15]
+  \draw[constr] (0,0) circle[radius=2.2];
+  \draw[boundary,dirmark=0.75] (270:2.2) arc[start angle=270,end angle=340,radius=2.2];
+  \node[vtx,fill=construct,label={[font=\footnotesize,text=construct]above:$\vecn{c}$}] at (0,0) {};
+  \node[vtx,label={[font=\footnotesize]below:$\vecn{a}$}] (a) at (0,-2.2) {};
+  \draw[-{Stealth[length=2mm]},regionline,line width=0.8pt] (0,-2.2) -- (1.0,-2.2) node[font=\footnotesize,anchor=north] {$\vecn{t}$};
+  \draw[-{Stealth[length=2mm]},regionline,line width=0.8pt] (0,-2.2) -- (0,-1.4) node[font=\footnotesize,anchor=east] {$\vecn{n}$};
+  \node[vtx,fill=signal,label={[font=\footnotesize]right:$\vecn{p}$}] (p) at (2.0,-2.0) {};
+  \draw[-{Stealth[length=2mm]},openline,line width=0.8pt] (0,-2.2) -- (2.0,-2.0);
+  \node[font=\footnotesize,text=openline,anchor=north] at (1.45,-2.12) {$\vecn{d}$};
+  \draw[constr] (0,0) -- (1.5556,-1.5556);
+  \draw[offsetpath] (1.5556,-1.5556) -- (2.0,-2.0);
+  \node[font=\footnotesize,text=offsetline,anchor=south west] at (1.78,-1.72) {$\code{sd} > 0$};
+  \node[font=\footnotesize,text=construct,anchor=south east] at (0.62,-0.55) {$r = 1/k$};
+\end{tikzpicture}
+\caption{The quantities of the signed distance. The arc runs counter-clockwise ($k > 0$) from its anchor
+$\vecn{a}$ with the unit tangent $\vecn{t}$ and the left normal $\vecn{n}$. The point $\vecn{p}$ is on the right of the
+arc (outside the circle), so $\code{sd}(\vecn{p}) = \abs{\vecn{p} - \vecn{c}} - r > 0$. Equation~\eqref{eq:ch10-sd} finds
+it from $\vecn{d} = \vecn{p} - \vecn{a}$ without the centre.}
+\label{fig:ch10-sd}
+\end{figure}
+
+\begin{keyresult}
+All quantities in equation~\eqref{eq:ch10-sd} are of the size of the work, whatever the radius. The form
+$\abs{\abs{\vecn{p} - \vecn{c}} - r}$ subtracts two numbers of the size of the radius and loses their common digits.
+Thus a flat arc of radius $10^6$ is measured as exactly as a line.
+\end{keyresult}
+
+\subsection{Deep inside a Circle and Far outside It}
+
+$g = 1 + 2kf$ is formed as a difference from 1. Its absolute error is a unit in the last place of 1, wherever
+$\vecn{p}$ is. Near the centre, $g$ is small, and $\sqrt{g}$ changes that error into a relative error of \code{sd} of up
+to $10^{-8}$. For a circle of the size of the work that is more than $\tol$, against the $\tol/16$ that the error
+budget gives to the evaluation of \code{sd}.
+
+Thus where $g < 1/4$ (nearer the centre than half the radius), \code{sd} uses the gradient of $f$ instead:
+\begin{equation}
+k\vecn{d} - \vecn{n} = k(\vecn{p} - \vecn{c}), \qquad \code{sd} = \frac{\abs{k\vecn{d} - \vecn{n}} - 1}{k}.
+\label{eq:ch10-sdinside}
+\end{equation}
+The length $\abs{k\vecn{d} - \vecn{n}}$ has the same absolute error as $g$, but the square root does not magnify it.
+The same form is used where $g > 2^{900}$ or $g$ is not finite (a point more than about $2^{450}$ radii from a small
+circle). There $\abs{k\vecn{d} - \vecn{n}}$ is far above 1, and nothing cancels.
+
+\subsection{Offset Curves}
+
+A curve with a base stores the signed offset $D$. Its distance is $\code{sd}_{\text{base}}(\vecn{p}) - D$. The function
+\code{offsetCurve} makes the curve at the signed distance $D$ to the right of its base: the same tangent, the anchor
+moved by $D$, the curvature $k/(1 + kD)$ and the same centre. If $1 + kD \le 0$, the offset passes the centre and there
+is no such curve.
+
+\subsection{Parameters and Points along a Curve}
+
+All positions along a curve are arc lengths from the anchor. The parameter of a point is that of its projection:
+\begin{equation}
+s = \frac{1}{k}\operatorname{atan2}\bigl(k\,\vecn{d}\cdot\vecn{t},\; 1 - k\,\vecn{d}\cdot\vecn{n}\bigr).
+\label{eq:ch10-param}
+\end{equation}
+The sine and the cosine of the angle at the centre are $k\,\vecn{d}\cdot\vecn{t}$ and $1 - k\,\vecn{d}\cdot\vecn{n}$, both
+times $\abs{\vecn{p} - \vecn{c}}/r$. For a flat arc, the angle is small, and $k\,\vecn{d}\cdot\vecn{t}$ carries all its
+digits. They would be lost if 1 were added to it first.
+
+The point at the arc length $s$ is
+\begin{equation}
+\vecn{a} + \frac{\sin(ks)}{k}\,\vecn{t} + \frac{1 - \cos(ks)}{k}\,\vecn{n}.
+\label{eq:ch10-point}
+\end{equation}
+For $\abs{ks} < 0.02$, both factors are summed from their series, which have no division by $k$ and no cancellation.
+Otherwise $1 - \cos(ks)$ is formed as $2\sin^2(ks/2)$.
+
+\src{\file{src/geom/curve.h}, \file{src/geom/curve.cpp} (\code{sd}, \code{offsetCurve}, \code{paramOf},
+\code{pointAtParam})}
+
+\section{Crossings of Two Curves}\label{sec:ch10-cross}
+
+The contact kernel (chapter~\ref{ch:arrangement}) calculates the interior points of two pieces from the formulas of
+this section. Each formula works in the fixed order of the pair, so that the same bits come out whichever piece the
+caller names first.
+
+\subsection{The Radius Cap}
+
+The radius cap $R_{\max} = \tol \cdot 2^{44}$ bounds the error of a crossing. With $\abs{\vecn{c}} < 2 R_{\max}$, a
+unit in the last place of a centre coordinate is at most $\tol/256$. Each formula is a few operations, so a calculated
+point is within $\tol/16$ of both curves before the residual check. An arc above $R_{\max}$ is
+changed to chords on entry. The residual check (C1) then makes this statement a fact at run time: every crossing must
+be within $\tol/8$ of both curves.
+
+\subsection{Two Lines}
+
+Let $\vecn{t}_a$ and $\vecn{t}_b$ be the unit tangents and $L$ the length of the longer piece. If
+$\abs{\vecn{t}_a \times \vecn{t}_b}\,L \le \tol$, the lines are closer to parallel than $\tol$ over the longer piece.
+Then there is no interior point: wherever such lines cross inside both pieces, the ends of each lie within $\tol$ of the
+other, and the end contacts and the overlap test decide. Otherwise
+\begin{equation}
+s = \frac{(\vecn{a}_b - \vecn{a}_a) \times \vecn{t}_b}{\vecn{t}_a \times \vecn{t}_b}, \qquad
+\vecn{p} = \vecn{a}_a + s\,\vecn{t}_a.
+\label{eq:ch10-lineline}
+\end{equation}
+
+\subsection{A Line and an Arc}
+
+Let $h = \vecn{t} \times (\vecn{c} - \vecn{a})$ be the signed distance of the centre from the line (positive on its
+left). The classification uses $h$ and $r$:
+\begin{itemize}
+\item $\abs{h} > r + \tol$: nothing.
+\item $\abs{\abs{h} - r} \le \tol$: one touch. The point is the middle of the closest pair: on the normal through the
+  centre, at the distance $(\abs{h} + r)/2$ from the centre towards the line.
+\item Otherwise: two crossings.
+\end{itemize}
+
+The two crossings do not come from the centre. From the centre, the half chord $\sqrt{(r - \abs{h})(r +
+\abs{h})}$ carries the error $\operatorname{ulp}(r)$ of $r - \abs{h}$, magnified by $r/s$ along the line. For a flat arc
+of radius 1763 and a chord of 0.42 that is $2 \times 10^{-9}$, four times $\tol$ along the line. That is enough to
+move a crossing at the end of the arc from outside the arc to inside it.
+
+Instead, the crossings are the roots of $f$ of the arc along the line. Let $\vecn{q}_0$ be the foot of the arc's
+anchor on the line, $\vecn{u}$ the line's unit tangent and $\vecn{d}_0 = \vecn{q}_0 - \vecn{a}_{\text{arc}}$. Along
+$\vecn{q}_0 + s\vecn{u}$, $f$ is the quadratic
+\begin{equation}
+f(s) = \alpha s^2 + \beta s + \gamma, \qquad
+\alpha = \frac{k}{2}, \quad
+\beta = k\,\vecn{d}_0\cdot\vecn{u} - \vecn{u}\cdot\vecn{n}_{\text{arc}}, \quad
+\gamma = \frac{k}{2}\abs{\vecn{d}_0}^2 - \vecn{d}_0\cdot\vecn{n}_{\text{arc}}.
+\label{eq:ch10-quad}
+\end{equation}
+$f = 0$ exactly where $\code{sd} = 0$. The roots come from the stable form, which never subtracts two numbers of nearly
+the same size:
+\begin{equation}
+Q = -\frac{1}{2}\left(\beta + \sgn(\beta)\sqrt{\beta^2 - 4\alpha\gamma}\right), \qquad
+s_1 = \frac{Q}{\alpha}, \quad s_2 = \frac{\gamma}{Q}.
+\label{eq:ch10-roots}
+\end{equation}
+A negative discriminant is set to 0. $\abs{\vecn{d}_0}$ is at most the smaller of the work size and the diameter, so
+every coefficient keeps the digits of the coordinates whatever the radius. If $Q = 0$ or a root is not finite, the
+kernel uses the half chord from the centre.
+
+\subsection{Two Arcs}
+
+Let $D$ be the distance of the centres and $r_1$, $r_2$ the radii. The classification:
+\begin{itemize}
+\item $D + \abs{r_1 - r_2} \le \tol$: one circle. Every point of each circle is within $\tol$ of the other. There is no
+  interior point; the ends decide.
+\item $D > r_1 + r_2 + \tol$ or $D < \abs{r_1 - r_2} - \tol$: nothing.
+\item $\abs{D - (r_1 + r_2)} \le \tol$ or $\abs{D - \abs{r_1 - r_2}} \le \tol$: one touch, at the middle of the closest
+  pair, on the line of the centres.
+\item Otherwise: two crossings.
+\end{itemize}
+
+The crossings are placed from the centre $\vecn{o}$ of the smaller circle, radius $r_s$. Let $r_l$ be the larger
+radius and $\vecn{w}$ the unit vector from $\vecn{o}$ to the other centre. Then
+\begin{equation}
+\lambda = \frac{1}{2}\left(D + (r_s - r_l)\,\frac{r_s + r_l}{D}\right) = \frac{D^2 + r_s^2 - r_l^2}{2D}, \qquad
+h = \sqrt{(r_s - \lambda)(r_s + \lambda)},
+\label{eq:ch10-arcarc}
+\end{equation}
+and the points are $\vecn{o} + \lambda\vecn{w} \pm h\,\vecn{w}^{\perp}$. Figure~\ref{fig:ch10-arcarc} shows the
+construction.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.35]
+  \draw[boundary] (0,0) circle[radius=1.2];
+  \draw[offsetpath] (2.6,0) circle[radius=2.0];
+  \node[vtx,label={[font=\footnotesize]below left:$\vecn{o}$}] at (0,0) {};
+  \node[vtx,fill=offsetline,label={[font=\footnotesize]below right:$\vecn{c}_l$}] at (2.6,0) {};
+  \draw[constr] (0,0) -- (2.6,0);
+  \draw[-{Stealth[length=2mm]},construct,line width=0.8pt] (0,0) -- (0.5,0);
+  \node[font=\footnotesize,text=construct,anchor=north] at (0.30,-0.02) {$\vecn{w}$};
+  \draw[constr] (0.8077,-0.8875) -- (0.8077,0.8875);
+  \node[vtx,fill=signal,minimum size=4pt] at (0.8077,0.8875) {};
+  \node[vtx,fill=signal,minimum size=4pt] at (0.8077,-0.8875) {};
+  \draw[dim] (0,-1.45) -- (0.8077,-1.45);
+  \node[font=\footnotesize,anchor=north] at (0.40,-1.48) {$\lambda$};
+  \draw[dim] (1.05,0) -- (1.05,0.8875);
+  \node[font=\footnotesize,anchor=west] at (1.07,0.45) {$h$};
+  \draw[dim] (0,-2.25) -- (2.6,-2.25);
+  \node[font=\footnotesize,anchor=north] at (1.3,-2.28) {$D$};
+  \draw[constr] (0,0) -- (0.8077,0.8875);
+  \node[font=\footnotesize,text=construct,anchor=east] at (0.3,0.6) {$r_s$};
+  \draw[constr] (2.6,0) -- (0.8077,0.8875);
+  \node[font=\footnotesize,text=construct,anchor=south] at (1.75,0.48) {$r_l$};
+\end{tikzpicture}
+\caption{Two crossings from the smaller circle. $\lambda$ is the distance from $\vecn{o}$ to the common chord along
+$\vecn{w}$, and $h$ is the half chord. Both are formed from $r_s$: $r_s - \lambda$ is a difference of two numbers of the
+size of the small radius. Here $r_s = 1.2$, $r_l = 2$ and $D = 2.6$, which give $\lambda = 0.808$ and $h = 0.887$.}
+\label{fig:ch10-arcarc}
+\end{figure}
+
+From the larger circle, $r_l - \lambda$ would subtract two numbers of the size of the larger radius $R$. The point then
+moves off the small circle by about $R \operatorname{ulp}(R)/h$: up to 62$\tol$ below $R_{\max}$. In the test
+X1.2, 155,364 flat arcs of radius 10 to 4,000 are crossed by a small arc near an end, in both orders. From the larger
+circle, 141 cases would fail with the flat arc first, the worst by 279$\tol$; from the smaller circle none fails, and
+the order of the two arcs does not change the result.
+
+The product $(r_s - \lambda)(r_s + \lambda)$ overflows above about $2^{512}$ and underflows below about $2^{-520}$. The
+function \code{halfChord} scales both factors by the power of two of $r_s$ before the product, and scales the root back. Where the plain product is a normal double, this is the plain form bit for bit.
+
+\src{\file{src/kernel/contacts.cpp} (\code{lineLine}, \code{lineArc}, \code{arcArc}, \code{halfChord})}
+
+\subsection{Touches and the Residual Check}
+
+A touch is placed at the middle of the closest pair of points of the two curves. For curves $g$ apart, no point is
+within less than $g/2$ of both. Thus a touch is checked against $g/2 + \tol/8$, and a crossing against $\tol/8$.
+Along the curves a touch is placed only to within its conditioning: the rounding of a centre (at most $\tol/16$) turns
+the line of two centres $D$ apart by $\tol/(16D)$, which moves the point by up to $(\tol/16)(1 + r/D)$, $r$ the smaller
+radius.
+
+A point above its bound is moved onto the curves and measured again (chapter~\ref{ch:arrangement}). The measured worst
+cases of \tname{t_contacts} are 0.031 of $\tol/8$ for crossings (K1) and 0.80 of $g/2 + \tol/8$ for touches (K2).
+
+\subsection{What No Method Can Do}
+
+Where two curves cross at a small angle $\varphi$, the position of the crossing \emph{along} the curves is known only to
+$\tol/\sin\varphi$. Near tangency it is known to $\sqrt{2 r \tol}$. The crossing point still satisfies the guarantee G3.
+No floating-point method can do better, and no guarantee of CamClip depends on it. The shallow meeting rule
+of the kernel exists for this reason (chapter~\ref{ch:arrangement}).
+
+\section{Arcs from the Bulge}\label{sec:ch10-bulge}
+
+A path stores an arc by its two end points and its bulge $\bulge = \tan(\sweepang/4)$. Chapter~\ref{ch:data} gives the
+form. This section tells how the library derives the other quantities without loss.
+
+\subsection{The Curve of a Segment}
+
+\code{makeCurve} uses no trigonometric function. With $\vecn{u}$ the unit chord and $c$ the chord length:
+\begin{equation}
+\cos\frac{\sweepang}{2} = \frac{(1 - \bulge)(1 + \bulge)}{1 + \bulge^2}, \qquad
+\sin\frac{\sweepang}{2} = \frac{2\bulge}{1 + \bulge^2}, \qquad
+k = \frac{4\bulge}{c\,(1 + \bulge^2)}.
+\label{eq:ch10-makecurve}
+\end{equation}
+The tangent at the start is $\vecn{u}$ turned by $-\sweepang/2$. It is normalised once more after the turn: the product
+of two unit vectors is unit only to a few units in the last place, and every distance from the curve is scaled by this
+length.
+
+\subsection{Near a Half Turn}
+
+The centre is $\vecn{m} + \vecn{n}\,c\,(1 - \bulge^2)/(4\bulge)$, with $\vecn{m}$ the chord middle and $\vecn{n}$ its
+unit left normal. The factor is written $(1 - \bulge)(1 + \bulge)/(4\bulge)$, so that it is exactly 0 for a half turn
+($\bulge = \pm 1$). The same product appears in the cosine of equation~\eqref{eq:ch10-makecurve}.
+
+The conversion from a centre to a bulge (\code{arcTo}, the rule of chapter~\ref{ch:data}) needs care near a half turn.
+Let the given centre lie $x h$ along the chord from its middle and $y h$ to its left, with $h$ half the chord. The
+distance $q$ of the arc's centre from the chord is not formed as $\sqrt{r^2 - h^2}$. With
+\begin{equation}
+P = (1 - x^2)^2 + y^2(2 + 2x^2 + y^2), \qquad T = 1 - x^2 - y^2,
+\label{eq:ch10-pt}
+\end{equation}
+it is
+\begin{equation}
+\left(\frac{q}{h}\right)^2 = \frac{2y^2}{\sqrt{P} + T} \quad (T \ge 0), \qquad
+\left(\frac{q}{h}\right)^2 = \frac{\sqrt{P} - T}{2} \quad (T < 0),
+\label{eq:ch10-q}
+\end{equation}
+which are sums of positive terms because $P - T^2 = 4y^2$. Then $r/h = \sqrt{1 + (q/h)^2}$, and $\abs{\bulge} = h/(r +
+q)$ under a half turn or $(r + q)/h$ over it. Formed as $\sqrt{r^2 - h^2}$ from a rounded mean radius, $q$ would be
+uncertain by $\sqrt{h \operatorname{ulp}(r)}$ for an arc next to a half turn. The apex of a semicircle given by its
+centre would come out $1.5 \times 10^{-8}$ radii from its place, 60 times $\tol$. A centre on an end point gives
+$\sqrt{P} + T = 0$, and then $q = 0$.
+
+The extraction takes the bulge of a new arc from its chord and its apex, and not from the chord and the
+radius, for the same reason (chapter~\ref{ch:arrangement}).
+
+\subsection{Near a Full Turn}
+
+$\bulge^2$ overflows from about $1.3 \times 10^{154}$. Three rules keep the near full turn:
+\begin{itemize}
+\item \code{halfBulge} gives $\tan(\sweepang/8)$ from $\bulge$. Above $\abs{\bulge} = 1$ it divides through by
+  $\abs{\bulge}$:
+  \begin{equation}
+  \tan\frac{x}{2} = \frac{\tan x}{1 + \sqrt{1 + \tan^2 x}} = \frac{\sgn \bulge}{1/\abs{\bulge} + \sqrt{1 + 1/\bulge^2}},
+  \label{eq:ch10-halfbulge}
+  \end{equation}
+  which neither overflows nor cancels for any bulge.
+\item Above $\abs{\bulge} = 2^{100}$ (a sweep within $2^{-98}$ of a full turn), the formulas that hold $\bulge^2$ or
+  $(1 + \bulge^2)^2$ take the arc as its two halves from the apex, or divide through by the bulge. Below $2^{100}$ every
+  result is the same bit for bit.
+\item \code{partBulge(b, t)} gives the bulge of the fraction $t$ of an arc, $\tan(t\arctan\bulge)$. When $t\arctan
+  \abs{\bulge} > \pi/4$, $\tan$ near $\pi/2$ would magnify the rounding of its argument. There the complement
+  $(1 - t)\pi/2 + t\arctan(1/\abs{\bulge})$ is formed as a sum of two positive terms, and the bulge is its cotangent.
+\end{itemize}
+
+A piece of an arc near a full turn has a small chord, and the rounding of the cut point is a large part of it. Thus the
+pieces of \code{splitAt} and \code{rotateStart} take their bulge from their own stored chord $c$ and the radius $r$ of
+the arc. With $x = c/(2r) = \sin(\sigma/2)$, $\sigma$ the sweep of the piece:
+\begin{equation}
+\tan\frac{\sigma}{4} = \frac{x}{1 + \sqrt{(1 - x)(1 + x)}} \quad (\sigma < \tfrac{\pi}{2}), \qquad
+\tan\frac{\sigma}{4} = \frac{1 + \sqrt{(1 - x)(1 + x)}}{x} \quad (\sigma > \tfrac{3\pi}{2}).
+\label{eq:ch10-piecebulge}
+\end{equation}
+Between a quarter and three quarters of a turn, $\arcsin$ is ill-conditioned, and the fraction gives the bulge. With
+$\arcsin$ there, a full circle of radius 10 cut $10^{-7}$ after its start would give a piece with a bulge of
+36363636.504 for 36363636.364.
+
+\src{\file{src/geom/curve.cpp} (\code{makeCurve}); \file{src/geom/arcmath.cpp} (\code{arcCentre},
+\code{bulgeOfCentre}, \code{halfBulge}, \code{partBulge}); \file{src/measure/measure.cpp} (\code{pieceBulge})}
+
+\section{The Box of an Arc}\label{sec:ch10-box}
+
+The box of an arc holds its axis extremes that lie on the arc. For a flat arc, $c_x + r$ subtracts two numbers of the
+size of the radius. For an arc of radius $10^6$ on a chord of 1, the box is then uncertain by about $10^{-10}$.
+
+CamClip finds an extreme without angles. Let $c$ be the chord, $\vecn{n}$ its unit left normal, $s$ the sign of the bulge,
+$\vecn{e}$ one of the four axis directions and $g = s\,c\,(\vecn{n}\cdot\vecn{e})$. The point $\vecn{c} + r\vecn{e}$ of
+the circle is on the arc if and only if
+\begin{equation}
+(c + g)(1 + \bulge^2) \le 2\bulge^2 c,
+\label{eq:ch10-extreme}
+\end{equation}
+for any sweep: the chord cuts the circle into the arc and the rest, one on each side. For $\abs{\bulge} < 1/2$ its
+distance from the chord middle along $\vecn{e}$ is
+\begin{equation}
+\frac{(c + g) + \bulge^2 (c - g)}{4\abs{\bulge}},
+\label{eq:ch10-reach}
+\end{equation}
+a sum of positive terms of the size of the sagitta. $c - \abs{g}$ is formed as $o^2/(c + \abs{g})$, with $o$ the other
+chord component. From $\abs{\bulge} = 1/2$ upwards the radius is no larger than the chord, and $\vecn{c} + r\vecn{e}$ has
+nothing to cancel. Each side of the box is within 8 units in the last place of the largest coordinate of the box.
+
+Inside the input domain, each box is finite. The module \code{geom} also keeps its boxes finite for arcs whose radius
+or apex is beyond the doubles. Where nothing overflows, the arc is worked as above, bit
+for bit. Otherwise its ends are scaled by $2^{-s}$, the extremes are found there and scaled back, each finite side is
+moved out by 16 units in the last place of the largest coordinate of the uncut box, and a side beyond the doubles is
+cut to $\pm$\code{DBL\_MAX}. Such a box holds each point of the arc that is a double. Check X9.6 finds each of 8,521
+finite extremes of near-full arcs of radius $2^{1024}$ to $2^{1062}$ inside the cut box.
+
+\src{\file{src/geom/arcmath.cpp} (\code{arcExtreme}, \code{extendByArc})}
+
+\section{Chord Counts: Arcsine, Not Arccosine}\label{sec:ch10-chords}
+
+\code{flatten} (chapter~\ref{ch:measure}) changes an arc into equal chords. The normalisation changes an arc above
+$R_{\max}$ into chords in the same way. The count of chords comes from the largest chord angle $\varphi$ for a tolerance
+$\tau$.
+
+\subsection{The Formula}
+
+Let $x$ be half the chord angle. For chords with their ends on the arc, the deviation is the sagitta
+(figure~\ref{fig:ch10-chord}):
+\begin{equation}
+r(1 - \cos x) = 2r\sin^2\frac{x}{2} \le \tau \quad\Longrightarrow\quad
+\varphi = 2x = 2\arccos\left(1 - \frac{\tau}{r}\right) = 4\arcsin\sqrt{\frac{\tau}{2r}}.
+\label{eq:ch10-chordangle}
+\end{equation}
+The two forms are equal in exact arithmetic. They are not equal in doubles.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.25]
+  \draw[constr] (55:2.5) arc[start angle=55,end angle=125,radius=2.5];
+  \draw[boundary] (0,0) -- (55:2.5);
+  \draw[boundary] (0,0) -- (125:2.5);
+  \draw[offsetpath] (55:2.5) -- (125:2.5);
+  \draw[boundary,line width=1.1pt] (55:2.5) arc[start angle=55,end angle=125,radius=2.5];
+  \node[vtx,fill=construct,label={[font=\footnotesize,text=construct]below:centre}] at (0,0) {};
+  \node[vtx] at (55:2.5) {};
+  \node[vtx] at (125:2.5) {};
+  \draw[constr] (0,0) -- (0,2.5);
+  \draw[dim] (0.18,2.0479) -- (0.18,2.5);
+  \node[font=\footnotesize,anchor=west] at (0.22,2.27) {sagitta $2r\sin^2(\varphi/4)$};
+  \coordinate (O) at (0,0);
+  \coordinate (A) at (55:2.5);
+  \coordinate (B) at (125:2.5);
+  \pic[draw=construct,angle radius=0.55cm,"$\varphi$",font=\footnotesize,angle eccentricity=1.45]
+    {angle = A--O--B};
+  \node[font=\footnotesize,anchor=east] at (-0.75,1.0) {$r$};
+\end{tikzpicture}
+\caption{One chord of the flattening, with its ends on the arc. The chord angle is $\varphi$ and the sagitta is
+$r(1 - \cos(\varphi/2)) = 2r\sin^2(\varphi/4)$. Setting the sagitta to $\tau$ gives the arcsine form of
+equation~\eqref{eq:ch10-chordangle} without a difference.}
+\label{fig:ch10-chord}
+\end{figure}
+
+\subsection{Why the Arccosine Form Loses Digits}
+
+The arccosine form subtracts two nearly equal numbers when $\tau/r$ is small. The double $\operatorname{fl}(1 - \tau/r)$
+has the spacing of doubles just below 1, which is $u = 2^{-53}$. Thus the argument carries an absolute error of up to
+$u/2$, which is a relative error of about $u/(2\tau/r)$ in $\tau/r$. Since $\varphi \approx 2\sqrt{2\tau/r}$, the chord
+angle has half that relative error. When $\tau/r$ is near $u$, no digit of $\varphi$ is correct, and below about $u/2$
+the argument rounds to 1 and $\varphi = 0$.
+
+The arcsine form has no difference. $\tau/(2r)$ is a quotient, correct to half a unit, and the square root and the
+arcsine keep that accuracy. Clipper2 uses the arccosine form.
+
+\subsection{The Other Two Modes}
+
+For chords tangent to the arc, the corners are outside the arc by $r(1/\cos x - 1)$. Solving $r(1/\cos x - 1) = \tau$
+gives $\cos x = r/(r + \tau)$ and, without a difference,
+\begin{equation}
+\varphi = 4\arcsin\sqrt{\frac{\tau}{2(r + \tau)}},
+\label{eq:ch10-outside}
+\end{equation}
+which is always under a half turn. For the centred mode (vertices at $2r/(1 + \cos x)$), the deviation is
+$r\tan^2(x/2)$, and the count of the inside mode is used: with two or more chords, $r\tan^2(\varphi/4) \le
+2r\sin^2(\varphi/4)$.
+
+\subsection{The Count Is Never One Too Small}
+
+The count is $n = \lceil\abs{\sweepang}/\varphi\rceil$. The quotient is rounded, so the count is then checked against
+the deviation itself and raised until the deviation times $1 + 2^{-40}$ is within $\tau$. Further rules keep the count
+finite and correct over the whole range of doubles:
+\begin{itemize}
+\item \code{flatten} works to $\max(\tau, 2^{-53} M_c)$, $M_c$ the largest coordinate size of the box of the arc. A
+  vertex is a pair of doubles and cannot be placed finer than that grid. At that tolerance an arc needs fewer than
+  $2^{28}$ chords, below the cap $2^{30}$.
+\item Above $r = \text{DBL\_MAX}/2$, $2r$ overflows, and the plain form would give the cap. There the quarter sine is
+  $\sqrt{\tau/2}/\sqrt{r}$, and on the outside $\sqrt{\tau/2}/(\sqrt{m}\sqrt{r/m + \tau/m})$ with $m = \max(r,
+  \tau)$. Below the overflow, the plain form is used, bit for bit.
+\item A tangent corner does not exist for a chord angle of a half turn or more. A count is accepted only when its
+  deviation is finite, also for $\tau = +\infty$.
+\end{itemize}
+
+\src{\file{src/geom/chords.h} (\code{insideChordCount}, \code{outsideChordCount}, \code{gridTolerance})}
+
+\section{Scaling by Powers of Two}\label{sec:ch10-scale}
+
+The guarantee G14 says: scaling the input by a power of two scales the output exactly. The tolerance $\tol$ is a power
+of two for this reason. In doubles, a scale by $2^k$ changes only the exponent, so every operation gives the same
+significand at each scale, until a value overflows, underflows or becomes subnormal.
+
+A sum of squares of coordinates leaves the normal range first: above about $2^{512}$ and below about $2^{-512}$. Thus
+each formula that forms such a quantity scales its operands by a power of two first, and scales the result back. Inside
+its normal range, each scaled form is the plain form bit for bit. Table~\ref{tab:ch10-scale} lists them.
+
+\begin{table}[htbp]
+\centering
+\caption{The formulas that scale by a power of two.}
+\label{tab:ch10-scale}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.9cm}LP{3.5cm}@{}}
+\toprule
+Formula & When and how & Source (change) \\
+\midrule
+\code{norm} & The sum of squares outside $[2^{-968}, 2^{968}]$: the vector is scaled by the power of two of its larger
+  component. & \file{geom/arcmath.h} \\
+\code{kNorm2}, the $k\abs{\vecn{d}}^2$ of \code{sd} & The same range; $\vecn{d}$ is scaled, the product scaled back. &
+  \file{geom/arcmath.cpp} \\
+\code{halfChord} & Both factors scaled by the power of two of the radius. & \file{kernel/contacts.cpp} \\
+\code{sd} far outside & $g > 2^{900}$: the gradient form of eq.~\eqref{eq:ch10-sdinside}. & \file{geom/curve.cpp} \\
+Point and segment distances & The problem scaled into $[1, 2)$ when its size is outside $[2^{-200}, 2^{200}]$, and
+  moved into the frame of the pair. & \file{geom/primdist.cpp} \\
+\code{pathArea}, \code{pathAreaScaled} & No scaling: one integer sum of significands and exponents
+  (section~\ref{sec:ch10-area}); \code{pathAreaScaled} returns the same sum as $m \cdot 2^e$, the same $m$ at each
+  scale. & \file{geom/arcmath.cpp} \\
+\code{arcArc} distance & A radius over $2^{12}$ times the size of the pair: the gap in the curvature form, not through
+  the centres. & \file{geom/primdist.cpp} \\
+\code{distSegSeg} & An arc over half a turn split at the apex of its stored ends, in the frame of the pair; the two
+  segments in a fixed order. & \file{geom/primdist.cpp} \\
+\code{arcApex}, \code{segLength} & A form on ends scaled by $2^{-2}$, or the factor of the length formed first, where the
+  plain form overflows. & \file{geom/arcmath.cpp} \\
+Radius cap & Radius and cap compared on ends scaled by $2^{-s}$ where the radius overflows. &
+  \file{core/pathops.h} \\
+\code{orientExact} & Integers outside $[2^{-480}, 2^{480}]$ (section~\ref{sec:ch10-orient}). & \file{query/locate.cpp} \\
+Lens test of the winding number & In units of the larger chord component $L$ when $L$ is outside $[2^{-200},
+  2^{200}]$. & \file{query/locate.cpp} \\
+Weld and all decisions of noding & No scaling: exact signs of homogeneous polynomials, and a correct rounding
+  with a flush below $\tol \cdot 2^{-600}$ (section~\ref{sec:ch10-drawing}). & \file{arr/exact.cpp} \\
+Box tree pruning & Squared distances with the bounds of equation~(\ref{eq:ch09-prune}); Hilbert cells from halved
+  differences. & \file{index/boxtree.cpp} \\
+Chord counts & The overflow forms of section~\ref{sec:ch10-chords}. & \file{geom/chords.h} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Squared distances compared in the frame of the work ($\tol^2$, $4\tol^2$) underflow to 0 or overflow to infinity
+beyond about $2^{\pm 500}$: points $0.92\tol$ apart would weld, and both halves of a circle would merge and cancel.
+The exact kernel of noding has no such limit. Every predicate is homogeneous, so a scale by $2^k$ changes no sign,
+and test \tname{t_noding} checks both cases at the edges of the domain.
+
+Each public function works only inside the input domain. There each length that a formula
+forms is of the size of the work, within $2^{\pm 250}$, and a product of up to four such lengths is a normal double.
+The scaled forms of table~\ref{tab:ch10-scale} stay, for the parts of a path or a region, which can be smaller than the
+domain, and as tested functions of the module \code{geom}. The measured ranges of exact scaling are:
+\begin{itemize}
+\item The public functions: bit for bit at each scale from $2^{-246}$ to $2^{249}$ of the random corpora of
+  \code{t\_domain} (check D3), with each scale beyond the domain refused.
+\item Contacts, which are internal: bit for bit from $2^{-960}$ to $2^{1000}$.
+\item Noding: bit for bit at $2^{-251}$, $2^{240}$, and $2^{248}$; inputs at $2^{-600}$ and $2^{600}$ are refused.
+  \tname{t_construct} (check N2.8) and \tname{t_moves} compare scaled runs with scale 1 and find 0 differences.
+\end{itemize}
+
+\section{The Tolerance Itself}\label{sec:ch10-tolerance}
+
+$M$ is the smallest power of two that is not below the half diagonal of the box. The half diagonal in doubles carries
+a few units of rounding, so a box whose true half diagonal lies just above a power of two could get that power of two,
+and $\tol$ would be half of the value of the rule. Thus the doubles decide only when their result is
+well clear of a power of two (a relative $2^{-40}$). Otherwise the extents are taken as the whole numbers they are, and
+$(x_{\max} - x_{\min})^2 + (y_{\max} - y_{\min})^2 \le (2M)^2$ is decided by counting binary digits, with no rounding.
+
+The same exact path serves boxes whose half diagonal overflows or underflows. It also decides the half diagonal of
+the input domain, in the function \code{compareHalfDiagonal}. The tolerance is then the rule of
+equation~\eqref{eq:ch04-rule}. The automatic value is $\max(M \cdot 2^{-32}, 32\,\mathrm{ulp}(X), 2^{-1018})$, and the
+floor is $\max(M \cdot 2^{-36}, 32\,\mathrm{ulp}(X), 2^{-1022})$. The term $32\,\mathrm{ulp}(X) =
+2^{\operatorname{ilogb}(X) - 47}$ is exact. Section~\ref{sec:ch04-grid} gives its proof.
+
+\src{\file{src/core/options.cpp} (\code{tolerance}, \code{minTolerance}); \file{src/core/domain.cpp}}
+
+\section{The Exact Kernel of Noding}\label{sec:ch10-drawing}
+
+Noding decides every topological question exactly, with the kernel of \file{src/arr/exact.h}
+(section~\ref{sec:ch09-exact}). This section gives how the kernel takes a sign, and why the answer does not depend on
+rounding.
+
+\subsection{Numbers}
+
+Every input of the kernel is a double: a coordinate, a bulge, $\tol$, or the difference of two weight indices times
+$2^{-96}$. Every constant is an integer times a power of two: $\rho = 11 \cdot 2^{-4}$, $1/2$, $\delta_M = 3 \cdot
+2^{-1}$ and $R = 2^2$, all in units of $\tol$. A curve is
+\begin{equation}
+E(\vecn{X}) = W\abs{\vecn{X}}^2 + \vecn{G} \cdot \vecn{X} + K, \qquad W \ge 0,
+\label{eq:ch10-xcurve}
+\end{equation}
+and a point is $\bigl((p_x + q_x\sqrt{D}) / d,\ (p_y + q_y\sqrt{D}) / d\bigr)$ with $d > 0$ and $D \ge 0$. Here $W$,
+$\vecn{G}$, $K$, $\vecn{p}$, $\vecn{q}$, $D$ and $d$ are polynomials in the inputs with integer coefficients. No
+formula divides. Every decision is the sign of a polynomial $P$, of $P + Q\sqrt{D}$, or of an element with two square
+roots. The sign of $P + Q\sqrt{D}$ is the sign of $P$ when $P$ and $Q$ have the same sign or $Q = 0$. Otherwise it is
+$\sgn P \cdot \sgn(P^2 - Q^2 D)$. The rule is applied twice for two square roots.
+
+\subsection{Three Stages}
+
+Each sign is taken in up to three stages. A stage answers only when its error bound proves the sign:
+\begin{enumerate}
+\item \textbf{Stage 0, doubles.} The value has the a-priori bound $\gamma_c m$, where $m$ bounds the sum of the
+  absolute values of its terms and $c$ counts its operations. Where an underflow or an overflow can occur, the stage
+  does not answer.
+\item \textbf{Stage 1, long double,} with a running error bound. The bound takes the 64-bit mantissa of the x87
+  unit. The precision control of the x87 decides it for each thread: 64 bits on the main thread and on a thread of
+  winpthreads, but 53 bits on a Windows thread of \code{CreateThread}, \code{\_beginthreadex} or the thread pool. At
+  53 bits the bound is false. Thus each public function that can reach the long double code (64 functions) declares
+  the guard \code{detail::ExtendedPrecision} of \file{src/core/fpenv.h} first. It reads the control word, sets the
+  precision to 64 bits only if it is lower, and sets the word of the caller again when the call returns or throws. It
+  does not change the rounding and exception bits. Stage~1 counts its entries below 64 bits
+  (\code{xKernelLowPrecision}); \tname{t_threads} T4 requires 0 of them.
+\item \textbf{Stage 2, integers} of any length times powers of two. This stage is exact. Its word vectors come from a
+  pool that keeps its capacity.
+\end{enumerate}
+The answer never depends on the stage that gave it. \tname{t_exact_kernel} (G1) checks each family four times: with
+stage 0 alone, stage 1 alone, the exact stage alone, and all stages, and the filters of stages 0 and 1 give 0 wrong
+answers. Its long form runs \num{1000000} random and \num{100000} degenerate cases of each family.
+
+\subsection{Correct Rounding}
+
+The function \code{xRound} (X2) gives the double nearest to a coordinate of an exact point, ties to even. A filter
+interval inside one rounding interval decides. Otherwise the exact value is compared with the boundaries of the
+rounding interval, which are midpoints of adjacent doubles. A coordinate whose magnitude is below $\tol \cdot 2^{-600}$
+goes to $+0$.
+
+The flush is needed for the scale. Two lines through $(0, -h)$, $(3 \cdot 2^{-1074}, h)$ and through $(-h, 0)$, $(h,
+0)$ cross at $x = 3 \cdot 2^{-1075}$. This is a tie between two subnormal doubles, and it rounds to $2^{-1073}$. Scaled
+by $2^{200}$, the same crossing is the double $3 \cdot 2^{-875}$, which is not $2^{-1073} \cdot 2^{200}$. Every
+operation of the domain has $\tol \ge 2^{-286}$, so a coordinate that is not flushed is at least $2^{-886}$ at every
+scale: a normal double, whose nearest double scales exactly with it. The flush test is homogeneous in the coordinate
+and $\tol$, so it gives the same answer at every scale. It moves a point by less than $\tol \cdot 2^{-600}$. Check
+N1.16 finds 0 roundings that do not commute with the scale; without the flush it would find 23 in 3,674.
+
+The flush test runs in the frame of the filters, at the anchor of the point. In the frame, the filters see
+the point less the origin $o$ of the frame, so the test adds $o$ back as an exact input: it compares $p + d\,o$ with
+$\pm t\,d$. Both sides then give the same coordinate $x$, so each stage decides the sign of the same number. The
+error of stages 0 and 1 is that of $x - o$, at the size of the local geometry. Without a frame, $o$ is 0, and the
+test is the plain one. Without the frame, the filters could not decide the test for the meets of two join arcs, and
+the exact stage would decide it for each coordinate, hundreds of times an offset in the extraction of bird1 at 3~mm.
+
+\subsection{The Size of the Operands}
+
+Every value of the exact stage is a polynomial of a fixed degree $d$ in the inputs. Each input is below $2^{256}$ and
+a multiple of $2^{-1122}$ in the domain, so the integer of the value has at most $1378\,d + l_c + 32$ bits, where $l_c$
+is the base-2 logarithm of the sum of its coefficients. Table~\ref{tab:ch10-degrees} gives the degree bound of each
+family, written in the test, and the largest degree measured by \tname{t_exact_kernel}.
+
+\begin{table}[htbp]
+\centering
+\caption{The degree of the values of each predicate family (check N1.13).}
+\label{tab:ch10-degrees}
+\small
+\begin{tabular}{@{}lrrlrr@{}}
+\toprule
+Family & Bound & Measured & Family & Bound & Measured \\
+\midrule
+X1 & 14 & 14 & X7 & 80 & 80 \\
+X2 & 22 & 22 & X8 & 88 & 88 \\
+X3 & 2 & 2 & X9 & 24 & 24 \\
+X4 & 44 & 44 & X10 & 536 & 440 \\
+X5 & 160 & 160 & X11 & 96 & 96 \\
+X6 & 80 & 80 & & & \\
+\bottomrule
+\end{tabular}
+\src{\file{tests/unit/t\_exact\_kernel.cpp}}
+\end{table}
+
+X10 has the largest degree. It comes from the foot of the centre of a segment on a spoke to a joint, made rational in
+its square root and tested in an annulus with two square roots. Its largest integer measured has \num{149814} bits,
+against a bound of \num{750400}. The bound matters for cost only, not for termination.
+
+\subsection{How X10 Decides}
+
+X10 asks whether a primitive $p$ (a spoke, a curve part or an arc of at most half a turn) lies inside $N(S, R)$. The
+\term{zone lines} of $S$ are the normals at its ends (a line), or the lines through the centre and each end and the
+mediator of the ends (an arc). They cut the plane into closed regions, and on each region the distance to $S$ is one
+function: the distance to an end, to the line, or $\abs{\abs{\vecn{x} - \vecn{c}} - r}$. The primitive meets each zone
+line at most twice, so it is cut into finitely many sub-arcs, each inside one region. On a sub-arc, the largest value
+of the function is at an end of the sub-arc or at a critical point along the curve of $p$. Thus $p$ lies inside
+$N(S, R)$ if and only if every \term{candidate} does: the ends of $p$, its points on the zone lines, and the critical
+points that lie on $p$. A primitive of bulge 0 is a segment, and a candidate is on it when it lies between
+its ends along the chord.
+
+The distance to an arc in its cone is $\abs{\abs{\vecn{x} - \vecn{c}} - r}$. The test against $R$ does not need the
+side of the circle: $\abs{\abs{\vecn{x} - \vecn{c}} - r} - R$ has the sign of the larger of the signs of
+$\abs{\vecn{x} - \vecn{c}} - (r + R)$ and $(r - R) - \abs{\vecn{x} - \vecn{c}}$, and the cases $r = R$ and $r < R$
+have their own rules. A candidate on a zone line (for example an output vertex on a cone ray or an end normal) has a
+side of 0 that no filter decides. Its distance from $S$ is the same in the zones on both sides, because the formulas
+meet there. If both zones give the same sign, that is the answer; otherwise the stage does not answer. A candidate
+that passes the test needs no decision of whether it is on $p$. Each answer is the exact sign.
+
+\subsection{Shortcuts and Closed Forms}\label{sec:ch10-shortcuts}
+
+On the offsets of bird1 the filters of stages 0 and 1 cannot decide some predicates, and the exact stage takes about
+\SI{150}{\micro s} for each. These rules give each such decision by a shortcut or by a better-conditioned form. Each
+answer is the same as the exact answer, and \tname{t_exact_kernel} (G1) checks each family.
+\begin{itemize}
+  \item \textbf{One point given twice} (X7). Two points of the same description (the same kind, curves, index
+    and point) are one point, so their order is 0 with no arithmetic. The filters cannot decide this, because the
+    difference of two equal values carries an error bound.
+  \item \textbf{Near the leftmost or rightmost point of an arc} (X7). There $x$ changes with the square of the
+    distance along the arc, and the filters do not decide $x$. If both points are strictly on the half circle of the
+    piece and strictly on one side of the centre, $x$ and $y$ are both strictly monotone. Then
+    $\sgn(x_X - x_Y) = h \cdot (\pm 1) \cdot \sgn(y_X - y_Y)$, with $h = +1$ on the upper half, $+1$ left of the
+    centre and $-1$ right of it. The test is on the half, not the quarter: X7 takes points of the curve, which can be
+    on the other half, and a test of the quarter gives wrong answers of stages 0 and 1 in the random cases of G1.
+  \item \textbf{The meets of two circles} (X1, X6, the points of kind Meet). The meets are the roots of the
+    radical axis on one circle. On a circle of radius $R$, the half chord $h$ comes from a discriminant of the size
+    of $h^2$ among terms of the size of $R^2$, so the filters lose about $(R/h)^2$. The kernel takes the circle
+    of the smaller radius, from a guess in doubles. On the radical axis $W_2 E_1 = W_1 E_2$ with $W_1, W_2 > 0$, so
+    the roots on either circle are the same points, in the same order along the axis. The guess only picks the
+    circle, so any guess is exact.
+  \item \textbf{A line and an arc through one stored point $T$}. On the line $X = T + t\vecn{u}$, with
+    $\vecn{u} = b - a$, the circle gives $W\abs{\vecn{u}}^2 t^2 + s\,t = 0$ with $s = 2W\,T\cdot\vecn{u} +
+    \vecn{G}\cdot\vecn{u}$, because $T$ is on the circle. The meets are $T$ and $T' = T - s\,\vecn{u} /
+    (W\abs{\vecn{u}}^2)$. Both have rational coordinates, so no square root is needed. Index 0 is the root with the
+    smaller $t$, as in the general form. If $s = 0$ the line is tangent, and index 1 is not valid. The round join
+    and the offset line that it joins meet in this way.
+  \item \textbf{A line and a disc centred at an end of the line}. The meets are
+    $\vecn{c} \pm \rho\,\vecn{u}/\abs{\vecn{u}}$, written as $(\vecn{c}L + \sigma\rho\,\vecn{u}\sqrt{L})/L$ with
+    $L = \abs{\vecn{u}}^2$ and $\sigma = -1$ for index 0 and $+1$ for index 1. This is the joint of a line piece on
+    the cell of its own end.
+\end{itemize}
+
+\src{\file{src/arr/exact.h}, \file{src/arr/exact.cpp}}
+
+\section{What \texttt{-ffp-contract=off} Protects}\label{sec:ch10-contract}
+
+A compiler that contracts floating-point expressions changes $a \cdot b + c$ into one fused multiply-add, with one
+rounding instead of two. The flag \code{-ffp-contract=off} forbids this. A contraction changes the bits of a result.
+For example, $\operatorname{fl}(\operatorname{fl}(a_x b_y) - \operatorname{fl}(a_y b_x))$ only changes its sign when
+$\vecn{a}$ and $\vecn{b}$ are exchanged. A contracted form rounds one product and not the other, and the exchange can
+then change the bits. The flag protects two properties:
+\begin{itemize}
+\item \textbf{The stated error bounds.} The filter of \code{orientExact}, the residual bounds and the comments of the
+  error-free transforms are derived for one rounding per operation, in the order written. The code says so where it
+  matters: ``exact with round-to-nearest and no contraction (the library is built with \code{-ffp-contract=off})''.
+\item \textbf{Determinism.} With the flag, the results are the same with and without FMA hardware. The
+  guarantee G14 and the property test P27 rest on this.
+\end{itemize}
+
+\begin{warning}
+Do not build CamClip with \code{-ffast-math} or with any flag that lets the compiler reassociate floating-point sums.
+Such a compiler can simplify $\operatorname{fl}(s - a)$ in equation~\eqref{eq:ch10-twosum} to $b$. The error term $e$ of
+\code{twoSum} is then always 0, and the exact predicates silently become inexact.
+\end{warning}
+
+\section{The Long Double Reference}\label{sec:ch10-reference}
+
+The tests compare the library with reference answers in \file{tests/support/oracle.cpp} and
+\file{tests/support/contact\_oracle.cpp}. The references share no code with the library. They are written directly
+from the definitions, in long double, with no tolerance and no spatial index. On the MinGW g++~13.1 build,
+long double is the x87 extended format: a reference that forms a centre and a radius loses about $r \cdot
+2^{-63}$.
+
+A reference in higher precision is not right by default: a reference can lose digits in the same way as a plain
+library formula. Table~\ref{tab:ch10-oracle} gives the rules that the references follow.
+
+\begin{table}[htbp]
+\centering
+\caption{Rules of the long double references.}
+\label{tab:ch10-oracle}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.4cm}L@{}}
+\toprule
+Reference & Rule \\
+\midrule
+Area of a loop & Coordinates relative to the first vertex; the polygon part apart from the arc part. In absolute
+  coordinates, 4,214 of 20,000 random circles would fail a bound of 16 long double units. \\
+Area of an arc & The series of equation~\eqref{eq:ch10-series}, checked against Gauss-Legendre quadrature of the height
+  of the arc over its chord: worst $1.6 \times 10^{-18}$ relative. \\
+Flat arcs & References in the frame of the chord (\code{refSdChord}, \code{refDistChord}, \code{refPointChord} in
+  \file{t\_geom.cpp}), because the oracle works from the centre. \\
+Two circles & From the smaller circle. From the first circle, a flat arc of radius 4,746 against a circle of radius
+  0.0063 would put the reference 664$\tol$ from the true crossing. \\
+Integer loops & Coordinates below $2^{31}$, on which the long double oracle is exact, then scaled by $2^k$. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Uncertain Cases}
+
+The library decides ``within $\tol$'' in doubles and the reference decides it in long double. Where an exact quantity
+lies very near its threshold, the two can disagree without an error in either. Such a case is counted as
+\term{uncertain} and is not compared for structure:
+\begin{itemize}
+\item In the contact tests, a case is uncertain when an exact quantity is within $\tol/64$ of its threshold. For a
+  calculated point, the margin is its conditioning along the curves. With the shallow meeting rule, 1.3\%
+  of the random pairs are uncertain.
+\item The noding tests have no uncertain cases. Every decision of noding is exact, and the oracles of its tests are
+  exact too.
+\end{itemize}
+Residuals, symmetry and the other guarantees are checked on all cases, uncertain or not. The fixed cases of the
+catalogue must all be certain. Chapter~\ref{ch:verification} gives the test policy.
+
+\section{Summary of the Formulas}\label{sec:ch10-summary}
+
+\begin{longtable}{@{}P{4.0cm}P{5.6cm}P{4.6cm}@{}}
+\caption{The formulas of this chapter and their sources.}\label{tab:ch10-summary}\\
+\toprule
+Quantity & Formula & Source \\
+\midrule
+\endfirsthead
+\toprule
+Quantity & Formula & Source \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Exact sum & eq.~\eqref{eq:ch10-twosum} & \file{query/locate.cpp} \\
+Exact product & eqs.~\eqref{eq:ch10-split}, \eqref{eq:ch10-twoproduct} & \file{query/locate.cpp} \\
+Orientation & eqs.~\eqref{eq:ch10-det} to~\eqref{eq:ch10-six}, integers outside $2^{\pm 480}$ &
+  \file{query/locate.cpp} \\
+Weld test & eq.~\eqref{eq:ch10-weld} (X3) & \file{arr/exact.cpp} \\
+Predicates of noding & eq.~\eqref{eq:ch10-xcurve}, signs of $P + Q\sqrt{D}$ & \file{arr/exact.cpp} \\
+Arc area & eqs.~\eqref{eq:ch10-arcarea}, \eqref{eq:ch10-series} & \file{geom/arcmath.cpp} \\
+Loop area & one exact integer sum & \file{geom/arcmath.cpp} \\
+Signed distance & eqs.~\eqref{eq:ch10-sd}, \eqref{eq:ch10-sdinside} & \file{geom/curve.cpp} \\
+Parameter, point & eqs.~\eqref{eq:ch10-param}, \eqref{eq:ch10-point} & \file{geom/curve.cpp} \\
+Line/line crossing & eq.~\eqref{eq:ch10-lineline} & \file{kernel/contacts.cpp} \\
+Line/arc crossings & eqs.~\eqref{eq:ch10-quad}, \eqref{eq:ch10-roots} & \file{kernel/contacts.cpp} \\
+Arc/arc crossings & eq.~\eqref{eq:ch10-arcarc} & \file{kernel/contacts.cpp} \\
+Curve of a segment & eq.~\eqref{eq:ch10-makecurve} & \file{geom/curve.cpp} \\
+Bulge from a centre & eqs.~\eqref{eq:ch10-pt}, \eqref{eq:ch10-q} & \file{geom/arcmath.cpp} \\
+Half and part bulge & eq.~\eqref{eq:ch10-halfbulge}, complement form & \file{geom/arcmath.cpp} \\
+Bulge of a piece & eq.~\eqref{eq:ch10-piecebulge} & \file{measure/measure.cpp} \\
+Box of an arc & eqs.~\eqref{eq:ch10-extreme}, \eqref{eq:ch10-reach} & \file{geom/arcmath.cpp} \\
+Chord angle & eqs.~\eqref{eq:ch10-chordangle}, \eqref{eq:ch10-outside} & \file{geom/chords.h} \\
+Box tree pruning & eq.~\eqref{eq:ch09-prune} & \file{index/boxtree.cpp} \\
+\end{longtable}

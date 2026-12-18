@@ -1,0 +1,10 @@
+build*/
+out/
+cmake-build-*/
+CMakeUserPresets.json
+.vs/
+.vscode/
+.idea/
+.DS_Store
+docs/manual/*.log
+docs/manual/scratch-*/

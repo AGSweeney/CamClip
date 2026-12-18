@@ -1,0 +1,18 @@
+camclip-case 1
+# The format itself: every record kind, both operands, every optional field.
+# The built-in op "echo" calls nothing and reports the counts of its input.
+op echo delta -3.0 join round safe 1 eps 0
+path closed
+v 0 0 0 tag 1 0 -1
+v 10 0 0.41421356237309503 tag 1 1 -1
+v 12 2 0 tag 1 2 -1
+end
+path closed operand 1
+v -1 -1 1
+v 1 1 1 tag 7 1 42 kind offset flags 1
+end
+path open operand 1
+v 0.10000000000000001 -2.2250738585072014e-308 0 tag 2 0 -1 kind sweepenvelope
+v 1.7976931348623157e+308 4.9406564584124654e-324 0
+end
+expect status ok paths 3 loops 2 open 1 vertices 7 segments 6 operands 2 tol 0

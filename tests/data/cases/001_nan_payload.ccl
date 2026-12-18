@@ -1,0 +1,12 @@
+camclip-case 1
+# A NaN keeps its sign and payload: nan and -nan are the plain quiet NaNs, any other NaN is
+# written as its 64 bits. ccl_run reads the case, writes it and reads it again, and the two
+# must be the same bit for bit.
+# Counts (paths, vertices, ...) are compared exactly; tol is for measures only.
+op echo
+path open
+v nan -nan nan:7ff8000000000001
+v nan:7ff4000000000000 nan:fff0000000000001 inf
+v 0 -0 -inf
+end
+expect status invalid paths 1 loops 0 open 1 vertices 3 segments 2 operands 1 tol 0.5

@@ -1,0 +1,24 @@
+camclip-case 1
+# A 10 x 10 frame with a 6 x 6 hole, minus a 2 x 14 bar across it (the hole opens into
+# the cut). The result is the two side pieces of the frame: 2 loops, area 56 (the frame
+# 100 - 36 = 64, less the bar's two pieces of it, 2 * (2 * 2) = 8).
+op boolean op difference
+path closed
+v 0 0 0
+v 10 0 0
+v 10 10 0
+v 0 10 0
+end
+path closed
+v 2 2 0
+v 2 8 0
+v 8 8 0
+v 8 2 0
+end
+path closed operand 1
+v 4 -2 0
+v 6 -2 0
+v 6 12 0
+v 4 12 0
+end
+expect status ok loops 2 attempt 0 fanTies 0 area 56 tol 1e-9

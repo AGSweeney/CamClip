@@ -1,0 +1,37 @@
+Clipper2 2.0.1 (https://github.com/PolyClipping/Clipper2, tag Clipper2_2.0.1,
+commit 21ebba05db8894f0c7217ad35ea518080f324946), the test oracle of the
+differential tests: CrossProductSign takes the sign of the double cross product
+for floating point coordinates. Upstream casts the differences to integers, so
+with PointD every difference under 1.0 truncates to 0 and PointInPolygon
+reports IsOn for points up to a unit away from an edge.
+
+Clipper2 is by Angus Johnson, under the Boost Software License 1.0
+(https://www.boost.org/LICENSE_1_0.txt); this change to it is under the same
+licence. Apply from the root of the release: git apply clipper2-2.0.1.patch
+
+diff --git a/CPP/Clipper2Lib/include/clipper2/clipper.core.h b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+--- a/CPP/Clipper2Lib/include/clipper2/clipper.core.h
++++ b/CPP/Clipper2Lib/include/clipper2/clipper.core.h
+@@ -18,6 +18,7 @@
+ #include <algorithm>
+ #include <numeric>
+ #include <cmath>
++#include <type_traits>
+ 
+ namespace Clipper2Lib
+ {
+@@ -751,6 +752,14 @@ namespace Clipper2Lib
+   template <typename T>
+   inline int CrossProductSign(const Point<T>& pt1, const Point<T>& pt2, const Point<T>& pt3)
+   {
++    // For floating point coordinates the sign comes from the double cross product: the integer
++    // products below truncate PointD differences (every difference under 1.0 becomes 0, so
++    // PointInPolygon reports IsOn up to a unit from an edge).
++    if constexpr (std::is_floating_point_v<T>)
++    {
++      const double cp = CrossProduct(pt1, pt2, pt3);
++      return (cp > 0) ? 1 : (cp < 0) ? -1 : 0;
++    }
+     const auto a = pt2.x - pt1.x;
+     const auto b = pt3.y - pt2.y;
+     const auto c = pt2.y - pt1.y;

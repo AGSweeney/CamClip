@@ -1,0 +1,167 @@
+\chapter{Platforms}\label{ch:platforms}
+
+CamClip is plain C++17 and builds with GCC (MinGW included) and Clang on x86-64 and on 64-bit ARM. Most of the library
+computes in doubles, which are the same IEEE format everywhere. Some code is different on each platform: the long double
+code of the arrangement and its proofs, the floating-point environment, and the test references. This chapter describes
+that code and gives the results of the test suite on each platform.
+
+\section{Supported Platforms}\label{sec:platforms-list}
+
+Table~\ref{tab:platforms} lists the platforms on which the default test suite is run, with the format of
+\code{long double} on each and the type of the long double stages of the arrangement
+(section~\ref{sec:platforms-ld}).
+
+\begin{table}[ht]
+\centering\small
+\caption{Platforms of the test suite}\label{tab:platforms}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Platform & Compiler & \code{long double} & Long double stages \\
+\midrule
+Windows x86-64 & MinGW g++ 13.1 & x87 extended, $p = 64$ & \code{long double} \\
+Windows x86-64 & MSVC 2022 & double, $p = 53$ & \code{long double} \\
+Linux x86-64 (Ubuntu 26.10) & g++ 15.3 & x87 extended, $p = 64$ & \code{long double} \\
+Linux x86-64 (Ubuntu 22.04) & g++ 11.4 & x87 extended, $p = 64$ & \code{long double} \\
+Alpine Linux x86-64 & g++ 13.2 & x87 extended, $p = 64$ & \code{long double} \\
+macOS ARM64 & Apple clang 21 & double, $p = 53$ & \code{long double} \\
+Linux ARM64 (Ubuntu 24.04) & g++ 13.3 & quad, $p = 113$ (software) & \code{double} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The Ubuntu platforms use glibc, Alpine Linux uses musl. GCC and Clang on Linux x86-64 use the x87 format, as MinGW does. The build checks the type of the long double stages
+at compile time: it must be an IEEE binary format of radix 2 with at least 53 digits and with subnormals
+(\code{static\_assert} in \file{src/arr/longdouble.h}). The floating-point environment at run time is set by the
+library itself (section~\ref{sec:platforms-env}).
+
+\section{The Long Double Stages}\label{sec:platforms-ld}
+
+The arrangement uses a type wider than a double in some places: stage~1 of the exact predicates, with its running error
+bound (section~\ref{sec:ch10-rules}), the interval estimates of the kernel, the filters of the cells and the pieces, and
+the distance test of the weld. That code uses the type \code{Ld} of \file{src/arr/longdouble.h}:
+\begin{itemize}
+\item \code{Ld} is \code{long double} where that is a hardware format: the x87 extended format ($p = 64$), or the
+  double itself ($p = 53$).
+\item Where \code{long double} is done in software (IEEE quad on Linux for arm64), \code{Ld} is \code{double}. Each
+  quad operation there is a library call, and the filters would cost more than the exact stages they save. The CMake
+  option \code{CAMCLIP\_LD\_NATIVE=ON} keeps \code{long double} on such a platform; it is meant to check the bounds at
+  $p = 113$ and is not for production use.
+\item The CMake option \code{CAMCLIP\_LD\_DOUBLE=ON} makes \code{Ld} a \code{double} on any platform. On x86-64 it
+  checks the $p = 53$ form of this code with the x87 test references.
+\end{itemize}
+
+Every error bound of this code is stated in terms of the digits $p$ of \code{Ld}, not of the x87 format. The constants
+are in table~\ref{tab:platforms-ld}. A filter that cannot decide passes the question to the exact stage, and at
+$p = 53$ that happens more often. The decisions themselves are exact on every platform.
+
+\begin{table}[ht]
+\centering\small
+\caption{The constants of the long double stages}\label{tab:platforms-ld}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Constant & Meaning & $p = 64$ & $p = 53$ & $p = 113$ \\
+\midrule
+\code{kLdEps} & $2^{1-p}$, twice the unit roundoff & $2^{-63}$ & $2^{-52}$ & $2^{-112}$ \\
+\code{kLdTiny} & absolute term for underflow errors & $2^{-16300}$ & $2^{-940}$ & $2^{-16300}$ \\
+\code{kLdHypotTiny} & absolute error term of \code{ldHypot} & $2^{-16445}$ & $2^{-1074}$ & $2^{-16494}$ \\
+\code{kLdSquareSafe} & smallest magnitude whose square has only relative errors & $2^{-8125}$ & $2^{-456}$ & $2^{-8076}$ \\
+\bottomrule
+\end{tabular}
+
+\smallskip
+{\footnotesize Source: \file{src/arr/longdouble.h}.}
+\end{table}
+
+The rounding of a constructed point to the nearest double starts from an estimate that must lie within $2^{-3}$ of a
+unit in the last place of a double, which needs a relative width of $2^{-56}$ (\code{kEstWidth}). Where \code{Ld} has
+57 digits or more, the intervals of stage~1 give that estimate, and the wide approximations of the kernel (a mantissa
+and a separate exponent) keep their mantissa in \code{Ld}: 64 digits on the x87, 113 for a quad. Where \code{Ld} has
+fewer digits, the exact values give the estimate, and the wide approximations keep their mantissa as a pair of doubles
+with 106 digits. No decision depends on the estimate.
+
+\code{ldHypot} computes $\sqrt{x^2 + y^2}$ in \code{Ld} within $2^{1-p}$ of the result plus \code{kLdHypotTiny}. The
+absolute term covers a result in the subnormal range of \code{Ld}, which rounds to the grid of its smallest subnormal; that
+happens only at $p = 53$. Where a square could lose digits to underflow, \code{ldHypot} first scales its operands up by a
+power of two. At $p = 64$ and $p = 113$ no double input comes near that range, so the scaling is never needed there. The
+radius of an arc multiplies the error of \code{ldHypot} by $(1 + b^2)/(4|b|)$ for a bulge $b$, and the slack of the
+circle filters of the pieces includes that product of the absolute term.
+
+\section{The Floating-Point Environment}\label{sec:platforms-env}
+
+The rules of section~\ref{sec:ch10-rules} apply on every platform. Every error bound of the library assumes IEEE
+arithmetic with rounding to nearest and gradual underflow, and on the x87 a precision of 64 bits. A caller's thread can
+hold another environment: a Windows thread made by \code{CreateThread} runs the x87 at 53 bits, a program built with
+\code{-ffast-math} sets flush-to-zero and denormals-are-zero, and any program can set another rounding mode with
+\code{fesetround}. Each public function that can reach the computations of the library therefore sets the environment
+for its call and restores the caller's on return or when it throws. This guard is in \file{src/core/fpenv.h}:
+\begin{itemize}
+\item On x86 and x86-64 (GCC, Clang) it sets the x87 control word to 64-bit precision and rounding to nearest, and MXCSR
+  to rounding to nearest with flush-to-zero and denormals-are-zero off. MXCSR's exception flags are kept as the call
+  leaves them.
+\item On 64-bit ARM (GCC, Clang) it sets FPCR to rounding to nearest with flush-to-zero (FZ, FZ16) and the alternate
+  handling of FEAT\_AFP (FIZ, AH) off.
+\item With other compilers it sets only the rounding mode, through \code{fesetround}. A flush-to-zero mode is not
+  detected there.
+\end{itemize}
+Where the environment is already right, the guard reads each control register once and changes nothing.
+
+The build passes \code{-ffp-contract=off}, so that GCC and Clang do not fuse a multiplication and an addition into one
+instruction. This is essential for Dekker's exact product, which needs the rounding of its first product to cancel. It
+is used in the exact chord rule of the output (\file{src/core/exactsign.cpp}), the double-double filter of exact
+bounding boxes (\file{src/geom/exactbox.cpp}), exact orientation (\file{src/query/locate.cpp}) and the double-double
+estimate of the kernel (\file{src/arr/exact.cpp}). The error bounds of the other filters hold with or without fused
+operations.
+
+\section{Results on Each Platform}\label{sec:platforms-results}
+
+On a given platform and build, CamClip gives the same result for the same input every time, on any thread and in any
+floating-point environment of the caller. The exact predicates decide the same way for the same inputs on every
+platform. The library constructs some points and bulges with \code{sin}, \code{cos}, \code{tan}, \code{atan},
+\code{atan2}, \code{asin} and \code{hypot}: in the arcs of offset curves and joins, the corners of miter and square
+joins, the splitting and flattening of arcs and the bulges of their parts. These functions come from the platform's C
+library and are not correctly rounded everywhere, so such a value can differ in its last bit from one platform to
+another. The exact decisions that follow are then taken on different inputs. Results can therefore differ between
+platforms by a few units in the last place of a coordinate and, rarely, by a short edge of a few eps where an exact
+decision lies at a tangency. Each such result is valid and has every guarantee of this manual. The default test suite
+checks those guarantees; table~\ref{tab:platforms-results} gives its result on each platform. The measured values that the other
+chapters give are those of x86-64.
+
+The tests measure CamClip against references that are wider than a double (section~\ref{sec:ch10-reference}). The
+reference type is \code{long double} where that is the x87 format. On every other platform it is a double-double with
+106 digits. Where a test also needs the exponent range of the x87 format (squares near $2^{\pm 1000}$, areas beyond the
+largest double), it uses a double-double mantissa with a separate exponent. A bound of a test that compares with the
+reference is stated in units of the coarser of the two types compared. Test cases that the tests draw from the C
+library's \code{sin} and \code{cos} are written out as exact values, or are computed in double-double, so that every
+platform tests the same inputs.
+
+Table~\ref{tab:platforms-results} gives the default suite (\code{ctest -E "t\_noding\_long\_f8|bench\_offset"}) on each
+platform. These runs had Clipper2, so the suite holds the differential tests: 85 tests. Six of them,
+\tname{t_manual3d_overview} to \tname{t_manual3d_guarantees}, compile the listings of Part~IV and read the chapters
+of this manual. Most runs also had the sample
+drawings, which add checks inside the tests, not tests. A wall time is given with the processor and the parallel
+jobs of its run. A clean clone, without Clipper2, runs 72 tests, the six listing tests among them
+(section~\ref{sec:ch11-suite}); on Windows x86-64 with MinGW-w64 g++ 13.1 (Intel Core i9-14900T) it passes 72 of 72
+in 568\,s with \code{-j4}.
+
+\begin{table}[ht]
+\centering\small
+\caption{The default test suite on each platform}\label{tab:platforms-results}
+\begin{tabular}{@{}lp{3.4cm}l@{}}
+\toprule
+Platform & Result & Wall time \\
+\midrule
+Windows x86-64, MinGW-w64 g++ 13.1 (Intel Core i9-14900T, \code{-j8}) & 85 of 85 & 350\,s \\
+Windows x86-64, MSVC 2022 (Intel Core i9-14900T, \code{-j8}) & 85 of 85 & 846\,s \\
+Alpine Linux x86-64, musl, g++ 13.2 (AMD EPYC 4124P, \code{-j8}) & 85 of 85 & 378\,s \\
+macOS ARM64, Apple clang 21 (Apple M4, \code{-j10}) & 85 of 85 & 496\,s \\
+Linux ARM64, glibc, g++ 13.3 (NVIDIA Jetson Orin Nano, \code{-j6}) & 85 of 85 & 1959\,s \\
+Linux x86-64, glibc, g++ 15.3 (Intel Xeon W-2255, \code{-j20}) & 85 of 85 & 359\,s \\
+Linux x86-64, glibc, g++ 11.4 (Intel Xeon E5-2690 v2, \code{-j20}) & 85 of 85 & 452\,s \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every test of the default suite runs in under 900\,s on each of these platforms. The slowest test on the Linux ARM64
+board, \code{p\_offset}, takes 604\,s. A slower machine can multiply every test timeout by a whole factor with the CMake cache
+variable \code{CAMCLIP\_TEST\_TIMEOUT\_SCALE} (default 1). This changes no check and no time budget. Timeouts exist only
+to report a test that hangs.

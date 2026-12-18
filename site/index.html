@@ -1,0 +1,72 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamClip: arc-native 2D geometry for CAM</title>
+<meta name="description" content="CamClip is a C++17 library for 2D geometry in CAM in which paths are lines and circular arcs and stay that way.">
+<style>
+:root{color-scheme:light dark;--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#e8ebef);--mute:light-dark(#4b5563,#a2abb6);
+  --rule:light-dark(#d0d7de,#2a313a);--panel:light-dark(#f6f8fa,#161b22);--link:light-dark(#1f5fd1,#7aa7ff)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.6 var(--sans)}
+main{max-width:960px;margin:0 auto;padding:40px 20px 56px}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.1;letter-spacing:-.02em;margin:0 0 12px}
+h2{font-size:22px;margin:36px 0 10px}
+p{margin:0 0 14px;max-width:72ch}
+.lede{font-size:19px;color:var(--mute)}
+a{color:var(--link)}
+figure{margin:28px 0}
+figure img{display:block;width:100%;height:auto;border-radius:10px}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px}
+ul{padding-left:20px;margin:0 0 14px}
+li{margin:4px 0}
+.links{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:24px 0}
+.links a{display:block;padding:14px 16px;border:1px solid var(--rule);border-radius:10px;background:var(--panel);text-decoration:none;color:var(--ink)}
+.links a b{display:block;color:var(--link)}
+.links a span{font-size:14px;color:var(--mute)}
+code{font:.92em ui-monospace,"Cascadia Code",Consolas,Menlo,monospace}
+pre{background:var(--panel);border:1px solid var(--rule);border-radius:8px;padding:12px 14px;overflow-x:auto;font-size:14px}
+footer{border-top:1px solid var(--rule);margin-top:40px;padding-top:14px;font-size:14px;color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+  <h1>CamClip</h1>
+  <p class="lede">A C++17 library for 2D geometry in CAM in which a path is a sequence of straight and circular-arc segments and stays that way.</p>
+
+  <figure>
+    <img src="images/arc-vs-polygon.svg" width="900" height="360" alt="Left: a slot outline and its offset in CamClip, where the offset ends are arcs on the same centres. Right: the same slot flattened to chords and offset in a polygon library, with the chord error s marked.">
+    <figcaption>The offset of an arc is an arc on the same centre. A polygon library offsets chords, and the chord error (the sagitta) is carried into every toolpath.</figcaption>
+  </figure>
+
+  <div class="links">
+    <a href="https://github.com/AGSweeney/CamClip"><b>Repository</b><span>Source, issues and releases on GitHub</span></a>
+    <a href="https://github.com/AGSweeney/CamClip#readme"><b>README</b><span>Build, install and a first program</span></a>
+    <a href="https://github.com/AGSweeney/CamClip/blob/main/docs/manual/camclip-manual.pdf"><b>Manual (PDF)</b><span>The API, the guarantees and how they are checked</span></a>
+    <a href="clip-vs-clipper2.html"><b>CamClip and Clipper2</b><span>Interactive: the same toolpaths clipped arc-native and flattened</span></a>
+    <a href="arc-fit.html"><b>Arc fitting</b><span>Interactive: dense DXF polylines to lines and arcs, in the browser</span></a>
+  </div>
+
+  <h2>What it does</h2>
+  <p>Booleans, offsets, sweeps and clipping take lines and arcs and return lines and arcs. Every result comes with a status and a stated tolerance, and every guarantee is a numbered check of the test suite that prints its measured worst case.</p>
+  <ul>
+    <li>Regions from any closed paths under a fill rule, resolved into outer loops, holes and islands.</li>
+    <li>Booleans: union, intersection, difference, exclusive or.</li>
+    <li>Offsets with round, miter and square joins; pocket rings; bands about open paths.</li>
+    <li>Sweeps (Minkowski sums), open paths clipped against a region, distance and containment queries.</li>
+    <li>Polylines: arcs to chords, and chords back to lines and arcs.</li>
+  </ul>
+  <p>Standard library only, doubles, no global state, thread-safe. MIT licence.</p>
+
+  <h2>Build</h2>
+<pre>cmake --preset release
+cmake --build --preset release
+ctest --preset release</pre>
+
+  <footer>CamClip is released under the MIT License. This site makes no requests to other servers and sets no cookies.</footer>
+</main>
+</body>
+</html>

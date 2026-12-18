@@ -1,0 +1,828 @@
+\chapter{3D Guarantees, Limits, and Speed}\label{ch:3d-guarantees}
+
+This chapter collects what the 3D geometry promises and what it does not. It tells you how the bounds of areas and
+volumes chain through planar operations (section~\ref{sec:ch18-chain}), and it gives every guarantee V1 to V28 with
+its bound, its test and its measured worst case (section~\ref{sec:ch18-table}). It names the platforms on which each
+3D test passes (section~\ref{sec:ch18-platforms}) and the library assumptions that the bounds rest on
+(section~\ref{sec:ch18-assumptions}). It lists the claims that no check measures
+(section~\ref{sec:ch18-notverified}), the work that the library refuses with what to do instead
+(section~\ref{sec:ch18-unsupported}), and the limits of the work that it accepts (section~\ref{sec:ch18-limits}).
+Section~\ref{sec:ch18-speed} gives the measured times, and section~\ref{sec:ch18-threads} shows determinism and
+threads in one program.
+
+The chapter covers no header of its own. It uses \file{geometry3.h} for \code{Options3} and \code{Limits3},
+\file{layered\_solid.h} for the equality of solids, and \file{sweep3.h} for \code{cutStock}. The contracts, with the
+reasoning of every bound, are in \file{docs/geometry3d.md}. Table~\ref{tab:ch18-functions} gives the functions of
+this chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}\label{tab:ch18-functions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}LP{1.6cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{Options3}, \code{Limits3} & One tolerance per call (0: automatic); the caps on segments, turns, contacts, slabs
+  and bytes & \ref{sec:ch18-limits} \\
+\code{cutStock} & The stock less the removal volumes of the flagged moves, as one transaction &
+  \ref{sec:ch18-threads} \\
+\code{operator==} of \code{LayeredSolid} & Equal frames, and slabs with levels equal as doubles and equal regions:
+  a comparison bit for bit & \ref{sec:ch18-threads} \\
+\code{statusText}, \code{reasonText} & The text of a \code{Status3} or a \code{Reason3} & \ref{sec:ch18-threads} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/geometry3.h}, \file{layered\_solid.h}, \file{sweep3.h}}
+\end{table}
+
+The 3D guarantees have the identifiers V1 to V28. They are separate from the planar guarantees G1 to G16 and from
+the check numbers of the planar tests. Each guarantee has a domain, units, a bound and the kind of that bound, and its
+reasoning is in section~5 of \file{docs/geometry3d.md}. The kind of a bound is one of these:
+
+\begin{description}
+  \item[Exact] The answer is right in every case: a decision, a count, a value bit for bit. The measured worst is a
+    count of wrong answers, and it is 0.
+  \item[Derived] An error bound proved from the conventions and the IEEE operations alone, in units of $u = 2^{-53}$
+    times the sizes involved, with an absolute term in $2^{-1074}$ where products can underflow.
+  \item[Derived under A1 and A2] An error bound that also uses the accuracy of the functions \code{std::sin},
+    \code{std::cos}, \code{std::atan2}, \code{std::acos} and \code{std::hypot} of the platform
+    (section~\ref{sec:ch18-assumptions}).
+  \item[Chain bound] A bound of an area or a volume after a chain of planar operations
+    (section~\ref{sec:ch18-chain}). It is an upper bound, not a sharp one.
+\end{description}
+
+Each check of a 3D test prints a \code{GUARANTEE} line with its bound, its worst measured value and its count of
+cases, and a \code{WORST} line with the input of the worst case in hexadecimal. The guarantee report
+\file{docs/guarantees.md} collects the \code{GUARANTEE} lines of one run of the default suite. A case is named by its
+section of the test, the seed of that section and the case number, so you can run it again with
+\code{t\_path3 <seed> <count>}.
+
+% =====================================================================================================================
+\section{How the Bounds Chain}\label{sec:ch18-chain}
+
+A planar Boolean, region or sweep keeps G3: each point of a result boundary lies within $4\tol$ of an input curve,
+and a point farther than $4\tol$ from every input curve has the exact membership. The 3D operations call planar
+operations one after another, so their bounds follow from G3 by induction.
+
+\begin{description}
+  \item[Membership] After $m$ planar operations with the tolerances $\tol_1, \dots, \tol_m$, each using results of
+    the earlier ones, membership is exact for every point farther than
+    \begin{equation}\label{eq:ch18-rho}
+      \rho = 4\,(\tol_1 + \dots + \tol_m)
+    \end{equation}
+    from every exact input curve. A computed boundary lies within $4\sum\tol$ of the exact curves, so a point
+    farther than $\rho$ from them is farther than $4\tol_j$ from every computed input of step $j$.
+  \item[Area] A computed region and the exact one differ only inside the $\rho$-tube of the exact input curves. The
+    area of that tube is at most
+    \begin{equation}\label{eq:ch18-tube}
+      2\rho P + \pi\rho^2 C,
+    \end{equation}
+    with $P$ the total length of the curves and $C$ the number of their connected components. An area bound adds G11
+    for the measurement of the computed region.
+  \item[Volume] A volume bound is the area bound of each band of constant geometry times its thickness, plus
+    $2^{-52} V$ for the rounding of the volume (V17).
+  \item[A cut] Each cutting move adds $9\tol$ to $\rho$: $5\tol$ for the footprint (G3 of the planar sweep, and the
+    centreline within $\tol$ of the exact curve, V21.5) and $4\tol$ for the subtraction. A batch of $m$ cutting
+    moves has $\rho = 9m\tol$ (V22).
+\end{description}
+
+\subsection{A worked number: the concentric fixture}
+
+The concentric release fixture (chapter~\ref{ch:3d-cuts}) cuts a stock disc of radius 20 over $Z \in [-10, 0)$ with
+three cutting moves: the plunge and the full circle of cut A, and the plunge of cut B. The cuts report
+$\tol = 2^{-27}$, so
+\[
+  \rho = 9 \cdot 3 \cdot 2^{-27} = \num{2.0117e-7}~\text{mm}.
+\]
+The exact input curves of each band are the stock circle of radius 20, the circle of radius 5 of cut B over
+$[-7, 0)$, and the circle of radius 10 of cut A over $[-4, 0)$. The sum of length times thickness over the three
+bands is
+\[
+  \sum_k t_k P_k = 2\pi\,(3 \cdot 20 + 3 \cdot 25 + 4 \cdot 35) = 550\pi.
+\]
+The term $2\rho \cdot 550\pi$ gives \num{6.952e-4}~mm\textsuperscript{3}. The $\pi\rho^2 C$ terms, G11 and the
+rounding add less than \num{1e-8}. The stated bound of the remaining volume is therefore \num{0.000695}~mm\textsuperscript{3}. The measured error is 0, in both cut orders.
+
+\begin{note}
+A chain bound grows with the number of operations, but the measured errors do not. The planar results reuse the
+input arcs, so a boundary stays on its exact circle. The measured worst cases of V21, V22, V24, V25 and V28 are
+about a tenth of their bounds (V22.2 0.11) or far less. A regression of a few $\tol$ stays inside these bounds. The \code{WORST} lines of
+the tests show it.
+\end{note}
+
+% =====================================================================================================================
+\section{The Guarantee Table}\label{sec:ch18-table}
+
+Table~\ref{tab:ch18-guarantees} gives every guarantee, one row for each identifier of sections~5.1 to~5.5 of
+\file{docs/geometry3d.md}. ``Worst'' is the largest measured fraction of the bound over the long parts of the test,
+or the count of wrong answers of an exact guarantee. In the bounds, $D$ is the distance of a point from the origin of
+its frame, $X$ the largest coordinate size involved, $E$ the evaluation bound of a segment
+(chapter~\ref{ch:3d-paths}), $\tol_T$ the parameter tolerance and $L$ a length.
+
+{\footnotesize
+\begin{longtable}{@{}P{1.0cm}P{5.1cm}P{3.9cm}P{2.1cm}P{2.6cm}@{}}
+\caption{The 3D guarantees and their measured worst cases}\label{tab:ch18-guarantees}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound and kind} & \textbf{Test and check} & \textbf{Measured worst} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound and kind} & \textbf{Test and check} & \textbf{Measured worst} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V1.1 & Round trips \code{lift} after \code{project} and back & derived: $36uD + 2\,\mathrm{ulp}(X) + 2^{-1071}$;
+  $\tol/8$ when $D \le 2^{11}M$ & \tname{t_geometry3} V1.1 & 0.4275 \\
+V1.2 & Frames along signed axes: axes, lifts and projections exact & exact & V1.2 & 0 inexact \\
+V1.3 & Derived axes: $\abs{A^{\mathsf T}A - I}$ per entry; $z$ along the normal; $x$ along the hint's perpendicular
+  part & derived: $8u$; $z$ within $2u$; $x$ within $12u$ & V1.3 & 0.6215 \\
+V1.4 & \code{lift} against the exact $o + Aq$ & derived: $6uD + \mathrm{ulp}(X) + 2^{-1072}$ & V1.4 & 0.8550 (the
+  final rounding at $X = 2^{40}$) \\
+V1.5 & \code{project} against the exact $A^{\mathsf T}(p - o)$ & derived: $7uD + 2^{-1072}$ & V1.5 & 0.5457 \\
+V1.6 & \code{toWorld}, \code{toLocal}, frame equality: bit for bit as stated & exact & V1.6 & 0 wrong \\
+V2.1 & \code{compose(A, B)} against $A(B(p))$ & derived: $64u(\abs{p} + \abs{t_A} + \abs{t_B}) +
+  2\,\mathrm{ulp}(X) + 2^{-1070}$ & V2.1 & 0.2833 \\
+V2.2 & \code{inverse(T)} after \code{T} & derived: $64u(\abs{p} + \abs{t}) + 2\,\mathrm{ulp}(X) + 3 \cdot
+  2^{-1072}$ & V2.2 & 0.5449 \\
+V2.3 & A chain of $n$ compositions & derived: $n$ times the V2.1 bound & V2.3 & \num{2.6e-5} \\
+V2.4 & Every transform made: $\abs{R^{\mathsf T}R - I}$, $\det R > 0$ & derived: $16u$ per entry, after any number
+  of compositions & V2.4 & 0.3229 \\
+V2.5 & Caller matrices: accepted, or refused (\code{NotOrthonormal}, \code{LeftHanded}, \code{CollinearAxes});
+  the deviation reported & exact decisions; deviation within $4u + 5u\,\mathrm{dev} + 2^{-1072}$ & V2.5 & 0 wrong;
+  0.6717 \\
+V2.6 & \code{rotation3(axis, angle)}, $\abs{\theta} \le 8\pi$ & derived under A1: $32u$ per entry & V2.6 & 0.2056 \\
+V2.7 & Distances kept by a transform & derived: $8u\abs{p - q} + 6u(\abs{p} + \abs{q}) + 2\,\mathrm{ulp}(X) +
+  2^{-1071}$ & V2.7 & 0.7015 \\
+V3 & \code{sideOf}, \code{relation}, \code{parallel}, \code{handedness}, collinear hints, zero vectors & exact &
+  V3.1 to V3.6 & 0 wrong in \num{160080000} cases per check \\
+V4.1 & \code{norm(v)} & derived: $3u\abs{v}$; $+2^{-1075}$ below $2^{-1022}$ & \tname{t_geometry3} V4.1 & 0.7186;
+  0.99998 below $2^{-1022}$ \\
+V4.2 & $\abs{\code{unitVector(v)}} - 1$ & derived: $4u$ & V4.2 & 0.6409 \\
+V4.3 & The direction of \code{unitVector(v)} & derived: $2u$ radians & V4.3 & 0.4142 \\
+V4.4 & \code{distance(a, b)} & derived: $4u\abs{a - b}$; $+2^{-1075}$ below $2^{-1022}$ & V4.4 & 0.6431; 0.9999
+  below $2^{-1022}$ \\
+V4.5 & \code{signedDistance(plane, q)} & derived: $11u\abs{q - \text{point}} + 2^{-1070}$ & V4.5 & 0.3281 \\
+V4.6 & Exact sums of products, rounded once (volumes) & derived: $2^{-53}\abs{V}$, $+2^{-1075}$ below
+  $2^{-1022}$; correctly rounded & V4.6 & 0.99997; 0.99999 below $2^{-1022}$ \\
+V5.1 & An invalid request and a valid empty result differ & exact & \tname{t_geometry3} V5.1 & 0 wrong \\
+V5.2 & The same calls twice give the same bits & exact & V5.2 & 0 differing \\
+V5.3 & Nested reports kept, counters summed, \code{Fallback} refused before use & exact & V5.3 & 0 wrong \\
+V5.4 & The planar domain checked first (\code{PlanarDomain}); a later nested \code{InvalidInput} is
+  \code{NestedInvalidInput} & exact & V5.4 & 0 wrong \\
+V5.5 & A scale by $2^k$ scales lengths exactly and keeps axes, rotations and sides & exact & V5.5 & 0 inexact \\
+V5.6 & Eight threads give the results of one & exact & V5.6 & 0 differing \\
+V5.7 & \code{tolerance3}, \code{minTolerance3}, \code{tolerances3}: the rule, with the exact $M$ & exact & V5.7 &
+  0 wrong \\
+V5.8 & The tolerance each primitive reports & exact & V5.8 & 0 wrong \\
+V6 & \code{pointAt} against the exact curve; ends bit for bit; \code{tangentAt} & derived under A1 and A2: $E$,
+  hence $\tol/4 + 36uD$; tangent $256u$ & \tname{t_path3} V6.0 to V6.3 & 0.8660 (V6.1) \\
+V6.4 & An invalid request and a valid empty result differ; caps before allocation; canonical forms & exact & V6.4 &
+  0 wrong \\
+V6.5 & The same calls twice and eight threads give the same bits & exact & V6.5 & 0 differing \\
+V6.6 & The end mismatch that \code{arc3} reports & derived: $8u$ of the exact value $+ 2^{-1060}$ & V6.6 &
+  0.4997 \\
+V7 & \code{length} against $\operatorname{hypot}(R\Theta, h)$; \code{parameterAt} & derived under A2: $32uL$ (lines
+  $8uL$); lookup $34uL$ & V7.1 to V7.3 & 0.1802; 0.1696 \\
+V8 & \code{split}, \code{trim}, \code{join}, \code{reversed}: shared points, levels and turns bit for bit;
+  \code{join(split(s)) == s} & exact; pieces within $E(1 + \abs{h}/(R\Theta))$; the joint within $8E$ & V8.1 to V8.4
+  & 0.6716 (lines 0.8120); 0 wrong joins \\
+V8.5 & Paths: length, bounds, points, contacts and chords as the segments give them; \code{transformed} & exact;
+  V6 and V2.1 for points & V8.5 & 0.8353; 0 wrong \\
+V9 & \code{bounds3} contains the exact curve; each face near an extremum & derived under A1 and A2: containment
+  exact; faces $\tol/2 + 12uD$ & V9.1 to V9.3 & 0 outside; 0.0758 \\
+V10 & Contacts of lines, arcs, and helices against a plane perpendicular or parallel to the axis & exact &
+  \tname{t_path3} V10.1 to V10.5 & 0 wrong in \num{3188086} cases \\
+V11 & Contact parameters; \code{tLow} $\le t^* \le$ \code{tHigh}; $t = 0$ or 1 only at an exact end contact &
+  derived: lines $5ut^*$, perpendicular planes $4ut^*$, arcs $40ut^*$ & V11.1, V11.2 & 0.1452 \\
+V12 & An oblique helix against a plane: no root missed; brackets; \code{UnresolvedContact} where undecided &
+  derived under A1 and A2: no missed root; brackets $\tol_T/4$ & V12.1 to V12.5 & 0 missed in \num{1645825} roots;
+  unresolved intervals 0.0029 \\
+V13 & \code{liftPath} and \code{planarPath}: bit for bit in the same frame; another frame of the plane & exact;
+  another frame $\tol/4$ & V13.1 to V13.4 & 0.0453; 0.0002 \\
+V14 & \code{tessellate}: every chord within the deviation $\delta$ & the caller's $\delta$ & V14.1, V14.2 & 1.0000
+  (the sagitta reaches $\delta$ by design) \\
+V15 & Slab invariants: sorted, disjoint, nonempty, merged; every level a level of an operand & exact &
+  \tname{t_layered} V15.1 to V15.3 & 0 wrong \\
+V16 & \code{sectionAt}, \code{sectionBelow} bit for bit; \code{materialAbove}, \code{airAbove} & exact selection;
+  chain: $4L\tol$ and $4(L + 1)\tol$ & V16.1 to V16.5 & 0 wrong; 0.0107 (V16.4) \\
+V17 & \code{volume}: the exact sum of the stored terms, rounded once & derived: $2^{-53}\abs{V} + 2^{-1075}$, plus
+  G11 of each area & V17.1 to V17.3 & 0.9999 (correct rounding) \\
+V18 & Booleans of solids: exact membership beyond $4\tol$, regularised & derived: $4\tol$ (G3 per interval) &
+  V18.1 to V18.3 & 0 wrong; \num{4.8e-7} \\
+V19 & Transactions: a failure publishes nothing; caps; reports kept & exact & V19.1 to V19.5 & 0 wrong \\
+V20 & Cutter and move validation; the reported tolerance; \code{CutterBelowTolerance} & exact & \tname{t_sweep3}
+  V20.1 to V20.7 & 0 wrong \\
+V21 & The removal volume against closed forms; \code{top}; the centreline & chain: $2\rho P + \pi\rho^2 C$; top
+  exact; centreline $4E$ & V21.1 to V21.5 & 0.0031; 0.0852 \\
+V22 & Stock updates: membership exact beyond $9m\tol$; boundaries within $9m\tol$; levels outside a cut bit for bit
+  & chain: $9m\tol$ & V22.1 to V22.4 & 0 wrong; 0.1102 (V22.2) \\
+V23 & Transactions of \code{cutStock}; \code{removePrism}; eight threads give the results of one & exact & V23.1 to
+  V23.4 & 0 wrong \\
+V24 & The concentric fixture: volumes, sections, both orders, arcs only, the separated slabs & chain: about
+  \num{7e-4}~mm\textsuperscript{3}; boundary $\rho$ & \tname{r_release3} V24.1 to V24.6 & error 0; boundary
+  \num{6.6e-9} \\
+V25 & The offset fixture; the grid; the replay and its refusals & chain: about \num{9e-4}~mm\textsuperscript{3};
+  grid $2\sqrt2\,hP + 2\pi h^2 C$; replay exact & V25.1 to V25.4 & sections \num{9.6e-10}; grid 0.0100 \\
+V26 & Solids: the same calls twice and eight threads give the same bits & exact & \tname{t_layered} V26 & 0
+  differing \\
+V27 & Solids: an invalid request and a valid empty result differ & exact & V27 & 0 wrong \\
+V28 & Seeded random invariants: frames, rigid motions, subdivision, the volume identity, monotonic removal & chain:
+  $9m\tol$ per computation; V28.1 exact & \tname{r_release3} V28.1 to V28.6 & \num{5.7e-8} (V28.1 to V28.5);
+  \num{5.4e-6} (V28.6) \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md} sections 5.1 to 5.5 and 5.7, \file{docs/guarantees.md}}
+
+Figure~\ref{fig:ch18-worst} shows the measured worst fractions of the derived and chain bounds on one scale. The
+exact guarantees have no fraction. Their measured worst is 0 wrong answers: V1.2, V1.6, V3, V5.1 to V5.8, V6.4, V6.5,
+V8 (the joins), V10, V12 (the roots), V15, V16 (the selections), V19, V20, V22.1, V22.3, V23, V26, V27 and V28.1.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  % The values are the "Worst" column of the table of section 5.7 of docs/geometry3d.md, with the check that reached
+  % each: V1.4 0.8550, V4.6 0.99999 (a volume below 2^-1022), V6.1 0.8660, V11 0.1452, V12.4 0.0029, V13 0.0453,
+  % V14 1.0000, V16.4 0.0107, V22.2 0.1102, V25.1 9.6e-10 (the section at Z -2), V24.4 6.6e-9 (the boundary),
+  % V25.2 0.0100 (the grid), V28.4 5.7e-8 (V28.1 to V28.5), V28.6 5.4e-6.
+  \begin{axis}[ecw, xbar, xmode=log, log origin=infty, width=0.78\linewidth, height=8.4cm,
+      xmin=1e-10, xmax=3, enlarge x limits=false,
+      ytick={1,...,14}, y dir=reverse, enlarge y limits={abs=0.7},
+      yticklabels={{V1, V2 (V1.4)}, {V4 (V4.6)}, {V6 to V9 (V6.1)}, {V11}, {V12 (unresolved)}, {V13}, {V14},
+        {V16.4}, {V22.2}, {V25.1 sections}, {V24.4 boundary}, {V25.2 grid}, {V28.1 to V28.5}, {V28.6}},
+      bar width=6pt, xlabel={measured worst, as a fraction of the bound},
+      nodes near coords, point meta=explicit symbolic,
+      every node near coord/.append style={font=\scriptsize\sffamily, text=navy},
+      extra x ticks={1}, extra x tick labels={},
+      extra x tick style={grid=major, major grid style={signal, line width=1pt}}]
+    \addplot[fill=cS!70, draw=cS, line width=0.4pt] coordinates {
+      (0.8550,1) [0.8550] (0.99999,2) [0.99999] (0.8660,3) [0.8660] (0.1452,4) [0.1452] (0.0029,5) [0.0029]
+      (0.0453,6) [0.0453] (1.0000,7) [1.0000] (0.0107,8) [0.0107] (0.1102,9) [0.1102] (9.6e-10,10) [9.6e-10]
+      (6.6e-9,11) [6.6e-9] (0.0100,12) [0.0100] (5.7e-8,13) [5.7e-8] (5.4e-6,14) [5.4e-6]};
+  \end{axis}
+\end{tikzpicture}
+\caption{The measured worst case of each derived guarantee and chain bound, as a fraction of its bound, on a
+logarithmic scale. Blue bars: the largest fraction over the long parts of the test. Red line: the bound itself, at 1.
+The largest fractions of the frames, the norms and volumes and the evaluation of paths (V1 to V9) are 0.855 to
+0.99999 of their bounds: these bounds are close to sharp. V14 reaches 1.0000 by design, since the sagitta of a chord reaches the deviation
+that you give. The chain bounds of the solids and the cuts (V16.4, V22.2, V24, V25, V28) stay about a tenth of the
+bound (V22.2 0.11) or far below, because the planar results reuse the input arcs.}
+\label{fig:ch18-worst}
+\src{\file{docs/geometry3d.md} section 5.7}
+\end{figure}
+
+% =====================================================================================================================
+\section{Cases and Platforms of the Measurements}\label{sec:ch18-cases}
+
+The usage chapters give each bound with its measured worst case. This section gives the cases behind those numbers
+and the platforms where each worst case was measured. \file{docs/geometry3d.md} sections~5.1 to~5.5 name each worst
+case by its section, seed and case number, so the test reproduces it.
+
+\subsection{Frames, transforms and primitives}
+
+The default suite runs \num{4000} random cases of each section of \tname{t_geometry3}, on every platform of
+section~\ref{sec:ch18-platforms}. The long parts \tname{t_geometry3_long} and \code{\_1} to \code{\_7} run
+\num{1000000} cases of each section, with no violation, on Linux x86-64 glibc GCC~15.3 and GCC~11.4, Alpine Linux
+x86-64 musl GCC~13.2, Linux ARM64 glibc GCC~13.3 and macOS ARM64 Apple Clang~21. The worst cases of V1 to V4 are the
+same on all five platforms except where a platform's \code{sin} and \code{cos} enter: V2.4 over chains of rotations,
+0.2143 at most, and V2.5 over perturbed rotations, 0.6582 on macOS ARM64. The references are double-double (106 bits)
+at normal scales, and an independent big-integer oracle in the test for the exact predicates, the subnormal lifts and
+projections and the matrix deviations. The V3 cases include \num{49002950} points exactly on a plane,
+\num{116254276} parallel pairs of planes (\num{39196055} coincident), \num{13563511} lines in a plane,
+\num{59097354} collinear hints and \num{4472263} coplanar triples.
+
+\subsection{Paths}
+
+The long parts of \tname{t_path3} run 50 times the cases of the default test, in eight parts, on Linux x86-64 (glibc,
+GCC 15.3 and GCC 11.4), Alpine Linux x86-64 (musl, GCC 13.2), Linux ARM64 (glibc, GCC 13.3), macOS ARM64 (Apple
+Clang 21), and, for split, join, paths, contacts at the ends and the oblique helix, Windows x86-64 (MinGW-w64
+GCC 13.1).
+
+The cases of V6 are random lines, arcs and helices, near-full turns, flat arcs of radius up to $2^{30}$ times their
+chord, up to \num{16383} turns, split pieces whose ends lie off the circle, offsets up to $2^{20}$ times the curve,
+and random and far frames. The worst case, 0.8660 of $E$, is the final rounding at $X$ of a curve far from the
+origin, on Linux x86-64, glibc, GCC 11.4; it is 0.0198 of $\tol/4 + 36uD$. No end of \num{856106} is wrong (V6.2).
+The worst length, 0.1802 of $32uL$, is on Alpine Linux x86-64, musl, GCC 13.2 (lines 0.2500 of $8uL$, V7.1).
+
+The cases of V8.1 to V8.3 are random segments of every family, a quarter of them $2^{1}$ to $2^{30}$ times their size
+from the origin, steep helices of radius $2^{-30}$ to $2^{-7}$ of their rise, and lifted planar arcs with their
+bulges. Parameters go down to $2^{-70}$ from either end. In the long parts, 0 of \num{751049} splits, \num{398140}
+splits at a level and \num{15984} fixed splits fail to join back. The worst refused piece, 0.2009 of its bound, is
+one of \num{48922} refusals; at a level it is 0.0963 of the doubled bound. The worst joint across the pitch is one of
+\num{1054712} joints. The fixed cases include two helices of radius $10^{-3}$ and $10^{-4}$ at $10^{5}$ and $10^{4}$
+from the origin, each split at 999 parameters and 999 levels and joined back.
+
+Table~\ref{tab:ch18-contacts} gives the cases of the contacts. The cases of V12 are made hard on purpose: planes
+through the curve or near it, tangent planes rounded to doubles, and planes moved $r\,2^{-40}$ to $r\,2^{-60}$ along
+their normal, inside the enclosure of a stationary point. Of those last \num{25049} planes, \num{22495} are
+unresolved. The reference roots are computed in double-double on 256 cells per turn.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured results of the contacts}
+\label{tab:ch18-contacts}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.4cm}P{3.6cm}L@{}}
+\toprule
+\textbf{Check} & \textbf{Bound} & \textbf{Measured} \\
+\midrule
+V10 & exact classification and count & 0 wrong in \num{3188086} cases (\num{3532004} contacts, \num{274914} tangent,
+  \num{1042118} at an end, \num{2165} coincident); 0 wrong at scales $2^{-250}$ to $2^{-196}$ \\
+V11 & parameters $5ut^*$, $4ut^*$, $40ut^*$ & lines 0, perpendicular planes 0, sinusoid 0.1452 ($5.8u$); 0 wrong
+  intervals and orders \\
+V11.2 & $t = 0$ or 1 only when exact & 0 wrong in \num{714020} contacts (\num{227484} exact at an end) \\
+V12 & no missed root; bracket $\tol_T/4$ & 0 missed in \num{1645825} reference roots; brackets 1.0000 of
+  $\tol_T/4$ at most; 0 without a change of sign in \num{1371005} brackets \\
+V12.4 & unresolved: $\abs{f} \le 2E_f + F'w/2$ & 0.0029 of the bound; \num{76674} of \num{400008} hard cases
+  unresolved \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md}, section~5.2: \tname{t_path3}, sections t10Lines, t10Circular, t11Ends and
+t12Oblique}
+\end{table}
+
+\subsection{Layered solids}
+
+\tname{t_layered} runs in the default suite with 400 random cases of each random section. The long parts,
+\tname{t_layered_long} and \tname{t_layered_long_1} to \tname{_3}, run \num{10000} random cases of each section;
+V15.1 checks \num{20109} solids in each long part. The worst cases are those of the long parts on Windows x86-64,
+MinGW-w64 GCC 13.1. The other platforms of section~\ref{sec:ch18-platforms} pass the same checks.
+
+\subsection{Cuts and release fixtures}
+
+\tname{t_sweep3} runs 300 random cases of t21Closed and t22Random and \num{3000} each of t21Centreline and
+t21Collapsed in the default suite. Its long parts, \tname{t_sweep3_long} and \tname{t_sweep3_long_1} to
+\tname{t_sweep3_long_3}, run \num{10000} random cases and \num{100000} of each centreline section.
+\tname{r_release3} runs the fixtures and 40 random cases of each random section in the default suite, and
+\num{2000} in each long part. The worst cases are those of the long parts on Windows x86-64 with MinGW-w64 GCC 13.1:
+V21.1 to V21.4 in t21Closed, seed 20261517, case 7169, and V22.2 in seed 20261619, case 8239. V22.1 checks about 4.2
+million points.
+
+% =====================================================================================================================
+\section{Platforms}\label{sec:ch18-platforms}
+
+Table~\ref{tab:ch18-platforms} gives the platforms on which the 3D tests pass. The default suite is
+\code{ctest -E "t\_noding\_long\_f8|bench\_offset"} on a Release build, with warnings as errors (\code{-Wall -Wextra
+-Wpedantic -Wconversion -ffp-contract=off -Werror} on GCC and Clang, \code{/W4 /WX} on MSVC). It holds
+\tname{t_geometry3}, \tname{t_path3}, \tname{t_layered}, \tname{t_sweep3}, \tname{r_release3}, \tname{t_bench3d},
+the two 3D examples and the six listing tests \tname{t_manual3d_overview} to \tname{t_manual3d_guarantees}, which
+compile the listings of Part~IV and read the chapters of this manual. The column ``Default suite'' gives the tests
+that passed: 85 of 85 is the whole suite with Clipper2.
+The long parts run the same checks on many more random cases (label \code{long}, configuration
+\code{Long}).
+
+\begin{table}[htbp]
+\centering
+\caption{Platforms of the 3D tests}\label{tab:ch18-platforms}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}P{1.6cm}LP{2.2cm}@{}}
+\toprule
+\textbf{Platform} & \textbf{Default suite} & \textbf{Long parts of the 3D tests} & \textbf{Sanitizers} \\
+\midrule
+Windows 11 x86-64, MinGW-w64 GCC 13.1 & 85 of 85 & \tname{t_path3} 8/8, \tname{t_layered} 4/4, \tname{t_sweep3} 4/4,
+  \tname{r_release3} 4/4; Debug: the 3D unit tests, \tname{r_release3}, \tname{t_headers}, \tname{t_bench3d} and both
+  3D examples & --- \\
+Windows x86-64, MSVC 2022 (17.14) & 85 of 85 & --- & --- \\
+Linux x86-64, glibc, GCC 15.3 & 85 of 85 & \tname{t_geometry3} 8/8, \tname{t_path3} 8/8, \tname{t_layered} 4/4,
+  \tname{t_sweep3} 4/4 & ASan, UBSan \\
+Linux x86-64, glibc, GCC 11.4 & 85 of 85 & \tname{t_geometry3} 8/8, \tname{t_path3} 8/8, \tname{t_layered} 4/4,
+  \tname{t_sweep3} 4/4 & --- \\
+Alpine Linux x86-64, musl, GCC 13.2 & 85 of 85 & the four 3D unit tests, 24/24; \tname{r_release3} & --- \\
+Linux ARM64, glibc, GCC 13.3 & 85 of 85 & \tname{t_geometry3} 8/8, \tname{t_path3} 8/8, \tname{t_layered} and
+  \tname{t_sweep3} 8/8, \tname{r_release3} 4/4 & --- \\
+macOS ARM64, Apple Clang 21 & 85 of 85 & the four 3D unit tests, 24/24; \tname{r_release3} 4/4 & ASan, UBSan \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md} section 8}
+\end{table}
+
+The sanitizer runs use \code{-fsanitize=address,undefined -fno-sanitize-recover=all}. They cover the four 3D unit
+tests, \tname{r_release3}, the examples, \tname{t_headers}, \tname{t_bench3d} and the main planar unit tests. On
+macOS ARM64 the planar test \tname{t_threads} stops on an alignment report inside the standard library's
+\code{<regex>} and passes with \code{-fno-sanitize=alignment}. On Linux x86-64 \tname{t_domain} runs under
+UndefinedBehaviorSanitizer alone, because it checks an allocation failure that AddressSanitizer reports first. No
+other report comes from CamClip code.
+
+The results of a 3D call are the same bit for bit on one build. Between platforms they can differ in the last bits
+where they depend on \code{std::sin}, \code{std::cos}, \code{std::tan}, \code{std::atan}, \code{std::atan2},
+\code{std::acos} or \code{std::hypot}. Every bound holds on every platform of the table.
+
+% =====================================================================================================================
+\section{The Library Assumptions}\label{sec:ch18-assumptions}
+
+The bounds of kind ``derived under A1 and A2'' use the accuracy of the platform's mathematical functions, for the
+arguments that the domain allows:
+
+\begin{description}
+  \item[A1] \code{std::sin} and \code{std::cos} err by at most $2u$ absolutely for $\abs{x} \le 8\pi$, and by at most
+    $2u$ relatively for $\abs{x} \le 2$. V2.6, V6, V8, V9 and V12 use A1.
+  \item[A2] \code{std::atan}, \code{std::atan2}, \code{std::acos} and \code{std::hypot} err by at most 2 ulp of
+    their result. V6, V7, V9, V11 (arcs) and V12 use A2.
+  \item[A3] \code{std::tan} errs by at most 4 ulp of its result on $[0, \pi/2)$. Its only use is the bulge of an arc
+    recovered in another frame (V13). The assumption is 4 ulp and not 2 because the macOS library exceeds 2 ulp
+    there.
+\end{description}
+
+\code{std::sqrt} and the four operations are correctly rounded (IEEE~754). Check V6.0 of \tname{t_path3} measures
+A1 to A3 on each platform and prints the worst case against each assumption. Table~\ref{tab:ch18-assumptions} gives
+the worst over all platforms.
+
+\begin{table}[htbp]
+\centering
+\caption{The library assumptions as V6.0 measures them}\label{tab:ch18-assumptions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.2cm}P{3.6cm}P{2.6cm}L@{}}
+\toprule
+\textbf{No.} & \textbf{Function} & \textbf{Assumed} & \textbf{Measured worst (platform)} \\
+\midrule
+A1 & \code{sin}, relative & $2u$ & $1.13u$ (macOS ARM64) \\
+A1 & \code{cos}, absolute & $2u$ & $0.87u$ (macOS ARM64) \\
+A2 & \code{atan2} & 2 ulp & 1.46 ulp (Alpine Linux x86-64, musl) \\
+A2 & \code{hypot} & 2 ulp & 1.18 ulp (macOS ARM64) \\
+A2 & \code{acos} & 2 ulp & 0.92 ulp (macOS ARM64) \\
+A3 & \code{tan} on $[0, \pi/2)$ & 4 ulp & 2.69 ulp (macOS ARM64); at most 0.81 ulp elsewhere \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md} sections 4.6 and 5.2, \file{tests/unit/t\_path3.cpp}}
+\end{table}
+
+\begin{caution}
+On the Microsoft runtime A1 to A3 rest on measurement alone. Its library documents no accuracy. V6.0 measures the
+assumptions with MSVC 2022 and passes, and \tname{t_geometry3} passes there. But no documented bound backs the
+measurement (section~7 of the contracts). If your program runs on another C library, run \tname{t_path3} on it first.
+\end{caution}
+
+% =====================================================================================================================
+\section{What Is Not Verified}\label{sec:ch18-notverified}
+
+The contracts and the headers state these claims, but no check measures them:
+
+\begin{itemize}
+  \item \textbf{A1 to A3 on MSVC.} The bounds of kind ``derived under A1 and A2'' rest on a measurement there, not on
+    a documented bound of the library.
+  \item \textbf{The sharpness of the chain bounds.} The bounds of V21, V22, V24, V25 and V28 are upper bounds. No
+    check shows that they are tight. The measured values are far below them.
+  \item \textbf{Sloped removal.} The removal volume of a ramp, of a ball, bull-nose or drill profile, or of a tilted
+    axis is refused, not modelled. Nothing measures it.
+  \item \textbf{The memory of planar work.} The byte caps of \code{Limits3} count the stored slabs and the inputs and
+    results of a query. They do not count the memory that a planar operation allocates inside itself. The peak memory
+    of table~\ref{tab:ch18-bench} is that of one process on one platform.
+  \item \textbf{Speed.} No time budget is stated or checked for a 3D call. Section~\ref{sec:ch18-speed} records the
+    times; a run fails on a wrong result only.
+  \item \textbf{The grid of V25.2.} The grid of cell centres is a sampled secondary check, not an oracle.
+  \item \textbf{The scope of the sanitizer runs.} The sanitizers run over the 3D tests, the release test, the
+    examples and the main planar unit tests. They do not run over the long parts, over the whole planar suite, or
+    with MSVC.
+\end{itemize}
+
+% =====================================================================================================================
+\section{What Is Not Supported}\label{sec:ch18-unsupported}
+
+The 3D geometry refuses some work explicitly, and some work is outside its scope. A refusal never approximates: it
+gives a status, a reason, and the index of the move or segment. Table~\ref{tab:ch18-unsupported} gives each item and
+what to do instead.
+
+{\small
+\begin{longtable}{@{}P{3.9cm}P{3.6cm}P{7.0cm}@{}}
+\caption{Work that the 3D geometry does not do, and what to do instead}\label{tab:ch18-unsupported}\\
+\toprule
+\textbf{Item} & \textbf{Result} & \textbf{What to do instead} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Item} & \textbf{Result} & \textbf{What to do instead} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+Ball-end, bull-nose and drill profiles & \code{Unsupported}, \code{UnsupportedProfile} & Remove an inner bound of
+  the profile. A flat-ended cutter that lies inside the profile removes less than the tool: for a ball end of radius
+  $R$ at tip level $z$, the flat cutter of radius $R$ with its tip at $z + R$. Or compute footprints of your own and
+  apply them with \code{removePrism}. \\
+A tilted cutter axis (any axis but $x = 0$, $y = 0$, $z > 0$ exactly) & \code{Unsupported}, \code{TiltedAxis} &
+  For a fixed tilted setup, build that setup's stock and paths in a frame whose $+z$ axis is the tool axis. The
+  library does not move a solid from one frame to another. \\
+A ramp, a helix with a rise, or an arc about $x$ or $y$, flagged as cutting & \code{Unsupported},
+  \code{NotConstantLevel}, \code{segment} and \code{operation} the move's index & Do not flag the move, and remove a
+  proven inner bound of its removal volume with \code{removePrism}. For a helical entry, flag the level moves that
+  follow it at the bottom level. \\
+A sloped floor & cannot be held & A slab model holds flat floors only. Hold a staircase of slabs that is a proven
+  inner bound of the removed volume, applied with \code{removePrism}. Never present it as the exact solid. \\
+An arc about an axis that is not an axis of its frame & no builder & Give the arc a frame of its own, with that
+  axis as $z$, and a \code{Path3} in that frame. \\
+An ellipse & no segment type & Sample it, fit lines and arcs to the points within your tolerance with the planar
+  \code{fitArcs}, and lift the result with \code{liftPath}. \\
+More than $2^{14} - 1$ whole turns in one segment & \code{InvalidInput}, \code{TooManyTurns} & Give the motion as
+  several helices, each of at most \num{16383} whole turns. \\
+Shear, reflection, nonuniform scale & no transform & Apply them to your coordinates before you build the 3D data.
+  A \code{RigidTransform3} is a rotation and a translation only. \\
+STEP, B-rep, NURBS & out of scope & Derive the planar profiles and the levels of the part in your program, or with
+  a solid modelling kernel, and give them to CamClip as regions and slabs. \\
+Tool selection, feeds, machine limits & out of scope & These belong to your program. \\
+Collisions of the holder and other non-cutting parts & out of scope & Compare the holder's footprint with
+  \code{materialAbove} of the holder's lowest level, with a planar query such as \code{overlaps} or
+  \code{intersectionArea}. \\
+Reading a program (G-code) & out of scope & Your program replays the moves into a \code{Path3} and its cutting flags
+  (chapter~\ref{ch:3d-cuts}). \\
+\end{longtable}
+}
+\src{\file{include/camclip/sweep3.h}, \file{path3.h}, \file{geometry3.h}; \file{docs/geometry3d.md} sections 1 and
+1.3}
+
+\begin{warning}
+Do not flag a move that you want the stock to keep, and do not flatten a ramp to its lower level yourself. A removal
+volume that is larger than the true one removes stock that the cutter never reached. Then a later rapid or a later
+collision check can pass through material. An inner bound leaves more stock than the true cut, never less.
+\end{warning}
+
+% =====================================================================================================================
+\section{Limits That Apply to Supported Work}\label{sec:ch18-limits}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}
+struct Options3 {
+    double eps = 0.0;               // 0: automatic. In [2^-250, 2^250]: honoured down to
+                                    // minTolerance3() of the box of work
+};
+
+// Caps of the caller (0: no cap). Exceeding one gives Status3::ResourceLimit; count caps are
+// checked before allocation.
+struct Limits3 {
+    std::int64_t segments = 0;
+    std::int64_t turns = 0;
+    std::int64_t contacts = 0;
+    std::int64_t slabs = 0;
+    std::int64_t bytes = 0;
+};
+\end{lstlisting}
+
+\begin{description}
+  \item[One tolerance per call] Every planar operation of a call uses the tolerance of the call's whole box of work.
+    For \code{cutStock} that box is the XY box of the stock and of every cutting move grown by the cutter radius.
+    One large cutter, or one move or stock far from the origin, therefore coarsens every footprint of the call,
+    within the bounds of V21 and V22. A cutter of radius at most $2\tol$ is accepted with reason
+    \code{CutterBelowTolerance}, and its footprint can be empty. To cut small features beside large ones, read
+    \code{tolerance.length}, or cut them in a separate call.
+  \item[The domain] Coordinates, levels and translations are finite with $\abs{x} \le 2^{250}$. The half diagonal of a
+    box of work is in $[2^{-250}, 2^{250}]$. Turn counts are in $[0, 2^{14})$. A caller \code{eps} is 0 or in
+    $[2^{-250}, 2^{250}]$. A planar region is inside the planar domain. Input outside the domain is
+    \code{InvalidInput}, and a result that would leave the domain is refused (\code{OutsideDomain}), never rounded
+    into it.
+  \item[The cost of \code{cutStock}] Each cutting move costs one planar sweep and one subtraction of its prism from
+    the whole region of every slab that it meets. A batch of many separate features in one slab grows faster than
+    the number of moves (section~\ref{sec:ch18-speed}).
+  \item[The cost of \code{materialAbove}] The query unites the distinct regions above the level in
+    $L = \lceil\log_{16} d\rceil$ rounds of up to 16. Its cost grows with $d$ and with the arrangement of the regions.
+    No cache is kept inside the solid: if you query one level many times, keep the region.
+  \item[The caps] A cap of 0 is no cap. Count caps are checked before allocation. The byte cap of a solid is checked
+    against \code{storedBytes} of the temporary result after each slab, so a published result never exceeds it. The
+    byte cap of \code{materialAbove} and \code{airAbove} is checked on the inputs before any planar work and on the
+    result. Memory that a planar operation allocates inside itself is not capped. A cap gives \code{ResourceLimit},
+    and a domain limit gives \code{InvalidInput}: a domain limit is not a cap.
+\end{description}
+
+% =====================================================================================================================
+\section{Speed}\label{sec:ch18-speed}
+
+The tool \file{tools/bench3d} measures the 3D calls over increasing counts of segments, turns, slabs and levels.
+Every input is generated and has a closed form. A run fails on a wrong result only, never on time. The default suite
+runs \code{bench3d --quick} as the test \tname{t_bench3d}. The command \code{ctest -C Bench -R "\^{}bench3d\$" -V}
+runs the whole table in the configuration \code{Bench}.
+
+Table~\ref{tab:ch18-bench} gives one run on one core of an Intel Core i9-14900T, Windows~11, Release, MinGW-w64
+GCC~13.1, \code{-O2 -ffp-contract=off}. The computer ran other work, so the times are indicative. ``Peak'' is the
+peak working set of the process so far: the sizes run in increasing order, so it is that of the largest size.
+``Slabs'' is the slab count of the result, and ``Planar reports'' the count of nested planar reports. Every row has
+status \code{Ok}, no repaired planar report and no fallback. ``Error'' is the deviation from the closed form, with
+its stated bound (section~\ref{sec:ch18-chain} and V17) in brackets, in mm\textsuperscript{3} unless the row says
+otherwise.
+
+{\footnotesize
+\begin{longtable}{@{}P{3.4cm}P{1.0cm}P{2.6cm}P{1.1cm}P{1.0cm}P{1.5cm}P{2.6cm}@{}}
+\caption{Times of the 3D calls}\label{tab:ch18-bench}\\
+\toprule
+\textbf{Family} & \textbf{Size} & \textbf{Time} & \textbf{Peak} & \textbf{Slabs} & \textbf{Planar reports} &
+  \textbf{Error (bound)} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Family} & \textbf{Size} & \textbf{Time} & \textbf{Peak} & \textbf{Slabs} & \textbf{Planar reports} &
+  \textbf{Error (bound)} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{cutStock} of $n$ separate slots in one batch & 10 & 18~ms & 5.3~MB & 2 & 21 & 0 (\num{3.5e-3}) \\
+ & 30 & 0.37~s & 5.9~MB & 2 & 61 & 0 (0.059) \\
+ & 100 & 12.8~s & 7.6~MB & 2 & 201 & 0 (1.28) \\
+ & 300 & 104~s & 12.1~MB & 2 & 601 & 0 (45.7) \\
+\midrule
+A helix of $k$ turns: length, a split at a level, $2k$ contacts with a plane through the axis; \code{removal} of a
+  full circle of $k$ turns & 1 & 2.0~ms & 12.2~MB & --- & 2 & length 0 (\num{4e-15} relative) \\
+ & 100 & 2.0~ms & 12.2~MB & --- & 2 & \num{1.5e-16} \\
+ & \num{1000} & 2.2~ms & 12.3~MB & --- & 2 & \num{1.2e-16} \\
+ & \num{10000} & 4.9~ms & 15.3~MB & --- & 2 & \num{1.9e-16} \\
+\midrule
+$n$ levels: \code{makeLayeredSolid} / one slot through every level / \code{volume} / \code{sectionAt} at every
+  level / \code{materialAbove} of the bottom & 100 & 0.01 / 12.9 / 0.11 / 0.02 / 6.1~ms & 15.3~MB & 100 & 102 / 8 &
+  0 (0.023; \num{2e-4}~mm\textsuperscript{2}) \\
+ & \num{1000} & 0.10 / 121 / 1.1 / 0.17 / 61~ms & 15.3~MB & \num{1000} & \num{1002} / 68 & 0 (0.23; \num{3e-4}) \\
+ & \num{4000} & 0.44 / 481 / 4.8 / 0.71 / 261~ms & 20.2~MB & \num{4000} & \num{4002} / 267 & \num{2.2e-8} (0.92); 0
+  (\num{3e-4}) \\
+\midrule
+One slot cut $n$ times in one batch & 10 & 2.8~ms & 20.2~MB & 2 & 21 & 0 (\num{3.9e-4}) \\
+ & 100 & 25~ms & 20.2~MB & 2 & 201 & 0 (\num{3.9e-3}) \\
+ & \num{1000} & 0.25~s & 20.2~MB & 2 & \num{2001} & 0 (0.039) \\
+\midrule
+$n$ slots at $n$ distinct depths, one call each & 10 & 18~ms & 20.2~MB & 11 & 75 & 0 (\num{8.2e-4}) \\
+ & 100 & 1.5~s & 20.2~MB & 101 & \num{5250} & 0 (0.73) \\
+ & 300 & 13.5~s & 20.2~MB & 301 & \num{45750} & 0 (19.6) \\
+ & \num{1000} & 149~s & 20.2~MB & \num{1001} & \num{502500} & \num{3.6e-12} (724) \\
+\end{longtable}
+}
+\src{\file{tools/bench3d.cpp}, \file{docs/geometry3d.md} section 5.6}
+
+Read the table as follows:
+
+\begin{itemize}
+  \item The length and the contacts of a helix cost almost the same for \num{10000} turns as for one: 4.9~ms against
+    2.0~ms. The contacts are counted exactly per turn. The removal of a whole-turn arc is that of one turn.
+  \item A cut costs one planar operation for each slab that it meets. A slot through \num{4000} levels takes 0.48~s.
+    A staircase of $n$ levels made by $n$ cuts costs $n^2/2$ planar operations, so its time grows about as $n^2$.
+  \item A batch of $n$ separate features in one slab grows about as $n^{2.6}$: 18~ms at 10 slots, 12.8~s at 100 and
+    104~s at 300. Each subtraction works on the whole region of the slab, and the contours of that region grow with
+    every feature cut. Figure~\ref{fig:ch18-bench} shows the two families.
+  \item Repeated cuts of one slot cost linearly in the count, and they leave the solid of one cut.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}
+  % Data of the table of section 5.6 of docs/geometry3d.md. Separate slots in one batch: n = 10, 30, 100, 300 at
+  % 0.018, 0.37, 12.8, 104 s. Slots at n distinct depths, one call each: n = 10, 100, 300, 1000 at 0.018, 1.5, 13.5,
+  % 149 s. The reference line n^2.6 passes through the first point, (10, 0.018): t = 0.018 (n/10)^2.6, which gives
+  % 0.018 * 30^2.6 = 125 s at n = 300.
+  \begin{axis}[ecw, width=0.96\linewidth, xmode=log, ymode=log, height=6.2cm, xmin=8, xmax=1300, ymin=0.01, ymax=400,
+      xlabel={$n$}, ylabel={time of the call (s)}, legend pos=north west, legend cell align=left]
+    \addplot[sCurve, mark=*, mark size=1.8pt] coordinates {(10,0.018) (30,0.37) (100,12.8) (300,104)};
+    \addlegendentry{$n$ separate slots in one batch}
+    \addplot[vCurve, mark=square*, mark size=1.8pt] coordinates {(10,0.018) (100,1.5) (300,13.5) (1000,149)};
+    \addlegendentry{$n$ slots at $n$ depths, one call each}
+    \addplot[muted, dashed, line width=0.8pt, domain=10:300, samples=2] {0.018*(x/10)^2.6};
+    \addlegendentry{reference $n^{2.6}$}
+  \end{axis}
+\end{tikzpicture}
+\caption{Time of the calls against the count $n$, on logarithmic scales. Blue: \code{cutStock} of $n$ separate slots
+in one slab, in one batch. It follows the dashed grey reference line $n^{2.6}$, because each subtraction works on the
+whole region of the slab, which holds every slot cut so far. Green: $n$ slots at $n$ distinct depths, one call each.
+It grows about as $n^2$, one planar operation per slab that a cut meets. The times come from one core of an Intel
+Core i9-14900T. They are indicative.}
+\label{fig:ch18-bench}
+\src{\file{docs/geometry3d.md} section 5.6, \file{tools/bench3d.cpp}}
+\end{figure}
+
+If a batch holds many separate features in one slab, cut them in groups and measure the time of your own batches.
+The library states no time budget.
+
+% =====================================================================================================================
+\section{Determinism and Threads in Practice}\label{sec:ch18-threads}
+
+The 3D geometry has no mutable global state. Its working memory can be thread-local. Every function is re-entrant
+and safe to call from several threads at once on shared \code{const} inputs. The same input gives the same output bit
+for bit on the same build (\code{-ffp-contract=off}, no \code{-ffast-math}, SSE2 doubles on x86-64). The tests
+check this with eight threads at once: V5.6 for the primitives, V6.5 for paths, V26 for solids and V23.4 for cuts. In
+each check the results of the eight threads equal the result of one thread bit for bit.
+
+Compare two solids with \code{operator==}. It compares frames and slabs: levels equal as doubles, and regions equal
+as stored data.
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}
+    // Equal frames (section 2.1 of the contracts) and equal slabs: levels equal as doubles,
+    // regions equal (equalRegions).
+    friend bool operator==(const LayeredSolid& a, const LayeredSolid& b) noexcept;
+    friend bool operator!=(const LayeredSolid& a, const LayeredSolid& b) noexcept { return !(a == b); }
+\end{lstlisting}
+
+Do not share one solid between threads that change it. \code{cutStock} changes its stock in place. Give each thread
+its own copy of the stock. The path, the flags and the cutter are \code{const} inputs, so the threads can share them.
+
+\subsection{Worked example: eight threads give the result of one}
+
+Listing~\ref{lst:ch18-threads} is V26 and V23.4 in a small form. A plate of $100 \times 60$ over $Z \in [-10, 0)$
+gets a slot at $Z = -3$ from a cutter of radius 3 and cutting length 20. The path starts with a ramp into the plate,
+which is not flagged, so it removes nothing and is not checked. The program cuts one copy of the plate first. Then
+eight \code{std::thread}s each copy the plate and run the same \code{cutStock} batch on their own copy. The program
+compares every result with the first thread's and with the serial result.
+
+\begin{lstlisting}[caption={Eight threads give the result of one},label={lst:ch18-threads}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+#include <thread>
+#include <vector>
+using namespace camclip;
+
+int main()
+{
+    // A plate 100 x 60 over Z [-10, 0), a ramp in (not flagged) and a slot at Z -3.
+    Result3<LayeredSolid> plate = extrude(makeRegion(rect(0, 0, 100, 60)), -10, 0);
+    Result3<Segment3> ramp = line3({0, 30, 2}, {10, 30, -3});
+    Result3<Segment3> feed = line3({10, 30, -3}, {90, 30, -3});
+    if (!plate.hasValue() || !ramp.hasValue() || !feed.hasValue()) return 1;
+    Result3<Path3> path = makePath3(plate.value->frame(), {*ramp.value, *feed.value});
+    if (!path.hasValue()) return 1;
+    const std::vector<bool> cutting = {false, true};
+    Cutter3 cutter;
+    cutter.radius = 3;
+    cutter.length = 20;
+
+    LayeredSolid serial = *plate.value;                   // one thread first
+    Result3<std::size_t> one = cutStock(serial, *path.value, cutting, cutter);
+    if (!one.hasValue()) return 1;
+    std::printf("serial: %s, %zu slabs\n", statusText(one.status), *one.value);
+
+    std::vector<LayeredSolid> copies(8, *plate.value);   // a copy of the plate per thread
+    std::vector<int> ok(8, 0);
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < 8; ++i)
+        threads.emplace_back([&, i] {
+            ok[i] = cutStock(copies[i], *path.value, cutting, cutter).hasValue() ? 1 : 0;
+        });
+    for (std::thread& t : threads) t.join();
+    bool same = true, asSerial = true;
+    for (std::size_t i = 0; i < 8; ++i) {
+        if (ok[i] != 1) return 1;
+        same = same && copies[i] == copies[0];             // bit for bit
+        asSerial = asSerial && copies[i] == serial;
+    }
+    std::printf("threads equal: %s\n", same ? "yes" : "no");
+    std::printf("equal to the serial result: %s\n", asSerial ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch18-threads
+\begin{lstlisting}[language=console]
+serial: Ok, 2 slabs
+threads equal: yes
+equal to the serial result: yes
+\end{lstlisting}
+
+The two slabs are the plate over $[-10, -3)$, bit for bit, and the plate with the slot over $[-3, 0)$. The slot's
+footprint is the sweep of the disc of radius 3 from $(10, 30)$ to $(90, 30)$: a hole of $80 \times 6$ with two half
+circles. The removal volume runs from the tip at $-3$ to $17$, so it reaches through the top of the plate. The call
+reports $\tol = 2^{-26}$: the XY box of the plate and the grown slot has a half diagonal of 58.3, rounded up to 64.
+
+If you flag the ramp as well, the call is refused with \code{Unsupported}, \code{NotConstantLevel}, and
+\code{segment} and \code{operation} 0, and the plate does not change. \tname{t_manual3d_guarantees} checks each of
+these statements.
+
+\begin{note}
+The equality holds on one build. The same program built with another compiler or C library gives two slabs and equal
+threads too. But where a result depends on \code{std::sin}, \code{std::cos}, \code{std::tan} or
+\code{std::atan2}, as the footprint of an arc move does, its stored arcs can differ from the first build's in the
+last bits. Compare results bit for bit only within one build.
+\end{note}
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch18-summary}
+
+\begin{keyresult}
+Every 3D guarantee V1 to V28 has a derived bound and a numbered check. The checks measured 0 wrong answers for
+every exact guarantee, at most 0.99999 of the bound for the derived ones (V14 reaches the caller's deviation by
+design), and at most 0.1102 of the bound for the chain bounds of solids and cuts. They pass on seven platforms: Windows x86-64 (MinGW-w64 GCC 13.1 and MSVC 2022),
+Linux x86-64 (glibc GCC 15.3 and 11.4, musl GCC 13.2), Linux ARM64 (glibc GCC 13.3) and macOS ARM64 (Apple Clang
+21). What the library cannot hold exactly, it refuses with a status and a reason. It never approximates.
+\end{keyresult}
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}\label{tab:ch18-summary}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.0cm}LP{4.6cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+V1, V2 & Frames, lifts, projections, rigid transforms & derived, a few $u$ times the sizes; V2.6 under A1 \\
+V3 & Exact predicates on caller doubles & exact \\
+V4 & Norms, unit vectors, distances, exact volume sums & derived; correctly rounded sums \\
+V5 & Structure, determinism, threads, tolerances & exact \\
+V6 to V9 & Evaluation, length, split, join, bounds of paths & derived under A1 and A2; joins exact \\
+V10 to V12 & Contacts with a plane; oblique helices bracketed & exact; derived; no root missed \\
+V13, V14 & Planar paths; tessellation & exact in one frame, $\tol/4$ in another; the caller's deviation \\
+V15 to V19 & Layered solids: invariants, queries, volume, Booleans, transactions & exact; $4\tol$ per planar
+  operation \\
+V20 to V23 & Cuts: validation, removal volumes, stock updates, transactions & exact; chain $9m\tol$ \\
+V24, V25 & The release fixtures, the grid, the replay & chain bounds; exact replay \\
+V26, V27 & Solids: determinism and threads; invalid input refused & exact \\
+V28 & Seeded random invariants of cuts & chain bounds; V28.1 exact \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md} section 5}
+\end{table}
+
+Chapter~\ref{ch:3d-overview} gives the result type and the tolerance model that these bounds use. Chapters~\ref{ch:3d-frames}
+to~\ref{ch:3d-cuts} give each operation with its own guarantees. Chapter~\ref{ch:verification} tells how the planar
+checks are made; the 3D checks are made the same way.

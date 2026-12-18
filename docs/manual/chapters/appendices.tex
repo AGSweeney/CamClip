@@ -1,0 +1,735 @@
+% CamClip manual, appendices: API reference, glossary.
+% Sources: include/camclip/*.h (signatures as written there); src/.
+
+\ProvideDocumentCommand{\tname}{m}{\texttt{\detokenize{#1}}}
+% A signature in a reference table.
+\ProvideDocumentCommand{\sig}{m}{{\ttfamily\footnotesize #1}}
+% The start of one header's reference table: caption, label, and the repeated heads.
+\providecommand{\apihead}[2]{%
+  \caption{#1}\label{#2}\\
+  \toprule
+  \textbf{Declaration} & \textbf{Purpose} & \textbf{Guarantee} \\
+  \midrule
+  \endfirsthead
+  \multicolumn{3}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+  \toprule
+  \textbf{Declaration} & \textbf{Purpose} & \textbf{Guarantee} \\
+  \midrule
+  \endhead
+  \bottomrule
+  \endfoot}
+
+\appendix
+
+% =========================================================================
+\chapter{API Reference}\label{app:api}
+
+This appendix lists each public header in \file{include/camclip} with each type and function that it declares. The
+declarations are copied from the headers; default arguments are as there. Everything is in the namespace
+\code{camclip}. The ``Guarantee'' column names the guarantee of table~\ref{tab:ch11-g} that the function carries.
+
+Include \file{camclip/camclip.h} to get every planar header; \file{camclip/camclip3d.h} includes these and the 3D headers of
+Part~IV (section~\ref{sec:appA-3d}). \file{camclip.h} includes \file{types.h}, \file{options.h},
+\file{region.h}, \file{measure.h}, \file{boolean.h}, \file{offset.h}, \file{openoffset.h}, \file{clip.h},
+\file{sweep.h}, \file{query.h}, \file{polyline.h} and \file{version.h}.
+
+\section{The Headers}\label{sec:appA-status}
+
+All thirteen headers of the planar interface compile alone, and the library defines each function that they
+declare. The interface is frozen; the 3D headers of chapter~\ref{ch:geometry3d} are separate from it. Table~\ref{tab:appA-status} gives the contents of each header; section~\ref{sec:ch01-open}
+gives the open items.
+
+\begin{table}[htbp]
+\centering
+\caption{The public headers}\label{tab:appA-status}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.2\linewidth}L@{}}
+\toprule
+\textbf{Header} & \textbf{Contents} \\
+\midrule
+\file{types.h} & Points, boxes, tags, vertices, paths, shapes, transforms \\
+\file{options.h} & \code{Status}, \code{Report}, \code{Options}, \code{tolerance}, \code{inDomain} \\
+\file{region.h} & \code{Contour}, \code{Region}, region transforms \\
+\file{measure.h} & Area, length, bounds, shape tests, positions, splits \\
+\file{clip.h} & Open paths against a region, level intervals, window bounds \\
+\file{query.h} & Point location, winding, nearest, distance, \code{nest}, \code{Locator} \\
+\file{polyline.h} & \code{flatten}, \code{fitArcs}, \code{simplify}, \code{tidy} \\
+\file{boolean.h} & \code{makeRegion}, booleans, \code{intersectionArea} \\
+\file{offset.h} & \code{offset} with round, miter and square joins, \code{offsetRings}, thickness, coverage \\
+\file{openoffset.h} & \code{offsetOpen}, \code{offsetSide} \\
+\file{sweep.h} & \code{sweep} \\
+\file{version.h} & Version numbers \\
+\file{camclip.h} & Includes all of the above \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip}; the definitions in \file{src}.}
+\end{table}
+
+\begin{caution}
+Only the library makes a non-empty \code{Region}. The function for loose loops is \code{makeRegion};
+section~\ref{sec:ch07-mr-limits} gives its limits. The tests of the lower modules make their regions through an
+internal interface.
+\end{caution}
+
+\section{\texorpdfstring{\file{types.h}}{types.h}}\label{sec:appA-types}
+
+\file{types.h} holds the data model: chapter~\ref{ch:data} explains it. A vertex holds the start point of its segment,
+the shape of the segment as a bulge $\bulge = \tan(\sweepang/4)$, and the tag of the segment.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{types.h}}{tab:appA-types}
+\sig{struct Point \{ double x = 0.0; double y = 0.0; \};} & A point in user units. & --- \\
+\sig{struct Box \{ double xmin = 0.0, ymin = 0.0, xmax = -1.0, ymax = -1.0; bool empty() const; \};} & A box. It is
+  empty when \code{xmax < xmin} or \code{ymax < ymin}. & --- \\
+\sig{struct Interval \{ double lo = 0.0, hi = 0.0; \};} & An interval of a line or of an arc length. & --- \\
+\sig{enum class SegKind : std::uint8\_t \{ Source, Offset, Join, Cap, SweepShape, SweepPath, SweepEnvelope,
+  Generated \};} & How a piece was derived from the segment whose tag it carries. & --- \\
+\sig{struct Tag \{ static constexpr std::uint8\_t Shared = 1; std::int32\_t path = -1; std::int32\_t seg = -1;
+  std::int32\_t user = -1; SegKind kind = SegKind::Source; std::uint8\_t flags = 0; std::uint16\_t reserved = 0;
+  \};} & Provenance of a segment. \code{path}, \code{seg} and \code{user} are the caller's: the library copies them
+  to each piece and never reads or renumbers them. \code{Shared}: the piece lies on more than one input segment. &
+  --- \\
+\sig{struct Vertex \{ Point p; double bulge = 0.0; Tag tag; \};} & Start point, bulge and tag of segment $i$. A bulge
+  of 0 is a line; a positive bulge turns counter-clockwise. & --- \\
+\sig{struct ArcInfo \{ Point start, end, centre; double radius = 0.0; double startAngle = 0.0; double sweep = 0.0;
+  \};} & An arc in centre form, for G-code and drawing. Angles in radians; \code{sweep} signed,
+  $\abs{\mathit{sweep}} \le 2\pi$. & --- \\
+\sig{struct Path \{ std::vector<Vertex> v; bool closed = false; \};} & A sequence of vertices. Segment $i$ runs from
+  \code{v[i]} to \code{v[i+1]}; in a closed path the last segment returns to \code{v[0]}. & --- \\
+\sig{bool Path::empty() const;} & True if the path has no vertex. & --- \\
+\sig{std::size\_t Path::segmentCount() const;} & \code{v.size()} if closed, else \code{v.size() - 1}. & --- \\
+\sig{bool Path::isArc(std::size\_t seg) const;} & True if segment \code{seg} is an arc. & --- \\
+\sig{Point Path::start(std::size\_t seg) const; Point Path::end(std::size\_t seg) const;} & The end points of a
+  segment. & --- \\
+\sig{const Tag\& Path::tag(std::size\_t seg) const;} & The tag of a segment. & --- \\
+\sig{Path\& Path::moveTo(Point p);} & Starts the path again at \code{p}. Returns \code{*this}. & --- \\
+\sig{Path\& Path::lineTo(Point end, Tag tag = Tag());} & Adds a line. & --- \\
+\sig{Path\& Path::bulgeTo(Point end, double bulge, Tag tag = Tag());} & Adds an arc given by its bulge. & --- \\
+\sig{Path\& Path::arcTo(Point end, Point centre, bool clockwise, Tag tag = Tag(), double* mismatch = nullptr);} &
+  Adds an arc in centre form (G2/G3, DXF). The end point is kept; the radius is the mean of the two centre
+  distances. An end equal to the current point gives a full circle as two half arcs. \code{mismatch} receives
+  $\bigl\lvert \abs{\mathit{start} - c} - \abs{\mathit{end} - c} \bigr\rvert$. & --- \\
+\sig{Path\& Path::close();} & Closes the path and drops a repeated closing point. & --- \\
+\sig{using Paths = std::vector<Path>;} & A set of paths. & --- \\
+\sig{bool arcOf(const Path\& path, std::size\_t seg, ArcInfo\& out);} & Centre form of a segment. Returns false for a
+  line. & G2 \\
+\sig{Path circle(Point centre, double radius, Tag tag = Tag());} & A counter-clockwise circle of two half arcs; it
+  starts at the leftmost point. & --- \\
+\sig{Path rect(double xmin, double ymin, double xmax, double ymax);} & A counter-clockwise rectangle. & --- \\
+\sig{Path roundedRect(Point centre, double halfX, double halfY, double cornerRadius, double rotation = 0.0);} & A
+  counter-clockwise rectangle with arc corners. & --- \\
+\sig{Path polyline(const std::vector<Point>\& points, bool closed);} & A path of lines through the points. & --- \\
+\sig{struct Transform \{ double a = 1.0, b = 0.0, tx = 0.0, ty = 0.0; bool mirror = false; \};} & A similarity
+  transform: $x' = ax - by + t_x$, $y' = bx + ay + t_y$, after an optional mirror $y \to -y$. Arcs stay arcs; a
+  mirror changes the sign of each bulge. & --- \\
+\sig{static Transform Transform::translate(double dx, double dy);} & A translation. & --- \\
+\sig{static Transform Transform::rotate(double radians, Point about = Point());} & A rotation about a point. A
+  quarter turn only swaps and negates coordinates. & --- \\
+\sig{static Transform Transform::scale(double factor, Point about = Point());} & A scaling about a point. & G14 for a
+  power of two \\
+\sig{static Transform Transform::mirrorX(); mirrorY(); swapXY();} & $y \to -y$; $x \to -x$;
+  $(x, y) \to (y, x)$. & --- \\
+\sig{Path transformed(const Path\& path, const Transform\& t);} & The path under the transform. & --- \\
+\sig{Path translated(const Path\& path, double dx, double dy);} & The path moved by $(dx, dy)$. & --- \\
+\sig{Path reversed(const Path\& path);} & The path in the other direction. Tags stay with their segments; a closed
+  path keeps its start vertex. & --- \\
+\sig{Path stamped(const Path\& path, std::int32\_t pathId);} & Sets \code{tag.path = pathId} and \code{tag.seg} to the
+  segment index. & --- \\
+\sig{Path normalized(const Path\& path, double eps = 0.0);} & Applies the input rules of section~\ref{sec:ch03-normal}. An
+  \code{eps} under the floor is raised to it. & --- \\
+\sig{Path splitArcs(const Path\& path, double maxSweep);} & Splits arcs so that no arc sweeps more than
+  \code{maxSweep} radians. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/types.h}; \file{src/core/path.cpp}, \file{transform.cpp}.}
+
+\section{\texorpdfstring{\file{options.h}}{options.h}}\label{sec:appA-options}
+
+\file{options.h} holds the tolerance control and the status of a result. Chapter~\ref{ch:tolerance} tells you how to
+use them.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{options.h}}{tab:appA-options}
+\sig{enum class Status \{ Ok, Repaired, Fallback, InvalidInput \};} & \code{Ok}: every internal check passed.
+  \code{Repaired}: the result holds its guarantees after a doubtful face or rejected edge was moved to the safe
+  side, or after a later attempt. \code{Fallback}: the documented safe substitute. \code{InvalidInput}: for example
+  a coordinate that is not finite, or an open path where a closed one is needed. & G16 \\
+\sig{struct Report} & Filled by an operation if you give a pointer to it. Fields follow. & --- \\
+\sig{Status status = Status::Ok;} & The status of the operation. & G16 \\
+\sig{double eps = 0.0;} & The tolerance that the operation used. & --- \\
+\sig{double bias = 0.0;} & Offsets: the amount added to $\abs{\delta}$ ($4\tol$, or 0). & G9 \\
+\sig{int attempt = 0;} & 0 to 3: how far the fixed order of attempts went (section~\ref{sec:ch09-driver}). & --- \\
+\sig{double maxWeld = 0.0;} & The largest distance by which welding moved an input point. & at most $\tol/2$ \\
+\sig{int chordedArcs = 0;} & Input arcs above the radius cap, replaced by chords. & --- \\
+\sig{int chordEdges = 0;} & Sub-edges treated as straight. Always 0: noding fills no chord edge, because each
+  drawing is exact (section~\ref{sec:ch09-drawings}). & --- \\
+\sig{int fanTies = 0;} & Fan comparisons decided by the tie rule. Always 0: the exact angular order X8 has no tie
+  (K5). & --- \\
+\sig{int kernelResiduals = 0;} & Contact points of the clip that failed the residual check. Noding uses no contact
+  point. & --- \\
+\sig{int droppedSlivers = 0;} & Loops with $\abs{\area} \le \tol \cdot \mathrm{length}$ that hold no kept loop, and input paths that weld to one vertex in noding. & G12 \\
+\sig{int bypassedContours = 0;} & Booleans: contours that took the fast path. & --- \\
+\sig{int doubtfulFaces = 0;} & Offsets: faces treated as covered on conflicting evidence. & --- \\
+\sig{int rejectedEdges = 0;} & Offsets: result edges that failed the distance check. & --- \\
+\sig{struct Options \{ double eps = 0.0; \};} & 0: automatic tolerance. A value in $[2^{-250}, 2^{250}]$ is used
+  down to \code{minTolerance()}; a smaller value is raised to it. Any other value is outside the input domain. & --- \\
+\sig{bool inDomain(Point p); bool inDomain(const Path\& path); bool inDomain(const Paths\& paths); bool inDomain(const
+  Region\& region); bool inDomain(const Options\& opt);} & Whether the input is inside the input domain
+  (section~\ref{sec:ch04-domain}). Each public function refuses input for which this is false. & --- \\
+\sig{constexpr int kDomainExponent = 250; constexpr double kDomainLimit = 0x1p+250; constexpr double kDomainFloor =
+  0x1p-250;} & The limits of the domain: the largest coordinate, half diagonal, and $\tol$; the smallest half
+  diagonal and $\tol$. & --- \\
+\sig{double tolerance(const Box\& bounds);} & The automatic $\tol = \max(M \cdot 2^{-32}, 32\,\mathrm{ulp}(X),
+  2^{-1018})$ for work inside the box, $M$ the half diagonal rounded up to a power of two, $X$ the largest coordinate
+  size (equation~\eqref{eq:ch04-rule}). & --- \\
+\sig{double minTolerance(const Box\& bounds);} & The smallest $\tol$ that is used, $\max(M \cdot 2^{-36},
+  32\,\mathrm{ulp}(X), 2^{-1022})$. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/options.h}; \file{src/core/options.cpp}, \file{src/core/domain.cpp}.}
+
+\section{\texorpdfstring{\file{region.h}}{region.h}}\label{sec:appA-region}
+
+A \code{Region} is a normalised set of simple closed loops with a tree (section~\ref{sec:ch03-regions}). Contours are in
+depth-first pre-order, and each loop starts at its smallest vertex by $(x, y)$.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{region.h}}{tab:appA-region}
+\sig{struct Contour \{ Path path; int parent = -1; int depth = 0; Box bounds; double area = 0.0; bool isHole()
+  const; \};} & One loop. Outer loops are counter-clockwise, holes clockwise. \code{parent} is -1 for a top-level
+  outer loop. \code{depth}: 0 outer, 1 hole, 2 island in a hole. \code{bounds} and \code{area} are exact, arcs
+  included. \code{area} is the exact area rounded once; it is 0 for a loop whose area is under $2^{-1075}$. The
+  orientation is that of the path, the sign of the exact area. & G11 \\
+\sig{Region::Region();} & An empty region. & --- \\
+\sig{bool empty() const; std::size\_t size() const;} & True if there is no contour; the number of contours. & --- \\
+\sig{const std::vector<Contour>\& contours() const; const Contour\& operator[](std::size\_t i) const;} & The
+  contours, in pre-order. & --- \\
+\sig{double area() const;} & The area, net of holes: one exact sum of the area terms of all loops, rounded once.
+  & G11 \\
+\sig{Box bounds() const;} & The exact box. & G11 \\
+\sig{Paths paths() const;} & All loops, in contour order. & --- \\
+\sig{std::size\_t segmentCount() const;} & The number of segments of all loops. & --- \\
+\sig{std::vector<int> children(int contour) const;} & The contours directly inside a contour. & --- \\
+\sig{std::vector<int> outerContours() const;} & The contours at depth 0, 2, 4, and so on. & --- \\
+\sig{Region component(int outerContour) const;} & One outer loop with its holes, without the islands. & --- \\
+\sig{Region subtree(int contour) const;} & A contour with everything inside it. For a hole: the space of the
+  hole. & --- \\
+\sig{Status status() const; double tolerance() const;} & The status and the $\tol$ of the operation that made the
+  region. & G16 \\
+\sig{Region translated(const Region\& region, double dx, double dy);} & The region moved. The tolerance is raised to
+  the floor where the region now is; moved back, the region has its own tolerance again. & --- \\
+\sig{Region transformed(const Region\& region, const Transform\& t);} & The region under a similarity transform. A
+  mirror reverses each loop, so the invariants hold. A rotated region keeps a power-of-two tolerance. A result
+  outside the input domain is refused. & --- \\
+\sig{Region dropSmall(const Region\& region, double minArea);} & Removes outer loops under \code{minArea} with all
+  that is inside them, and holes under \code{minArea} with their islands. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/region.h}; \file{src/core/region.cpp}.}
+
+\section{\texorpdfstring{\file{measure.h}}{measure.h}}\label{sec:appA-measure}
+
+Chapter~\ref{ch:measure} describes these functions with examples.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Functions of \file{measure.h}}{tab:appA-measure}
+\sig{double area(const Path\& closedPath);} & Signed area, exact with arcs. & G11 \\
+\sig{double length(const Path\& path);} & Length. & G11 \\
+\sig{Box bounds(const Path\& path); Box bounds(const Paths\& paths);} & Exact box, arc extremes included. & G11 \\
+\sig{bool isCounterClockwise(const Path\& closedPath);} & True if the signed area is positive. & --- \\
+\sig{Path orientedCounterClockwise(const Path\& closedPath);} & The path, reversed if its area is negative. & --- \\
+\sig{bool isCircle(const Path\& closedPath, Point* centre = nullptr, double* radius = nullptr);} & True if the path is
+  a circle, decided by distances at the automatic tolerance of its box. & --- \\
+\sig{bool isConvex(const Path\& closedPath);} & True if no arc bulges inwards by $\tol$ or more and the loop is
+  within Fr\'echet distance $\tol$ of a convex polygon whose corners are corners of its hull. & --- \\
+\sig{Point pointAt(const Path\& path, double arcLength, Point* tangent = nullptr);} & The point at an arc length. A
+  length outside the path goes to the nearer end. & --- \\
+\sig{std::size\_t longestSegment(const Path\& path, bool preferLines = true);} & The index of the longest segment. &
+  --- \\
+\sig{Path rotateStart(const Path\& closedPath, std::size\_t seg, double t = 0.0);} & The closed path with a new start
+  on segment \code{seg}. & --- \\
+\sig{std::vector<Path> splitAt(const Path\& path, double arcLength);} & Two open paths that meet at the arc length.
+  For a closed path the first is empty and the second is the path opened there. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/measure.h}; \file{src/measure/measure.cpp}.}
+
+\section{\texorpdfstring{\file{clip.h}}{clip.h}}\label{sec:appA-clip}
+
+Chapter~\ref{ch:clip} describes these functions. Each path of a call is clipped with the tolerance of its own box
+joined with the box of the region, so its pieces do not depend on the other paths of the call.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{clip.h}}{tab:appA-clip}
+\sig{enum class Side \{ Inside, Outside, Boundary \};} & The side of a piece. & --- \\
+\sig{struct ClipPiece \{ Path path; Side side = Side::Outside; int source = 0; double s0 = 0.0, s1 = 0.0; \};} & An
+  open piece in the direction of its source. \code{source} indexes the paths given; \code{s0} and \code{s1} are arc
+  lengths along the source path. & --- \\
+\sig{std::vector<ClipPiece> clipOpen(const Paths\& paths, const Region\& region, const Options\& opt = Options());} &
+  Every piece of every path, in order along each path. Closed paths are accepted. & G3 \\
+\sig{Paths clipInside(const Paths\& paths, const Region\& region, const Options\& opt = Options());} & The
+  \code{Inside} and \code{Boundary} pieces. & G3 \\
+\sig{Paths clipOutside(const Paths\& paths, const Region\& region, const Options\& opt = Options());} & The
+  \code{Outside} pieces only. & G3 \\
+\sig{struct PathSides \{ bool inside = false, outside = false, boundary = false; \};} & Which kinds of piece occur. &
+  --- \\
+\sig{PathSides sides(const Path\& path, const Region\& region, const Options\& opt = Options());} & Which kinds of
+  piece \code{clipOpen} would return, without building them. & G3 \\
+\sig{bool within(const Path\& path, const Region\& region, const Options\& opt = Options());} & No \code{Outside}
+  piece. & G3 \\
+\sig{bool avoids(const Path\& path, const Region\& region, const Options\& opt = Options());} & No \code{Inside}
+  piece. & G3 \\
+\sig{bool crosses(const Path\& path, const Region\& region, const Options\& opt = Options());} & Both \code{Inside}
+  and \code{Outside} pieces. & G3 \\
+\sig{std::vector<Interval> levelIntervalsY(const Region\& region, double level, double minLength = 0.0);} & The parts
+  of the line $y = \mathit{level}$ inside the region, ascending; shorter parts are dropped. & G3 \\
+\sig{std::vector<Interval> levelIntervalsX(const Region\& region, double level, double minLength = 0.0);} & The same
+  for the line $x = \mathit{level}$. & G3 \\
+\sig{Box boundsInWindow(const Region\& region, const Box\& window);} & The exact box of the regularised intersection
+  of the region and the window. Empty if they share no area. Window edges can be infinite; a NaN edge gives the
+  empty box. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/clip.h}; \file{src/clip}.}
+
+\section{\texorpdfstring{\file{query.h}}{query.h}}\label{sec:appA-query}
+
+Chapter~\ref{ch:measure} describes the queries. \file{query.h} includes \file{clip.h}.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{query.h}}{tab:appA-query}
+\sig{enum class Location \{ Outside, Inside, OnBoundary \};} & The answer of \code{locate}. & --- \\
+\sig{Location locate(const Region\& region, Point p, double tol);} & \code{OnBoundary} if \code{p} is within
+  \code{tol} of the boundary; otherwise by winding number over the whole region (inside means winding 1),
+  everywhere in the input domain. & G10 \\
+\sig{Location locate(const Contour\& contour, Point p, double tol);} & The same for one loop on its own; any winding
+  that is not zero is inside. & G10 \\
+\sig{int windingNumber(const Paths\& closedPaths, Point p);} & The winding number. \code{p} must not lie on a path. &
+  exact \\
+\sig{struct Nearest \{ Point point; double distance = 0.0; int path = -1; int seg = -1; double t = 0.0; \};} & The
+  nearest point, its distance, its contour or path, its segment, and its position $0 \le t \le 1$ along the segment
+  by arc length. & --- \\
+\sig{Nearest nearest(const Path\& path, Point p); Nearest nearest(const Region\& region, Point p);} & The nearest
+  point on the path or the region boundary. & --- \\
+\sig{double distance(const Path\& path, Point p); double distance(const Region\& region, Point p);} & Distance to the
+  path, or to the boundary of the region. & --- \\
+\sig{double distance(const Path\& a, const Path\& b);} & The smallest gap; 0 where the paths meet. & --- \\
+\sig{struct Nesting \{ std::vector<int> parent; std::vector<int> depth; std::vector<int> duplicateOf;
+  std::vector<bool> crossing; \};} & The containment tree of loops as given. \code{parent} is -1 at the top level;
+  \code{duplicateOf} is the index of an identical earlier loop, else -1; \code{crossing} marks a loop that properly
+  crosses another. & --- \\
+\sig{Nesting nest(const Paths\& closedPaths, double tol = 0.0);} & The containment tree. Nothing is resolved;
+  duplicates are kept; loops can touch. A \code{tol} of 0 is the automatic $\tol$ of the loops; a \code{tol} under
+  the floor is raised to it. & P26 \\
+\sig{explicit Locator::Locator(const Region\& region); explicit Locator::Locator(const Paths\& paths);} & An index
+  (a packed R-tree over the segments) for repeated queries. Movable, not copyable. & --- \\
+\sig{Nearest Locator::nearest(Point p, double cutoff = -1.0) const;} & The nearest point. Beyond \code{cutoff} the
+  result has \code{path = -1}. & as \code{nearest} \\
+\sig{bool Locator::anyCloser(Point p, double dist) const;} & True if any segment is closer than \code{dist}. & --- \\
+\sig{double Locator::distance(const Path\& path) const;} & The smallest gap to the path. & as \code{distance} \\
+\sig{std::vector<int> Locator::pathsWithin(Point p, double radius) const;} & The paths within \code{radius} of
+  \code{p}. & --- \\
+\sig{Location Locator::locate(Point p, double tol) const;} & Region form only. Equal to \code{locate} bit for bit. &
+  G10 \\
+\sig{PathSides Locator::sides(const Path\& path) const; bool within(...) const; bool avoids(...) const;} & Region form
+  only. Equal to the plain forms bit for bit. & G3 \\
+\sig{std::vector<ClipPiece> Locator::clipOpen(const Paths\& paths) const;} & Region form only. A \code{Locator} made
+  from paths returns no pieces. & G3 \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/query.h}; \file{src/query}, \file{src/clip}.}
+
+\section{\texorpdfstring{\file{polyline.h}}{polyline.h}}\label{sec:appA-polyline}
+
+Section~\ref{sec:ch07-polyline} describes \code{fitArcs}, \code{simplify} and \code{tidy}; some quality items are
+open (section~\ref{sec:ch07-polyline-limits}).
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{polyline.h}}{tab:appA-polyline}
+\sig{enum class ChordSide \{ Inside, Outside, Centred \};} & \code{Inside}: vertices on the arc, chords inside the
+  circle. \code{Outside}: chords tangent to the arc, polygon outside the circle. \code{Centred}: the error is split
+  between the two sides. & --- \\
+\sig{std::vector<Point> flatten(const Path\& path, double chordTol, ChordSide side = ChordSide::Inside);} & Arcs to
+  chords no farther than \code{chordTol} from the arc. A closed path does not repeat its first point. & G13 \\
+\sig{std::vector<std::vector<Point>{}> flatten(const Region\& region, double chordTol, ChordSide side =
+  ChordSide::Inside);} & The same for each loop of a region. & G13 \\
+\sig{Path fitArcs(const std::vector<Point>\& points, bool closed, double tol);} & Lines and arcs within
+  \code{tol} of the polyline; each input vertex within \code{tol} of the result. Arc ends are input points (a closed
+  loop stays exactly closed); each arc at most half a turn. \code{tol} in $[0, 2^{250}]$; outside it, or for input
+  outside the domain, the result is empty. A \code{tol} of 0 removes only exactly collinear vertices. & G13, G14,
+  G15 \\
+\sig{enum class KeepOff \{ Neither, Left, Right \};} & The side that a one-sided \code{simplify} must not pass, seen
+  along the path. & --- \\
+\sig{Path simplify(const Path\& path, double tol, KeepOff keepOff = KeepOff::Neither);} & Fewer segments,
+  Hausdorff distance to the input at most \code{tol}. Arcs stay arcs; without a side, neighboring arcs of one circle
+  merge. With \code{Left}, each chord has the stretch that it replaces in the closed half-plane to its left;
+  \code{Right} is the mirror. Output vertices are input vertices. & G13, G14, G15 \\
+\sig{enum class Bias \{ Either, Shrink, Grow \};} & \code{Shrink}: the result lies inside the input region.
+  \code{Grow}: it contains it. Both to the G3 bound $4\tol$. & --- \\
+\sig{Region simplify(const Region\& region, double tol, Bias bias = Bias::Either, const Options\& opt = Options(),
+  Report* report = nullptr);} & The region form. Each point farther than \code{tol} from the input boundary keeps
+  its membership; the result boundary is within \code{tol} $+ 4\tol$ of the input boundary. A loop is never lost
+  by its own simplification; loops nearer each other than \code{tol} can merge. Outside the domain:
+  \code{InvalidInput}. & G13 in one direction, G14 \\
+\sig{Path tidy(const Path\& path, double minLength, double minSagitta);} & Segments of zero length are removed;
+  segments shorter than \code{minLength} are absorbed by their neighbours where possible; arcs flatter than
+  \code{minSagitta} become lines. Hausdorff distance to the input at most \code{minLength + minSagitta}. & G13, G14 \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/polyline.h}; \file{src/polyline}.}
+
+\section{\texorpdfstring{\file{boolean.h}}{boolean.h}}\label{sec:appA-boolean}
+
+The functions of \file{boolean.h} are in \file{src/boolean/boolean.cpp}. The cost budgets of \code{makeRegion} on
+dense input are not all met (section~\ref{sec:ch07-mr-limits}), and attempt~0 for curves tangent at one point with
+near-equal radii is proven only in part (section~\ref{sec:ch07-bool-limits}). Chapter~\ref{ch:booleans} describes
+them.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{boolean.h}}{tab:appA-boolean}
+\sig{enum class FillRule \{ NonZero, EvenOdd, Positive, Negative \};} & How loose loops are resolved. & --- \\
+\sig{enum class BoolOp \{ Union, Intersection, Difference, Xor \};} & The four operations. & --- \\
+\sig{Region makeRegion(const Paths\& closedPaths, FillRule rule = FillRule::NonZero, const Options\& opt = Options(),
+  Report* report = nullptr);} & Any closed paths, any orientation, crossing or overlapping, resolved by the fill rule.
+  A path not marked closed is used as closed. & G1, G3, G12, G14, G15, G16 \\
+\sig{Region makeRegion(const Path\& closedPath, FillRule rule = FillRule::NonZero, const Options\& opt = Options(),
+  Report* report = nullptr);} & The same for one path. & as above \\
+\sig{Region boolean(BoolOp op, const Region\& a, const Region\& b, const Options\& opt = Options(), Report* report =
+  nullptr);} & A boolean of two regions, with the fast path. On \code{Fallback}: a copy of \code{a}. &
+  G1, G3, G12, G14, G15, G16 \\
+\sig{Region boolean(BoolOp op, const Paths\& subject, const Paths\& clip, FillRule rule = FillRule::NonZero, const
+  Options\& opt = Options(), Report* report = nullptr);} & A boolean of loose paths, each used as closed; no fast
+  path. On \code{Fallback}: empty. & G1, G3, G12, G16 \\
+\sig{Region unite(const Region\& a, const Region\& b, ...);} & Union. & as \code{boolean} \\
+\sig{Region unite(const std::vector<Region>\& regions, const Options\& opt = Options(), Report* report = nullptr);} &
+  Union of a list, all in channel 0 with \code{NonZero}. On \code{Fallback}: the union of the leading regions that
+  unite pairwise. & as \code{boolean} \\
+\sig{Region intersect(const Region\& a, const Region\& b, ...);} & Intersection. & as \code{boolean} \\
+\sig{Region subtract(const Region\& a, const Region\& b, ...);} & Difference. & as \code{boolean} \\
+\sig{Region exclusiveOr(const Region\& a, const Region\& b, ...);} & Symmetric difference. & as \code{boolean} \\
+\sig{double intersectionArea(const Region\& a, const Region\& b, const Options\& opt = Options(), Report* report =
+  nullptr);} & The area of \code{intersect(a, b)}, bit for bit. 0 for input outside the domain; on
+  \code{Fallback}, the smaller operand area. & --- \\
+\sig{bool overlaps(const Region\& a, const Region\& b, double minArea, const Options\& opt = Options(), Report* report
+  = nullptr);} & \code{intersectionArea(a, b) > minArea}. \code{false} with \code{InvalidInput} for input outside
+  the domain, a NaN or infinite \code{minArea} included; \code{true} on \code{Fallback}. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/boolean.h}. In the table, ``\code{...}'' stands for
+\code{const Options\& opt = Options(), Report* report = nullptr}.}
+
+\section{\texorpdfstring{\file{offset.h}}{offset.h}}\label{sec:appA-offset}
+
+The functions of \file{offset.h} are in \file{src/offset}. Section~\ref{sec:ch07-offset-limits} gives their limits.
+The miter and square joins are slow on large drawings, several times the round joins
+(section~\ref{sec:ch07-open-limits}).
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{offset.h}}{tab:appA-offset}
+\sig{enum class JoinType \{ Round, Miter, Square \};} & The join at a convex vertex. & --- \\
+\sig{enum class OffsetCheck \{ Samples, Exact, None \};} & The output distance check of the offset.
+  & --- \\
+\sig{struct OffsetOptions : Options \{ JoinType join = JoinType::Round; double miterLimit = 2.0; bool safeSide =
+  true; OffsetCheck check = OffsetCheck::Samples; \};} & \code{miterLimit}: the largest tip distance in units of
+  $\abs{\delta}$, for \code{Miter} only. \code{safeSide}: the distance used is $\abs{\delta} + 4\tol$. & G4, G5, G9 \\
+\sig{Region offset(const Region\& region, double delta, const OffsetOptions\& opt = OffsetOptions(), Report* report =
+  nullptr);} & \code{delta > 0} grows, \code{delta < 0} shrinks. Round joins are exact arcs about the source vertex;
+  the offset of an arc is an arc on the same centre. With \code{safeSide}: no point closer than $\abs{\delta}$,
+  none farther than $\abs{\delta} + 6\tol$; a feature passes only if wider than $2\abs{\delta} + 8\tol$. Without
+  it: within $3\tol$ of $\abs{\delta}$. An offset that leaves nothing is empty. $\delta = 0$ returns the region
+  itself; so does $\abs{\delta} \le 3\tol$ without \code{safeSide}. With \code{safeSide} every other $\delta$ is
+  applied, however small. & G4 to G9 \\
+\sig{std::vector<Region> offsetRings(const Region\& region, double first, double step, int maxCount = 2000, const
+  OffsetOptions\& opt = OffsetOptions(), Report* report = nullptr);} & Ring $k$ is
+  \code{offset(region, -(first + k * step))}, each from the region itself. Stops at the first empty ring or after
+  \code{maxCount} rings. & as \code{offset} \\
+\sig{bool isThickerThan(const Region\& region, double t, const Options\& opt = Options(), Report* report =
+  nullptr);} & \code{!offset(region, -t / 2).empty()}. & --- \\
+\sig{double erodedArea(const Region\& region, double t, const Options\& opt = Options(), Report* report =
+  nullptr);} & The area of that offset. & --- \\
+\sig{std::vector<Interval> sourceCoverage(const Region\& result, const Path\& source, std::int32\_t pathId);} & The
+  stretches of \code{source} that have a piece of kind \code{Offset} with \code{Tag::path == pathId} in
+  \code{result}, as ascending merged arc-length intervals. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/offset.h}.}
+
+\section{\texorpdfstring{\file{openoffset.h}}{openoffset.h}}\label{sec:appA-openoffset}
+
+The functions of \file{openoffset.h} are in \file{src/openoffset}; section~\ref{sec:ch07-open-limits} gives the open
+items.
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Types and functions of \file{openoffset.h}}{tab:appA-openoffset}
+\sig{Region offsetOpen(const Paths\& paths, double halfWidth, const OffsetOptions\& opt = OffsetOptions(), Report*
+  report = nullptr);} & The region within \code{halfWidth} of the paths. The ends of open paths are always round
+  (caps). The corners at interior vertices follow \code{opt.join}: round, or the miter (within
+  \code{opt.miterLimit}) and square corners of \code{offset}. A closed path gives a band on both sides of it, a
+  one-point path a disc. Paths can cross themselves and each other. & G4 to G7 \\
+\sig{Region offsetOpen(const Path\& path, double halfWidth, ...);} & The same for one path. & as above \\
+\sig{struct SideOffset \{ Paths pieces; std::vector<Tag> dropped; Status status = Status::Ok; \};} & The result of
+  \code{offsetSide}: open pieces in the order and direction of the source, the source segments with no surviving
+  offset (each once, in source order, with the tag of the source), and the status. & --- \\
+\sig{SideOffset offsetSide(const Path\& openPath, double delta, const OffsetOptions\& opt = OffsetOptions(), Report*
+  report = nullptr);} & One side of an open path: \code{delta > 0} left of its direction, \code{delta < 0} right.
+  The pieces are open paths in the order and direction of the source, never closer to it than $\abs{\delta}$. Each
+  piece is a maximal run of the valid offset. The joins are always round (\code{opt.join} is not used). Status:
+  \code{InvalidInput} for a closed path or input outside the domain; \code{Repaired} when a stretch failed the exact
+  distance measure and was left out (\code{Report::rejectedEdges} counts the parts); \code{Ok} otherwise. & G4 to
+  G7 \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/openoffset.h}. ``\code{...}'' stands for the two last parameters of the first form.}
+
+\section{\texorpdfstring{\file{sweep.h}}{sweep.h} and \texorpdfstring{\file{version.h}}{version.h}}
+\label{sec:appA-sweep}
+
+\small
+\begin{longtable}{@{}P{0.41\linewidth}P{0.40\linewidth}P{0.13\linewidth}@{}}
+\apihead{Functions of \file{sweep.h} and \file{version.h}}{tab:appA-sweep}
+\sig{Region sweep(const Region\& shape, const Path\& path, const Options\& opt = Options(), Report* report =
+  nullptr);} & All points that the shape covers while its origin moves along the path, without rotation: the
+  Minkowski sum of the shape and the path. A one-point path gives the translated shape. $\tol$ is that of the box of
+  the path plus the box of the shape; \code{opt.eps} is used down to the floor of that box. A circle shape takes the
+  shortcut through \code{offsetOpen}. Kinds \code{SweepShape}, \code{SweepPath}, \code{SweepEnvelope}. Status:
+  \code{Ok} and an empty result for an empty shape or path; \code{InvalidInput} for a coordinate that is not finite
+  or is outside the domain; \code{Fallback} with the rounded box of the path grown by the radius of the shape. & G3 \\
+\sig{constexpr int versionMajor = 1; constexpr int versionMinor = 1;} & The version of the library. & --- \\
+\sig{const char* versionString();} & The version as text. & --- \\
+\end{longtable}
+\normalsize
+\src{\file{include/camclip/sweep.h}, \file{version.h}; \file{src/core/options.cpp}.}
+
+\section{The 3D Headers}\label{sec:appA-3d}
+
+The 3D headers are separate from the planar interface. Include \file{camclip/camclip3d.h} to get all four; it also
+includes \file{camclip.h}. Each 3D function returns a \code{Result3} with a \code{Status3} and a \code{Reason3}
+(section~\ref{sec:ch13-result}); the guarantees are V1 to V28 (chapter~\ref{ch:3d-guarantees}). Part~IV gives each
+declaration where it describes it; table~\ref{tab:appA-3d} points to those sections.
+
+{\small
+\begin{longtable}{@{}P{0.17\linewidth}P{0.53\linewidth}P{0.24\linewidth}@{}}
+\caption{The 3D headers and where Part~IV describes them}\label{tab:appA-3d}\\
+\toprule
+\textbf{Header} & \textbf{Declarations} & \textbf{Described in} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Header} & \textbf{Declarations} & \textbf{Described in} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\file{geometry3.h} & \code{Status3}, \code{Reason3}, \code{Result3}, \code{Result3Info}, \code{NestedReport},
+  \code{Tolerance3}, \code{Options3}, \code{Limits3}; \code{statusText}, \code{reasonText}, \code{tolerance3}, \code{minTolerance3}, \code{tolerances3} &
+  sections~\ref{sec:ch13-result}, \ref{sec:ch13-nested}, \ref{sec:ch13-tolerance} \\
+ & \code{Point3}, \code{Vector3}, \code{Box3}, \code{Line3}, \code{Plane3}; \code{dot}, \code{cross},
+  \code{norm}, \code{distance}, \code{bounds3}, \code{unitVector} & section~\ref{sec:ch14-primitives} \\
+ & \code{Frame3}, \code{makeFrame}, \code{lift}, \code{project} & sections~\ref{sec:ch14-frames},
+  \ref{sec:ch14-lift} \\
+ & \code{RigidTransform3}, \code{translation3}, \code{rotation3}, \code{rigidTransform3}, \code{compose},
+  \code{inverse}, \code{apply} & section~\ref{sec:ch14-transforms} \\
+ & \code{parallel}, \code{handedness}, \code{sideOf}, \code{relation}, \code{signedDistance} &
+  section~\ref{sec:ch14-predicates} \\
+\file{path3.h} & \code{Segment3}, \code{SegmentKind3}, \code{Axis3}, \code{kMaxTurns3} &
+  section~\ref{sec:ch15-segment} \\
+ & \code{line3}, \code{arc3}, \code{HelixForm3}, \code{helixForm} & section~\ref{sec:ch15-build} \\
+ & \code{Path3}, \code{makePath3}, path \code{length}, \code{bounds3}, \code{pointAt}, \code{transformed},
+  \code{reversed} & sections~\ref{sec:ch15-paths}, \ref{sec:ch15-moves} \\
+ & \code{pointAt}, \code{tangentAt}, \code{length}, \code{parameterAt}, \code{bounds3} of a segment &
+  section~\ref{sec:ch15-eval} \\
+ & \code{split}, \code{splitAtLevel}, \code{trim}, \code{join}, \code{reversed} & section~\ref{sec:ch15-split} \\
+ & \code{ContactKind3}, \code{Contact3}, \code{intersect}, \code{project} of a plane &
+  section~\ref{sec:ch15-contacts} \\
+ & \code{liftPath}, \code{planarPath} & section~\ref{sec:ch15-planar} \\
+ & \code{tessellate} & section~\ref{sec:ch15-tess} \\
+\file{layered\_solid.h} & \code{Slab3}, \code{LayeredSolid} & section~\ref{sec:ch16-slabs} \\
+ & \code{equalRegions}, \code{storedBytes} & section~\ref{sec:ch16-equal} \\
+ & \code{makeLayeredSolid}, \code{extrude} & section~\ref{sec:ch16-build} \\
+ & \code{sectionAt}, \code{sectionBelow} & section~\ref{sec:ch16-sections} \\
+ & \code{materialAbove}, \code{airAbove} & section~\ref{sec:ch16-above} \\
+ & \code{volume} & section~\ref{sec:ch16-volume} \\
+ & \code{boolean}, \code{unite}, \code{intersect}, \code{subtract}, \code{exclusiveOr} &
+  section~\ref{sec:ch16-booleans} \\
+ & \code{applyBoolean} & section~\ref{sec:ch16-apply} \\
+\file{sweep3.h} & \code{removePrism} & section~\ref{sec:ch17-prism} \\
+ & \code{CutterProfile3}, \code{Cutter3} & section~\ref{sec:ch17-cutter} \\
+ & \code{Removal3}, \code{removal} & section~\ref{sec:ch17-removal} \\
+ & \code{cutStock} & section~\ref{sec:ch17-cutstock} \\
+\file{camclip3d.h} & Includes \file{camclip.h} and the four headers above & section~\ref{sec:ch13-optin} \\
+\end{longtable}
+}
+% =========================================================================
+\chapter{Glossary}\label{app:glossary}
+
+This glossary gives the terms of this manual. A term in italics in a definition has its own entry.
+
+\begin{description}[style=nextline,leftmargin=1.5em,itemsep=4pt]
+\item[Arrangement] The planar graph that the booleans, offsets and sweeps work on: \textit{vertices}, \textit{edges}
+  on immutable \textit{supporting curves}, and \textit{faces}, with a \textit{winding number} for each face in each
+  \textit{channel} (chapter~\ref{ch:arrangement}).
+\item[Attempt] One try of an operation in the fixed order of section~\ref{sec:ch09-driver}: attempt 0 noding at
+  $\tol$ and labelling by propagation, 1 labelling by a ray sum at each vertex, 2 noding at $16\tol$, 3 the ray sums
+  again. \code{Report::attempt} gives how far it went.
+\item[Axis (3D)] The local axis $x$, $y$ or $z$ (\code{Axis3}) about which an arc or a helix turns
+  (section~\ref{sec:ch15-segment}).
+\item[Bias] The amount that \code{safeSide} adds to the offset distance, $4\tol$ (\code{Report::bias}).
+\item[Bracket] A pair of Clipper2 results, from an inner and an outer flattening, that the exact result of CamClip
+  must lie between (figure~\ref{fig:ch11-bracket}).
+\item[Bulge] The shape of a segment: $\bulge = \tan(\sweepang/4)$, 0 for a line, positive for counter-clockwise.
+  Also $\bulge = 2s/c$ for chord $c$ and signed sagitta $s$. Radius $r = c\,(1 + \bulge^2)/(4\abs{\bulge})$.
+\item[Catalogue] The fixed degenerate cases of the tests, run in 8 orientations and 21 scales.
+\item[Cell] The set of points within $11\tol/16$ of a \textit{vertex} of which it is the \textit{owner}: the vertex
+  of least power, with its \textit{weight}. Cells are convex and disjoint (section~\ref{sec:ch09-cells}).
+\item[Channel] The operand index, 0 or 1, of an \textit{owner}. Each edge has a \textit{winding delta} in each
+  channel.
+\item[Chain] In phase M2 of the moves, the longest walk through an edge whose inner vertices have two live edges
+  with owners, both on the walk, and whose edges carry the same owner records (section~\ref{sec:ch09-moves}).
+\item[Chord tolerance] The largest distance between an arc and the chords that \code{flatten} puts in its place.
+\item[Contact] A meeting of two pieces that the contact kernel of the clip reports: a crossing, a touch, an end
+  contact or an overlap (section~\ref{sec:ch09-contacts}). Noding does not use contacts.
+\item[Contract] The items K1 to K12 that noding guarantees to the topology, with the rule R1: vertex separation
+  more than $\tol/2$ (section~\ref{sec:ch09-rules}).
+\item[Curvature form] The form of a \textit{supporting curve}: anchor $a$, unit tangent $t$, signed curvature $k$.
+  The signed distance $\mathit{sd}$ is computed from it.
+
+\item[Differential test] A test that compares CamClip with Clipper2~2.0.1 on flattened geometry. Clipper2 is linked
+  only into these tests.
+\item[Domain] See \textit{input domain}.
+\item[Drawing] The point set that stands for an \textit{edge} in the topology: the \textit{spoke} from its first
+  vertex to its first \textit{joint}, the part of its piece between its joints, and the spoke to its second vertex.
+  Nothing in it is rounded. Two drawings meet only at a common end vertex (K1; section~\ref{sec:ch09-drawings}).
+\item[Edge] A connection of two vertices of the arrangement along one piece, between two consecutive
+  \textit{visits} of its \textit{walk}. Its \textit{drawing} gives its position. Each part of a drawing is
+  $x$-monotone.
+\item[Exact kernel] The predicates X1 to X11 of noding, each decided exactly by a filter in doubles, a filter in long
+  double and integers of any length (sections~\ref{sec:ch09-exact} and~\ref{sec:ch10-drawing}).
+\item[eps ($\tol$)] The one length tolerance of an operation. Automatic value $\max(M \cdot 2^{-32},
+  32\,\mathrm{ulp}(X))$, a power of two (equation~\eqref{eq:ch04-rule}; chapter~\ref{ch:tolerance}). \code{Report::eps} and \code{Region::tolerance()} return the value used.
+\item[Face] A connected part of the plane that the edges of the arrangement bound. All points of a face have the same
+  \textit{winding number}.
+\item[Extra turns] The whole turns of an arc or a helix beyond its base sweep, 0 to $2^{14} - 1$
+  (\code{kMaxTurns3}; section~\ref{sec:ch15-segment}).
+\item[Fallback] The safe substitute that an operation returns, with \code{Status::Fallback}, when attempt 3 fails
+  (section~\ref{sec:ch09-driver}). Noding itself never returns it.
+\item[Frame (3D)] A right-handed orthonormal set of axes with an origin (\code{Frame3}). Paths and solids hold
+  local coordinates of their frame; \code{lift} and \code{project} move points between the frame and the world
+  (chapter~\ref{ch:3d-frames}).
+\item[Fan] The cyclic order of the edges that end at a vertex (section~\ref{sec:ch09-fans}).
+\item[Fast path] The part of a boolean on regions that keeps a top-level subtree out of the arrangement when its box,
+  grown by $4\tol$, meets no grown box of the other operand, and copies or drops it (section~\ref{sec:ch07-fastpath}).
+
+\item[Fill rule] The rule that turns winding numbers into inside and outside: \code{NonZero}, \code{EvenOdd},
+  \code{Positive} or \code{Negative}.
+\item[Floor] The smallest tolerance that is used, $\max(M \cdot 2^{-36}, 32\,\mathrm{ulp}(X))$
+  (\code{minTolerance()}). A smaller value is raised to it. The term $32\,\mathrm{ulp}(X)$, the \textit{grid term},
+  decides only far from the origin (section~\ref{sec:ch04-grid}).
+\item[Gate] The tests that a change to the library must pass: the default suite and the long test,
+  \mbox{\code{ctest -C Long}}.
+\item[Grid term] The term $32\,\mathrm{ulp}(X)$ of the tolerance and the floor, with $X$ the largest coordinate size of
+  the work: the smallest power of two at which a point placed with two roundings for each coordinate stays within
+  $\tol/16$.
+\item[Guarantee] A bound of table~\ref{tab:ch04-guarantees}, G1 to G16, with a numbered check
+  (chapter~\ref{ch:verification}).
+\item[Half-open rule] A slab holds its lower level and not its upper one: the material of $[z_\mathrm{low},
+  z_\mathrm{high})$. A section at a level takes the slab with $z_\mathrm{low} \le z < z_\mathrm{high}$
+  (section~\ref{sec:ch16-slabs}).
+\item[Helix] A segment that turns about its axis and changes its axial coordinate in proportion to the angle
+  (\code{SegmentKind3::Helix}; chapter~\ref{ch:3d-paths}).
+\item[Input domain] The input for which CamClip states its guarantees: coordinates finite with $\abs{x} \le 2^{250}$,
+  finite bulges, a half diagonal in $[2^{-250}, 2^{250}]$ for a path or region with an extent, and a caller's $\tol$ of
+  0 or in $[2^{-250}, 2^{250}]$. Input outside it is refused (section~\ref{sec:ch04-domain}).
+\item[Joint] A point where a piece leaves or enters the \textit{cell} of a vertex: an exit $b$ or an entry $a$. The
+  spoke of a drawing ends at a joint (section~\ref{sec:ch09-drawings}).
+\item[Key] The order of an edge in the moves: the least rank of its input owners and of the struts that it carries
+  (section~\ref{sec:ch09-drawings}).
+\item[Layered solid] A solid stored as sorted, disjoint slabs in one frame (\code{LayeredSolid};
+  chapter~\ref{ch:3d-solids}).
+\item[Lens] Two different edges that share both end vertices. The contract allows a lens (K8); it is a face like any
+  other.
+\item[Local frame] The coordinates of an operation, with the centre of the joint box at the origin. Original input
+  points are kept apart and copied back.
+\item[$M$ (work size)] Half the diagonal of the joint box of the work, rounded up to a power of two. $\tol$, the floor and
+  $R_{\max}$ are fixed multiples of $M$.
+\item[Merge] The joining of near-coincident inputs, made by the \textit{moves}. A copy within $3\tol/2$ of a chain
+  of segments of lower rank that have not moved, whose part near the copy is within $3\tol/2$ of it, is merged as
+  Theorem 11 says: it moves (if its walk is not empty) onto edges of lower key near it.
+\item[Move] The transfer of owners from one walk to another walk with the same ends, inside the region within $4\tol$
+  of each moving owner (phases M1 and M2; section~\ref{sec:ch09-moves}).
+\item[Noding] The step that turns pieces into edges that satisfy the \textit{contract} K1 to K12
+  (section~\ref{sec:ch09-noding}).
+\item[Oracle] A reference that shares no code with the library: \file{tests/support/oracle.cpp} in \code{long
+  double}, a brute force, or Clipper2 in the differential tests.
+\item[Owner] An input segment or a strut that an edge carries. A merged edge has several owners. The owner of a
+  point is the vertex of least power at it.
+\item[$P^*$] The exact points of noding: the input points, the x-extremes, the strut ends and the crossings of two
+  pieces. Each lies within $47\tol/90$ of a vertex.
+\item[Piece] A part of one input segment that is a line, an upper arc or a lower arc. An arc is cut at its leftmost
+  and rightmost points, so each piece is $x$-monotone (section~\ref{sec:ch09-pieces}).
+\item[Probe] A program outside the repository that attacks a guarantee with cases that the tests do not hold.
+\item[Provenance] The \code{Tag} of a segment: the caller's \code{path}, \code{seg} and \code{user} values, the
+  \code{kind} of derivation, and the \code{Shared} flag. Each piece of a result carries the tag of its source.
+
+\item[Radius cap ($R_{\max}$)] The largest radius kept as an arc, $\tol \cdot 2^{44}$ (that is, $4096M$ at the
+  automatic $\tol$). An arc above it is replaced by chords of sagitta at most $\tol/2$ and counted in
+  \code{Report::chordedArcs}.
+\item[Removal volume] The material that a cutter removes along one move: a footprint over the levels
+  $[z_{\min}, \mathit{top})$ (\code{Removal3}; section~\ref{sec:ch17-removal}).
+\item[Regression test] A numbered check, added for a reported defect, that is shown to fail on the library from before
+  the fix.
+\item[Regularised intersection] The closure of the common interior of two sets. Edges and points that the sets
+  share without area are not in it.
+\item[Residual] The distance of a computed contact point from either curve; it must be at most $\tol/8$ (check C1).
+\item[Result3] The return type of every 3D function: a value or none, with a \code{Status3}, a \code{Reason3}, the
+  tolerances used and the nested planar reports (section~\ref{sec:ch13-result}).
+\item[Rigid transform] A rotation and a translation (\code{RigidTransform3}); no shear, reflection or scale
+  (section~\ref{sec:ch14-transforms}).
+\item[Safe side] Offsets: the side to which a doubtful face is moved, the side on which a grown region can only grow
+  and a shrunk region only shrink.
+\item[Sagitta] The largest distance between an arc and its chord.
+\item[sd (signed distance)] The signed distance of a point from a supporting curve, positive on the right of its direction, computed in
+  the curvature form so that it keeps its digits at any radius (section~\ref{sec:ch04-sd}).
+\item[Status] The outcome of an operation: \code{Ok}, \code{Repaired}, \code{Fallback} or \code{InvalidInput}. Each
+  region stores the status of the operation that made it.
+\item[Slab] The material of one planar region over the half-open levels $[z_\mathrm{low}, z_\mathrm{high})$
+  (\code{Slab3}; section~\ref{sec:ch16-slabs}).
+\item[Spoke] The straight part of a drawing between a vertex and a joint. Each spoke lies inside the cell of its
+  vertex.
+\item[Status3] The outcome of a 3D call: \code{Ok}, \code{Repaired}, \code{InvalidInput}, \code{Unsupported},
+  \code{ResourceLimit} or \code{NumericFailure}, with a \code{Reason3} (section~\ref{sec:ch13-result}).
+\item[Strict form] The form of every path that the library returns: $\abs{\bulge} \le 1$, no chord of $\tol/2$ or
+  less, a full circle as two half arcs, untouched segments bit for bit (section~\ref{sec:ch03-normal}).
+\item[Strut] A line segment of zero weight that noding adds between an input point and a near input point or
+  segment, within $3\tol/2$, so that near-coincident inputs have common vertices (section~\ref{sec:ch09-struts}).
+\item[Supporting curve] The immutable line or circle of an input segment for the whole operation.
+\item[ulp (unit in the last place)] The spacing of the doubles at a given value: $\mathrm{ulp}(X) =
+  2^{\operatorname{ilogb}(X) - 52}$.
+\item[Uncertain case] A case of a test whose decision lies within the rounding margin of the oracle; its structure is
+  not compared, but the other checks run on it. The tests of the exact noding have none.
+\item[Visit] A maximal run of a piece of positive length inside the \textit{cell} of a vertex.
+\item[Walk] The visits of a piece in order along it, with consecutive visits of one vertex joined. Each two
+  consecutive visits give an edge (section~\ref{sec:ch09-cells}).
+\item[Weight] A small number $j_v q$ for each vertex, with $q = \tol^2 \cdot 2^{-96}$, that removes the ties of a
+  point of $P^*$ on the bisector of two vertices (section~\ref{sec:ch09-weights}).
+\item[Weld] The step that makes a new point within $\tol/2$ of an existing vertex that vertex, decided exactly (X3).
+  Representatives never move, so a cluster cannot chain. \code{Report::maxWeld} gives the largest displacement of an
+  input point.
+\item[Winding delta ($dw$)] The change of the winding number when you cross an edge from its right to its left, per
+  channel: the sum of the directions of its owners that are neither open paths nor struts.
+\item[Winding number ($\wind$)] The number of times the boundary turns about a point, counter-clockwise positive. A
+  \code{Region} holds the points with winding number exactly 1.
+\item[Witness] A sample point of a stretch of a path between two cuts that lies farther than $\tol$ from the
+  boundary of the region. Its winding number gives the side of the stretch.
+\item[$x$-monotone] A curve that each vertical line meets at most once. Lines and upper and lower arcs are
+  $x$-monotone.
+\end{description}

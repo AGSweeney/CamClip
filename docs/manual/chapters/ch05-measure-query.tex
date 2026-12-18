@@ -1,0 +1,947 @@
+\chapter{Measure, Flatten, and Query}\label{ch:measure}
+
+This chapter tells you how to measure a path, how to change its arcs into chords, and how to ask questions about a
+point or a path against a set of loops. The functions are in three public headers:
+
+\begin{itemize}
+  \item \file{camclip/measure.h}: area, length, bounds, shape tests, and positions along a path;
+  \item \file{camclip/polyline.h}: \code{flatten}, which changes arcs into chords on a side that you select;
+  \item \file{camclip/query.h}: distance, nearest point, point location, winding numbers, the \code{Locator} for many
+        queries, and the containment tree \code{nest}.
+\end{itemize}
+
+The other functions of \file{polyline.h} (\code{fitArcs}, \code{simplify} and \code{tidy}) are in
+section~\ref{sec:ch07-polyline}. Table~\ref{tab:ch05-overview} lists the functions of this chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}
+\label{tab:ch05-overview}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.3cm}LP{1.6cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{area}, \code{length}, \code{bounds} & Signed area, arc length, exact box & \ref{sec:ch05-measures} \\
+\code{isCounterClockwise}, \code{isCircle}, \code{isConvex} & Shape tests & \ref{sec:ch05-shape} \\
+\code{pointAt}, \code{splitAt}, \code{rotateStart}, \code{longestSegment} & Positions by arc length &
+  \ref{sec:ch05-positions} \\
+\code{flatten} & Points of a polyline within a chord tolerance & \ref{sec:ch05-flatten} \\
+\code{nearest}, \code{distance} & Nearest point, distance to a point or to a path & \ref{sec:ch05-distance} \\
+\code{locate}, \code{windingNumber} & Inside, outside, or on the boundary & \ref{sec:ch05-locate} \\
+\code{Locator} & The same queries on a prebuilt box tree & \ref{sec:ch05-locator} \\
+\code{nest} & Containment tree of loops as given & \ref{sec:ch05-nest} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/measure.h}, \file{polyline.h}, \file{query.h}}
+\end{table}
+
+All the functions in this chapter are read-only. They do not change their input. They do not throw an exception,
+except \code{std::bad\_alloc} when memory is not available. Each function refuses input outside the input domain
+(section~\ref{sec:ch04-domain}): it returns the result of an empty input, for example an area of 0, an empty box,
+\code{Outside}, or an infinite distance. Chapter~\ref{ch:data} gives the types \code{Path},
+\code{Vertex}, \code{Box} and \code{Region}. Chapter~\ref{ch:tolerance} gives the tolerance $\tol$ and the functions
+\code{tolerance(box)} and \code{minTolerance(box)}.
+
+\begin{note}
+Some examples in this chapter use a \code{Region}. Only the library makes a non-empty region. The public function
+that makes one is \code{makeRegion} (section~\ref{sec:ch07-makeregion}). The forms that take a
+\code{Path}, a \code{Paths} set or a \code{Contour} need no region.
+\end{note}
+
+% =====================================================================================================================
+\section{Measures of a Path}\label{sec:ch05-measures}
+
+\begin{lstlisting}
+double area(const Path& closedPath);          // signed, exact with arcs
+double length(const Path& path);
+Box    bounds(const Path& path);              // exact, arc extremes included
+Box    bounds(const Paths& paths);
+\end{lstlisting}
+
+Each function is one linear scan over the segments. Each uses the true arcs. No arc is changed into chords.
+
+\subsection{Area}
+
+\code{area} gives the signed area of a closed path. A counter-clockwise loop has a positive area. A clockwise loop has
+a negative area. The area is the sum of two parts: the polygon of the vertices (the shoelace sum), and one term for
+each arc. The arc term is the area between the arc and its chord, with the sign of the bulge:
+\begin{equation}
+\area = \frac12\sum_{i}\bigl(x_i\,y_{i+1} - x_{i+1}\,y_i\bigr)
+      + \sum_{\text{arcs}} \frac{c^2}{8}\,g(\bulge),
+\qquad
+g(\bulge) = \frac{(1+\bulge^2)^2 \arctan \bulge - \bulge\,(1-\bulge^2)}{\bulge^2}.
+\label{eq:ch05-area}
+\end{equation}
+Here $c$ is the chord of the arc and $\bulge = \tan(\sweepang/4)$ is its bulge. The arc term is equal to the
+familiar $r^2(\sweepang - \sin\sweepang)/2$ of a circular segment, with the sign of $\sweepang$. The code does not use
+that form. For a flat arc it subtracts two numbers that are almost equal. For $\abs{\bulge} \le 0.3$ the code sums
+$g$ from its full series to the last place:
+\begin{equation}
+g(\bulge) = 8\sum_{n\ge 1} \frac{(-1)^{n}\,\bulge^{2n-1}}{(2n+1)(2n-1)(2n-3)} .
+\label{eq:ch05-series}
+\end{equation}
+For an open path, \code{area} closes the path with a straight line from the last vertex to the first. The arc terms
+are those of the segments of the path only.
+
+\subsubsection{Why the area is exact far from the origin}
+
+A small loop far from the origin is a hard case for a shoelace sum. Each product $x_i y_{i+1}$ is large, and the area
+is the small difference of large products. In plain doubles each product is rounded to the last place of the large
+value, and the area loses most of its digits.
+
+CamClip does not round the products. It splits each coordinate into its integer significand and its exponent, and
+forms each product exactly from the significands. It adds every product, and each arc term rounded at its own size,
+into one integer that is as wide as the terms need. It rounds once, at the end. The polygon part
+is therefore exact. The result is the exact sum of the polygon part and the rounded arc terms, rounded once. For a
+loop of segments, this is the correct rounding of the exact area. Nothing overflows or underflows on the way, for any
+finite coordinates, so the area needs no scaling. Chapter~\ref{ch:numerics} gives the method.
+
+\begin{keyresult}
+The area of a loop does not depend on where the loop sits. A triangle of area \num{5e-9} at $x = 10^6$ has its area to
+the last place. A sum of two words would give a relative error of \num{1.4e-12} for that triangle, \num{2.1e-8} at
+$10^8$, and 0.13 for a loop of radius $10^{-4}$ at $10^{10}$.
+\end{keyresult}
+
+An area below the normal doubles is rounded like any other number: to a multiple of $2^{-1074}$, and to 0 under
+$2^{-1075}$. An exact sum of 0 gives $+0$, never $-0$. An area that is larger than the largest
+double is $\pm\infty$. It is not NaN.
+
+\code{Region::area} is one such sum over the terms of all its loops, rounded once. The sum of the
+rounded areas of the loops would lose the digits of an outer loop and a hole that nearly cancel: in \tname{t_region},
+\num{17517} of \num{20044} regions would then differ from the exact sum, by up to \num{6.2e-9} relative.
+
+One limit stays. A thin crescent is two arcs on one chord that bulge to the same side. Its area is the small
+difference of two arc terms, and each term is correct only to its own last place. For such a shape the error is at
+most $10^{-13}$ of the sum of the sizes of the arc terms, not of the area. With $A$ the exact area and $S$ the sum
+of the sizes of the arc terms, G11 for every area is
+\begin{equation}
+\abs{\area - A} \le 10^{-13}\,(\abs{A} + S) + 2^{-1075}.
+\label{eq:ch05-g11}
+\end{equation}
+The last term is the rounding of an area below the normal doubles.
+
+\subsection{Length}
+
+\code{length} gives the arc length of a path: the sum of the chord lengths of its lines and of $r\abs{\sweepang}$ for
+its arcs. The sum is kept in two words. A closed path includes its closing segment.
+
+\subsection{Bounds}
+
+\code{bounds} gives the exact box of a path, arc extremes included. The box holds the end points of each segment and
+each axis extreme $c_x \pm r$, $c_y \pm r$ that lies on the arc. The code finds an extreme without angles. For a flat
+arc ($\abs{\bulge} < 1/2$) the position of the extreme comes from the chord middle, as a sum of positive terms of the
+size of the sagitta. This keeps the box exact for an arc of radius $10^6$ on a chord of 1. The form $c_x + r$ would
+subtract two numbers of the size of the radius. \code{bounds(paths)} is the box of all the paths. An empty path gives
+the empty box (\code{Box::empty()} is true).
+
+\subsection{Accuracy of the measures}
+
+Table~\ref{tab:ch05-g11} gives guarantee G11 and the worst cases that the tests measured.
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantee G11: area, length, and bounds}
+\label{tab:ch05-g11}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.2cm}P{4.2cm}L@{}}
+\toprule
+\textbf{Measure} & \textbf{Bound} & \textbf{Measured worst case} \\
+\midrule
+\code{area} & equation~\eqref{eq:ch05-g11}; exact rounding for a loop of segments &
+  circles \num{4.1e-16}, sectors \num{1.1e-15}, disc segments \num{2.1e-15}, lenses \num{2.2e-15}, random loops at
+  8 orientations and 21 scales \num{4.9e-16}, far from the origin \num{4.2e-16}, thin crescents \num{1.4e-15}; at the
+  upper edge of the domain \num{1.5e-16} \\
+\code{length} & relative \num{1e-13} & \num{4.3e-16}; at the upper edge of the domain \num{3.2e-16} \\
+\code{bounds} & each side within 8 units in the last place of the largest coordinate of the box &
+  1.5 units \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: \file{t\_measure}, \file{t\_far}, \file{t\_domain}}
+\end{table}
+
+\subsection{Shape tests}\label{sec:ch05-shape}
+
+\begin{lstlisting}
+bool isCounterClockwise(const Path& closedPath);
+Path orientedCounterClockwise(const Path& closedPath);   // reversed if its area is negative
+bool isCircle(const Path& closedPath, Point* centre = nullptr, double* radius = nullptr);
+bool isConvex(const Path& closedPath);
+\end{lstlisting}
+
+\code{isCounterClockwise} is true when the exact area is positive. The orientation is the sign of the exact integer
+sum of the area, so it is correct at every scale, also for a loop whose area rounds to 0: a loop of $10^{-30}$ by
+$10^{-300}$ has its true orientation. \code{orientedCounterClockwise} returns the path,
+or the path reversed when its exact area is negative. \code{isCircle} is true when all the segments of the path are
+arcs of one circle that close the full turn. It can give the centre and the radius.
+
+\code{isConvex} is a distance test, not a test of one corner at a time. It is true when both of
+these hold:
+\begin{itemize}
+\item no arc of the loop bulges inwards by $\tol$ or more;
+\item the polygon of the loop is within Fr\'echet distance $\tol$ of a convex polygon whose corners are corners of its
+  hull, traversed once in the direction of the loop.
+\end{itemize}
+A test of each corner fails in two ways. A reflex corner cut into short sides under $\tol$ passes every corner test,
+and a figure-8 with one long thin fold passes the test of the whole turn. On \num{24006} such loops of check M1.6,
+\code{isConvex} reads none as convex. For every loop that \code{isConvex} accepts in check M1.6, every
+vertex and every sixteenth of every edge is within $0.99973\tol$ of the boundary of the hull. The cost is that of the
+sort of the hull, $O(n \log n)$. Thin loops get the same answer in every direction.
+
+\code{isCircle} and \code{isConvex} decide by distances at the automatic tolerance of the box of the path (chapter~\ref{ch:tolerance}).
+Three arcs of one circle are a circle. A rounded rectangle is convex. When the largest coordinate is outside
+$2^{\pm 400}$, \code{isCircle} and \code{isConvex} work on a copy scaled by a power of two, so they give the same
+answer at each scale of the input domain. The orientation needs no such copy.
+
+\subsection{Positions along a path}\label{sec:ch05-positions}
+
+\begin{lstlisting}
+Point  pointAt(const Path& path, double arcLength, Point* tangent = nullptr);
+std::size_t longestSegment(const Path& path, bool preferLines = true);
+Path   rotateStart(const Path& closedPath, std::size_t seg, double t = 0.0);
+std::vector<Path> splitAt(const Path& path, double arcLength);
+\end{lstlisting}
+
+\begin{itemize}
+  \item \code{pointAt} gives the point at an arc length from the start, and the unit tangent there if you ask for it.
+        An arc length below 0 or above the length is clamped to the path.
+  \item \code{longestSegment} gives the index of the longest segment. With \code{preferLines} true, it prefers a line.
+        A lead-in on a line is easier to place than one on an arc.
+  \item \code{rotateStart} gives a closed path that starts on segment \code{seg} at the fraction \code{t} of its arc
+        length. The shape does not change.
+  \item \code{splitAt} gives two open paths that meet at the arc length. For a closed path the first path is empty
+        and the second is the path opened at that point.
+\end{itemize}
+
+A piece of an arc keeps the circle of the arc. The code takes the bulge of each piece from its own stored chord and
+the radius of the arc. One limit stays near a full turn: the circle of a piece is then fixed by two stored points
+that are a small chord $c$ apart. The rounding $u$ of the cut point moves the far side of the piece by up to
+$2ru/c$. Check M2.10 of \file{t\_measure} measures this limit.
+
+\begin{lstlisting}[caption={Measures of a slot with true arcs},label={lst:ch05-measures}]
+#include <camclip/camclip.h>
+using namespace camclip;
+// A slot 40 long and 10 wide: two lines and two half circles.
+Path slot;
+slot.moveTo({0, 0}).lineTo({40, 0})
+    .bulgeTo({40, 10}, 1.0)        // half turn, counter-clockwise
+    .lineTo({0, 10})
+    .bulgeTo({0, 0}, 1.0)
+    .close();
+double a = area(slot);             // 40 * 10 + pi * 5 * 5
+double L = length(slot);           // 2 * 40 + 2 * pi * 5
+Box    b = bounds(slot);           // -5, 0, 45, 10: the arc extremes are included
+bool   ccw = isCounterClockwise(slot);   // true
+Point  t;
+Point  p = pointAt(slot, 20.0, &t);      // (20, 0), tangent (1, 0)
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{Flattening Arcs into Chords}\label{sec:ch05-flatten}
+
+\begin{lstlisting}
+enum class ChordSide {
+    Inside,      // vertices on the arc: chords inside the circle
+    Outside,     // chords tangent to the arc: polygon outside the circle
+    Centred      // error split between the two sides
+};
+std::vector<Point> flatten(const Path& path, double chordTol,
+                           ChordSide side = ChordSide::Inside);
+std::vector<std::vector<Point>> flatten(const Region& region, double chordTol,
+                                        ChordSide side = ChordSide::Inside);
+\end{lstlisting}
+
+\code{flatten} is the only function that changes arcs into chords. No operation of CamClip needs it. Use it to draw
+a back-plot, to send a polyline to a program that cannot read arcs, or to compare CamClip with a polygon library.
+The tests use it to give Clipper2 its input.
+
+The result is a list of points. Lines stay as they are. Each arc becomes chords that are within \code{chordTol} of the
+arc. The end points of each arc are the stored vertices, bit for bit. A closed path does not repeat its first point.
+The region form gives one list for each contour, in contour order.
+
+\subsection{The three modes}
+
+A chord of an arc always lies inside the circle. Thus a polygon with its vertices on the arc is smaller than the arc
+shape: a disc becomes smaller, and a hole becomes smaller too. For some work that is the wrong side. The argument
+\code{side} selects the side of the error (figure~\ref{fig:ch05-flatten}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small]
+  % One arc of radius 2 from 30 to 150 degrees (sweep 120 degrees), with two chords in each panel so that the error
+  % can be seen. Inside: vertices on the arc. Outside: corners at the middle of each step at r / cos(30 deg) = 2.3094,
+  % so that each chord is tangent to the arc. Centred: the inner vertex at 2r / (1 + cos 30 deg) = 2.1436.
+  \def\R{2}
+  \foreach \px/\name in {0/Inside,5.2/Outside,10.4/Centred}{
+    \begin{scope}[shift={(\px,0)}]
+      \coordinate (O) at (0,0);
+      \draw[constr] (O) -- (30:\R) (O) -- (150:\R);
+      \fill[construct] (O) circle (1.2pt);
+      \draw[boundary] (30:\R) arc[start angle=30,end angle=150,radius=\R];
+      \node[font=\sffamily\small\bfseries,text=navy] at (0,-0.5) {\name};
+    \end{scope}
+  }
+  % Inside
+  \begin{scope}[shift={(0,0)}]
+    \fill[bandfill] (30:\R) arc[start angle=30,end angle=150,radius=\R] -- (90:\R) -- cycle;
+    \draw[offsetpath] (30:\R) -- (90:\R) -- (150:\R);
+    \foreach \a in {30,90,150}{ \node[vtx,fill=offsetline] at (\a:\R) {}; }
+    \draw[dim] (60:{\R*cos(30)}) -- (60:\R);
+    \node[anchor=south west,font=\sffamily\scriptsize] at (1.05,1.75) {$2r\sin^2\frac{\varphi}{4}$};
+    \node[font=\sffamily\scriptsize,text=muted,align=center] at (0,0.9) {polygon\\inside};
+  \end{scope}
+  % Outside
+  \begin{scope}[shift={(5.2,0)}]
+    \draw[offsetpath] (30:\R) -- (60:2.3094) -- (120:2.3094) -- (150:\R);
+    \foreach \a in {30,150}{ \node[vtx,fill=offsetline] at (\a:\R) {}; }
+    \foreach \a in {60,120}{ \node[vtx,fill=offsetline] at (\a:2.3094) {}; }
+    \draw[dim] (60:\R) -- (60:2.3094);
+    \node[anchor=south west,font=\sffamily\scriptsize] at (1.3,2.05) {$r\bigl(1/\cos\frac{\varphi}{2}-1\bigr)$};
+    \node[font=\sffamily\scriptsize,text=muted,align=center] at (0,0.9) {polygon\\outside};
+  \end{scope}
+  % Centred
+  \begin{scope}[shift={(10.4,0)}]
+    \draw[offsetpath] (30:\R) -- (90:2.1436) -- (150:\R);
+    \foreach \a in {30,150}{ \node[vtx,fill=offsetline] at (\a:\R) {}; }
+    \node[vtx,fill=offsetline] at (90:2.1436) {};
+    \draw[dim] (90:\R) -- (90:2.1436);
+    \node[anchor=south,font=\sffamily\scriptsize] at (90:2.2) {$r\tan^2\frac{\varphi}{4}$};
+    \node[font=\sffamily\scriptsize,text=muted,align=center] at (0,0.9) {error on\\both sides};
+  \end{scope}
+  % the arc again, on top of the fills
+  \foreach \px in {0,5.2,10.4}{
+    \draw[boundary] ($(\px,0)+(30:\R)$) arc[start angle=30,end angle=150,radius=\R];
+  }
+\end{tikzpicture}
+\caption{The three modes of \code{flatten} on one arc of $120^\circ$, here with two steps of $\varphi = 60^\circ$ each,
+so that the error can be seen. Navy: the arc. Teal: the polygon. Inside: the vertices are on the arc and the chords
+are inside it by up to the sagitta. Outside: each chord is tangent to the arc, and the corners are outside it.
+Centred: the inner vertices are moved outward, so a chord between two moved vertices is inside the arc by as much as
+its ends are outside. With two steps, as here, both chords are end chords, which start on the arc. The end points of the arc stay on the arc in all three modes.}
+\label{fig:ch05-flatten}
+\src{\file{src/polyline/flatten.cpp}, \file{src/geom/chords.h}}
+\end{figure}
+
+Let the arc have the radius $r$ and the sweep $\sweepang$, and let it have $n$ equal steps of the angle
+$\varphi = \abs{\sweepang}/n$. The three modes then are:
+
+\begin{description}
+  \item[\code{Inside}] The vertices are on the arc. Each chord is inside the arc by up to its sagitta
+    \begin{equation}
+      h_{\mathrm{in}} = r\Bigl(1-\cos\frac{\varphi}{2}\Bigr) = 2r\sin^2\frac{\varphi}{4}.
+      \label{eq:ch05-sagitta}
+    \end{equation}
+  \item[\code{Outside}] There are $n$ corners, one at the middle of each step, at the radius $r/\cos(\varphi/2)$.
+    Each chord is tangent to the arc: the first chord at the start, the last chord at the end. A corner is outside the
+    arc by
+    \begin{equation}
+      h_{\mathrm{out}} = r\Bigl(\frac{1}{\cos(\varphi/2)}-1\Bigr) = \frac{2r\sin^2(\varphi/4)}{\cos(\varphi/2)}.
+      \label{eq:ch05-outside}
+    \end{equation}
+  \item[\code{Centred}] The vertices between the ends are at the radius $2r/(1+\cos(\varphi/2))$. They are outside the
+    arc by $r\tan^2(\varphi/4)$. A chord between two such vertices is inside the arc at its middle by the same
+    amount. The two end chords start on the arc. They are not centred: they pass inside the arc by less than the
+    sagitta of the inside polygon.
+\end{description}
+
+Table~\ref{tab:ch05-sides} tells you which mode to use.
+
+\begin{table}[htbp]
+\centering
+\caption{Which side the error of \code{flatten} lies on}
+\label{tab:ch05-sides}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.7cm}P{3.6cm}P{3.4cm}L@{}}
+\toprule
+\textbf{Mode} & \textbf{Vertices} & \textbf{Error} & \textbf{Use} \\
+\midrule
+\code{Inside} & on the arc & polygon inside the circle, by up to \code{chordTol} &
+  a polygon that is never outside the true shape: a counter-clockwise loop that must not grow \\
+\code{Outside} & corners at $r/\cos(\varphi/2)$; ends on the arc & polygon outside the circle, by up to
+  \code{chordTol} & a polygon that always holds the true shape \\
+\code{Centred} & at $2r/(1+\cos(\varphi/2))$; ends on the arc & on both sides & a drawing; the smallest error for
+  a given count \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/polyline.h}; \file{src/geom/chords.h}}
+\end{table}
+
+\begin{caution}
+``Inside'' and ``Outside'' are sides of the \emph{circle} of each arc, not of a region. On a concave arc of a loop (an
+arc that bulges into the material) the inside polygon of the circle is outside the material. If you need a polygon on
+one side of a region, select the mode for each arc from the direction in which it bulges. Chapter~\ref{ch:verification}
+tells how the tests do this.
+\end{caution}
+
+\subsection{The chord count}
+
+For the modes \code{Inside} and \code{Centred}, set the sagitta of equation~\eqref{eq:ch05-sagitta} to the tolerance
+and solve for the largest step angle. For the mode \code{Outside}, set the corner distance of
+equation~\eqref{eq:ch05-outside} to the tolerance. With $\tau$ the tolerance:
+\begin{equation}
+\varphi_{\mathrm{in}} = 4\arcsin\sqrt{\frac{\tau}{2r}},
+\qquad
+\varphi_{\mathrm{out}} = 4\arcsin\sqrt{\frac{\tau}{2(r+\tau)}},
+\qquad
+n = \left\lceil \frac{\abs{\sweepang}}{\varphi} \right\rceil .
+\label{eq:ch05-count}
+\end{equation}
+The equal form $2\arccos(1-\tau/r)$ subtracts two numbers that are almost equal when $\tau/r$ is small. The code uses
+the $\arcsin$ form only. The outside angle $\varphi_{\mathrm{out}}$ is always less than half a turn, so tangent chords
+always meet.
+
+\begin{itemize}
+  \item \code{Inside} and \code{Centred} use the count of $\varphi_{\mathrm{in}}$. With two chords or more, the error
+        $r\tan^2(\varphi/4)$ of the centred mode is not more than the sagitta $2r\sin^2(\varphi/4)$, so the centred
+        polygon is also within the tolerance.
+  \item \code{Outside} uses the count of $\varphi_{\mathrm{out}}$. With the count of $\varphi_{\mathrm{in}}$ the
+        corners would be farther than the tolerance from the arc.
+  \item The quotient $\abs{\sweepang}/\varphi$ is rounded. So the code then checks the count against the deviation
+        itself and adds chords until the deviation, times $1 + 2^{-40}$, is within the tolerance. The count is never
+        one too small.
+\end{itemize}
+
+\begin{procedure}{Find the chord count of an arc}
+\begin{enumerate}
+  \item Get the radius $r$ and the sweep $\sweepang$ of the arc with \code{arcOf} (chapter~\ref{ch:data}).
+  \item Calculate $\varphi$ from equation~\eqref{eq:ch05-count} for the mode that you use.
+  \item Divide $\abs{\sweepang}$ by $\varphi$ and round up. The result is the count $n$.
+  \item For \code{Inside} and \code{Centred}, expect $n+1$ points for the arc, ends included. For \code{Outside},
+        expect $n+2$ points: the two ends and $n$ corners.
+\end{enumerate}
+\end{procedure}
+
+\subsubsection*{Worked example}
+
+An arc has $r = 10$ and a sweep of a quarter turn, $\abs{\sweepang} = \pi/2$. The tolerance is $\tau = 0.01$.
+\begin{itemize}
+  \item Inside: $\varphi_{\mathrm{in}} = 4\arcsin\sqrt{0.0005} = 0.089450$. Then $\abs{\sweepang}/\varphi = 17.56$
+        and $n = 18$. The sagitta is $2\cdot 10\sin^2(\pi/144) = 0.009518$. With 17 chords it would be 0.010670, which
+        is too large. The polyline has 19 points.
+  \item Outside: $\varphi_{\mathrm{out}} = 4\arcsin\sqrt{0.01/20.02} = 0.089405$, and again $n = 18$. The corners are
+        0.009527 outside the arc. The polyline has 20 points.
+  \item Centred: $n = 18$, as for the inside mode. The error is $10\tan^2(\pi/144) = 0.004761$ on each side.
+\end{itemize}
+For a small tolerance $n \approx \abs{\sweepang}\sqrt{r/(8\tau)}$. To divide the tolerance by four, use two times the
+chords.
+
+\subsection{Limits of the tolerance}
+
+\begin{itemize}
+  \item A tolerance that is not positive asks for something that cannot be met. Each arc then becomes its chord.
+  \item A vertex is a pair of doubles. The code therefore works to $\max(\tau,\ 2^{-53}M)$, with $M$ the largest
+        coordinate size of the box of the arc. A finer tolerance cannot be met by the points, and it would ask for
+        a very large count. At that floor an arc needs fewer than $2^{28}$ chords, whatever its radius and sweep.
+  \item The counts do not overflow for a radius above \code{DBL\_MAX}$/2$ or for a tolerance near \code{DBL\_MAX}.
+        With an infinite tolerance, the outside mode still gives the fewest corners whose chord angles are under
+        half a turn, so the outside polygon always holds the arc.
+\end{itemize}
+
+\subsection{Guarantee G13}
+
+\begin{keyresult}
+G13: every chord is within \code{chordTol} of the arc, and every point of the arc is within \code{chordTol} of the
+chords, on the side that you selected. The check allows 4 units in the last place of the coordinates, and no other
+allowance.
+\end{keyresult}
+
+\tname{t_polyline} checks G13 on \num{6512} arcs with bulges from $10^{-7}$ to 13 and tolerances from
+$2\times10^{-5}$ of the sagitta to 8 radii, including 512 arcs whose tolerance puts $\abs{\sweepang}/\varphi$ exactly
+on a whole number. In all three modes the worst deviation is 1.0000 of the tolerance plus 4 units in the last place:
+the bound is tight. The inside polygon is never outside the arc by more than 1.6 units in the last place, and the
+outside polygon never inside it by more than 1.4. Check P23 finds the counts equal to
+equation~\eqref{eq:ch05-count} in all three modes, and one chord fewer always breaks the tolerance.
+
+The differential test \file{d\_measure} uses the two one-sided modes to bracket the exact area of a loop between two
+polygons: the inside and the outside flattening. Its loops have arcs that all bulge outward, because the sides are
+sides of the circle of each arc. On \num{16000} loops, with polygon areas summed exactly, the
+bracket held with a margin of 0 both ways.
+
+\begin{lstlisting}[caption={Flatten a path for a back-plot},label={lst:ch05-flatten}]
+// One point of screen is 0.05 mm here. A centred polyline has the
+// smallest error for its number of points.
+std::vector<Point> pts = flatten(slot, 0.05, ChordSide::Centred);
+// The slot is closed, so pts does not repeat pts.front().
+for (const Point& q : pts)
+    painter.lineTo(q.x, q.y);          // the drawing code of your program
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{Distance and Nearest Point}\label{sec:ch05-distance}
+
+\begin{lstlisting}
+struct Nearest {
+    Point  point;
+    double distance = 0.0;
+    int    path = -1;              // contour or path index
+    int    seg = -1;
+    double t = 0.0;                // 0..1 along the segment, by arc length
+};
+Nearest nearest(const Path& path, Point p);
+Nearest nearest(const Region& region, Point p);
+double  distance(const Path& path, Point p);
+double  distance(const Region& region, Point p);     // to the boundary
+double  distance(const Path& a, const Path& b);      // smallest gap, 0 where they meet
+\end{lstlisting}
+
+\code{nearest} gives the point of the path or of the region boundary that is nearest to \code{p}. It also gives the
+distance, the index of the contour (0 for a path), the index of the segment, and the fraction $t$ of the arc length of
+that segment. Each segment is measured with its exact closed form: the foot of the normal on a line, or the nearest
+point of the circle on an arc. When two segments are at the same distance, the first one in order is the result.
+
+\code{distance(region, p)} is the distance to the \emph{boundary}. It is not 0 for a point inside the region. To find
+whether a point is inside, use \code{locate} (section~\ref{sec:ch05-locate}).
+
+\code{distance(a, b)} is the exact smallest gap between two paths. It is 0 where they cross or touch. It is the
+minimum of the closed forms over all pairs of segments, bit for bit. The box tree only removes pairs that cannot be
+the minimum. No tolerance is used: two paths that are closer than $\tol$ but do not meet have a gap that is not 0.
+
+Special cases:
+\begin{itemize}
+  \item A path of one vertex is its point. Its distance is the distance to the point, and \code{nearest} gives
+        segment 0 with $t = 0$.
+  \item With nothing to be near (no segment), \code{nearest} gives \code{path} $= -1$, \code{seg} $= -1$ and an
+        infinite distance.
+  \item \code{distance(a, b)} with an empty path is infinite.
+\end{itemize}
+
+\subsection{Accuracy}
+
+The distance of a point is calculated in the frame of its segment: from the differences \code{p - a} and \code{b - a},
+not from the coordinates. Its rounding is thus that of the size of the segment, not of the distance from the origin.
+For a triangle of size 1 at $x = 2^{40}$, a distance from the coordinates gives \num{4.77e-9} for a distance of
+\num{4.88e-6}; the frame of the segment gives the distance correctly. \tname{t_query} measures the point distance
+against a long double reference at \num{5.9e-7}~$\tol$ or less, against the bound $\tol/16$. The gap between two paths is calculated in the
+frame of the pair. It is equal bit for bit to its value at the origin for paths moved by up to $2^{44}$ (check Q3.10a,
+0 of 412 pairs different).
+
+\code{distance(a, b)} is equal to \code{distance(b, a)}, bit for bit. The gap of two segments takes
+the two segments in a fixed order, lexicographic on their ends and bulges, before it does anything else. Check
+Q3.11b finds 0 differences on 400 random pairs of open paths and loops with arcs, moved by up to $10^6$, for the
+plain forms and for the \code{Locator}.
+
+Two more rules keep the gap accurate for arcs:
+\begin{itemize}
+  \item An arc over half a turn is split into two halves before the gap is calculated. The apex is placed from the
+        stored ends, in the frame of the pair, so its error does not grow with the bulge. Check X10 measures
+        $0.0129\tol$ against the bound $\tol/16$ on \num{7741} pairs with $\abs{\bulge}$ from $2^{10}$ to $2^{40}$.
+        An apex from the moved ends would be off by up to \num{2.4e5}~$\tol$.
+  \item Two arcs whose radius is more than $2^{12}$ times the size of the pair are compared in the curvature form, not
+        through their centres. Check Q3.11a measures \num{3.7e-9}~$\tol$ on 201 pairs of flat arcs of radius $2^3$ to
+        $2^{119}$. Through their centres, 120 of 150 such gaps would be wrong.
+\end{itemize}
+
+% =====================================================================================================================
+\section{Point Location}\label{sec:ch05-locate}
+
+\begin{lstlisting}
+enum class Location { Outside, Inside, OnBoundary };
+Location locate(const Region& region, Point p, double tol);
+Location locate(const Contour& contour, Point p, double tol);   // one loop on its own
+int      windingNumber(const Paths& closedPaths, Point p);      // p must not lie on a path
+\end{lstlisting}
+
+\code{locate} answers one question: is the point inside, outside, or on the boundary? The rule has two steps.
+\begin{enumerate}
+  \item If the distance from \code{p} to the boundary is at most \code{tol}, the answer is \code{OnBoundary}.
+        \code{tol} is a distance in the units of your drawing.
+  \item Otherwise the answer comes from the winding number of the loops about \code{p}.
+\end{enumerate}
+
+The three forms differ in how they read the winding number:
+\begin{itemize}
+  \item \code{locate(region, p, tol)}: \code{Inside} when the winding number of the whole region is exactly 1. A
+        region holds the points of winding number 1 (invariant I3, chapter~\ref{ch:data}). The answer is for the region,
+        not for one ring.
+  \item \code{locate(contour, p, tol)}: the loop on its own, in either orientation. \code{Inside} when the winding
+        number is not 0. Only \code{contour.path} is read.
+  \item \code{windingNumber(closedPaths, p)}: the sum of the winding numbers of the closed paths about \code{p}. Open
+        paths are ignored.
+\end{itemize}
+
+\begin{caution}
+\code{windingNumber} has no tolerance. Do not call it with a point on a path. The count is then made for a point
+moved by an infinitesimal amount, and the answer can be that of either side. Use \code{locate} when a point can be on
+or near the boundary.
+\end{caution}
+
+\subsection{How the winding number is counted}
+
+The count is made on the ray from \code{p} straight up, in the $+y$ direction (figure~\ref{fig:ch05-locate}). A
+segment adds to the count only when its box spans \code{p.x}. CamClip does not cut an arc into monotone parts, because
+the ends of those parts are computed points that are not on the arc.
+
+\begin{itemize}
+  \item \textbf{Line.} A line is crossed when its ends are on opposite sides of the ray. Every tie is decided by one
+        symbolic perturbation $p + (\delta, \epsilon)$ with $\epsilon \ll \delta$: an end at the height of \code{p}
+        counts as below it, and a crossing exactly at \code{p} counts as to its left. All segments use the same
+        perturbation, so two segments that share a vertex agree. The orientation of three points is decided exactly,
+        with an expansion of exact products, or with integers where the products could overflow.
+  \item \textbf{Arc of at most half a turn.} The arc counts as its chord, plus $\sgn(\bulge)$ when \code{p} is in the
+        lens between the chord and the arc. \code{p} is in the lens when it is on the bulge side of the chord, between
+        the normals of the chord at its ends, and inside the circle.
+  \item \textbf{Arc over half a turn.} The arc counts as its chord, plus $\sgn(\bulge)$ inside the shape between the
+        chord and the arc: the triangle of its ends and its middle, and the lenses of its two halves.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,scale=1.05]
+  % A counter-clockwise loop: (0,0) -> (5,0) -> (5,2) -> arc to (0,2) with its middle at (2.5,3) -> (0,0).
+  % Circle through (5,2), (2.5,3), (0,2): centre (2.5, -0.625), radius 3.625.
+  \def\Rr{3.625}
+  \coordinate (C) at (2.5,-0.625);
+  \path[region] (0,0) -- (5,0) -- (5,2) arc[start angle=46.3972,end angle=133.6028,radius=\Rr] -- cycle;
+  % the tolerance band about the right edge
+  \draw[bandfill,line width=7pt,opacity=0.9] (5,0.15) -- (5,1.85);
+  \draw[boundary] (0,0) -- (5,0) -- (5,2) arc[start angle=46.3972,end angle=133.6028,radius=\Rr] -- cycle;
+  % the chord of the arc and its lens
+  \fill[pattern=north east lines,pattern color=offsetline] (5,2) arc[start angle=46.3972,end angle=133.6028,radius=\Rr]
+    -- cycle;
+  \draw[constr] (0,2) -- (5,2);
+  \draw[constr] (0,2) -- ++(0,1.4) (5,2) -- ++(0,1.4);
+  \node[text=muted,font=\sffamily\scriptsize,anchor=west] at (5.05,2.2) {chord};
+  \node[text=offsetline,font=\sffamily\scriptsize] at (3.75,2.48) {lens};
+  % points and rays
+  \foreach \x/\y/\lab/\pos in {1.4/1.0/{$p_1$}/left, 2.5/2.45/{$p_2$}/left, 3.3/3.4/{$p_3$}/left}{
+    \draw[openpath,-{Stealth[length=2mm]}] (\x,\y) -- (\x,4.0);
+    \node[vtx,fill=openline] at (\x,\y) {};
+    \node[\pos,font=\sffamily\scriptsize] at (\x,\y) {\lab};
+  }
+  \node[vtx,fill=signal] at (4.93,1.0) {};
+  \node[anchor=east,font=\sffamily\scriptsize] at (4.9,1.0) {$p_4$};
+  \draw[constr] (5.0,0.9) -- (5.55,0.9);
+  \node[anchor=west,font=\sffamily\scriptsize,text=muted] at (5.55,0.9) {band of width $2\,$tol};
+  % a legend
+  \node[anchor=north west,font=\sffamily\scriptsize,align=left,text width=5.2cm] at (8.3,3.9)
+    {$p_1$: the ray crosses the chord: $\wind = 1$, \code{Inside}.\\[2pt]
+     $p_2$: above the chord, so the chord adds 0; in the lens, so the arc adds $\sgn(\bulge) = +1$: $\wind = 1$,
+     \code{Inside}.\\[2pt]
+     $p_3$: above the arc; not in the lens: $\wind = 0$, \code{Outside}.\\[2pt]
+     $p_4$: within tol of an edge: \code{OnBoundary}, with no count.};
+\end{tikzpicture}
+\caption{How \code{locate} decides. A point within \code{tol} of the boundary is \code{OnBoundary}. For other points
+the winding number is counted on the ray straight up. An arc counts as its chord plus its lens.}
+\label{fig:ch05-locate}
+\src{\file{src/query/locate.cpp}, \file{src/query/locator\_impl.h}}
+\end{figure}
+
+Inside the slab between the two normals of the chord, the nearest point of the circle to any point on the bulge side
+is on the arc. A point farther than \code{tol} from the arc is thus farther than \code{tol} from its circle there, and
+the test ``inside the circle'' is decided with a margin far above its rounding.
+
+The count is exact at each scale of the input domain. The orientation of three points is exact for all finite
+doubles, subnormals included. The other tests are made in units of the arc. Check Q3.7 tests \num{10646} oracle points
+and 663 scaled cases over the scales $2^{-260}$ to $2^{260}$: inside the domain 0 mismatches, and the \num{5251} cases
+beyond it are refused. A lens whose curvature underflows to 0 is taken as empty, so the chord decides.
+
+\subsection{Guarantee G10}
+
+\begin{keyresult}
+G10: with $\text{tol} \ge \tol$, \code{locate} gives \code{OnBoundary} if and only if the distance to the boundary is
+at most \code{tol}. Otherwise it gives the exact winding answer. The only rounding is that of one distance, which is
+less than $\tol/16$.
+\end{keyresult}
+
+In practice: when the distance of \code{p} from the boundary differs from \code{tol} by more than $\tol/16$, the answer
+is exact. In the band $\abs{\text{distance} - \text{tol}} \le \tol/16$, the answer is \code{OnBoundary} or the true
+side. Thus a \code{tol} below the rounding of a distance can give \code{OnBoundary} for a point inside a loop thinner
+than that rounding: with \code{tol} 0, this occurs at \num{1015} of \num{5149} centroids of thin turned triangles.
+This is inside the allowance of G10, and the winding answer is exact.
+Table~\ref{tab:ch05-g10} gives the checks.
+
+\begin{table}[htbp]
+\centering
+\caption{Checks of point location}
+\label{tab:ch05-g10}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.3cm}LP{3.2cm}@{}}
+\toprule
+\textbf{Check} & \textbf{Cases} & \textbf{Result} \\
+\midrule
+Q3.1 & \num{48847} points against the ray cast of the oracle, on self-crossing and multiply wound loops, with points
+  at the $x$ and the height of vertices, on chords, and at the $x$ of arc extremes & 0 mismatches \\
+Q3.2 & \num{14400} points on random regions with holes and arcs, at tol of $\tol$, $4\tol$, $10^{-6}$ and $10^{-3}$ of
+  the size; half of them within $2\tol$ of tol from the boundary; 8 orientations; scales $2^{-20}$ to $2^{20}$ &
+  0 mismatches; 526 in the band, all \code{OnBoundary} or the true side; distance worst \num{5.9e-7}~$\tol$ (bound
+  $1/16$) \\
+P22 & \num{264432} cases at sub-unit distances & 0 mismatches \\
+Q3.8 & regions moved by $2^{12}$ to $2^{40}$, \num{4320} points & 0 mismatches; distance worst \num{3.3e-7}~$\tol$ \\
+F3.6 & drawings moved $2^{20}$ to $2^{40}$ times their size, \num{25692} decided points & 0 mismatches; distance worst
+  $0.031\tol$ \\
+D3.1 & against \code{PointInPolygon} of Clipper2 on its integer grid & 0 mismatches \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit/t\_query.cpp}, \file{t\_far.cpp}; \file{tests/diff/d\_locate.cpp}}
+\end{table}
+
+\subsection{Select the tolerance}
+
+\code{tol} is yours to select. It is the width of the band that you call ``on the boundary''. Use a value of at least
+the $\tol$ of the work: \code{tolerance(bounds)} gives that value, and it is the smallest one that has a meaning
+(chapter~\ref{ch:tolerance}). A CAM program usually has a larger value of its own, for example the resolution of its
+G-code output.
+
+\begin{lstlisting}[caption={Locate points against one loop},label={lst:ch05-locate}]
+Contour plate;
+plate.path = roundedRect({50, 25}, 50, 25, 5);   // 100 x 50, corner radius 5
+double tol = 1e-6;                               // mm
+Location a = locate(plate, {50, 25}, tol);       // Inside
+Location b = locate(plate, {0.5, 0.5}, tol);     // Outside: beyond the corner arc
+Location c = locate(plate, {100, 25}, tol);      // OnBoundary
+// Winding numbers of loops as given (no tolerance; p not on a loop).
+Paths loops = {circle({0, 0}, 10), circle({0, 0}, 5)};
+int w = windingNumber(loops, {1, 0});            // 2: both circles hold the point
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{Many Queries: The Locator}\label{sec:ch05-locator}
+
+\begin{lstlisting}
+class Locator {
+public:
+    explicit Locator(const Region& region);
+    explicit Locator(const Paths& paths);
+    // movable, not copyable
+    Nearest  nearest(Point p, double cutoff = -1.0) const;   // beyond cutoff: path = -1
+    bool     anyCloser(Point p, double dist) const;          // is any segment closer than dist
+    double   distance(const Path& path) const;               // smallest gap to the path
+    std::vector<int> pathsWithin(Point p, double radius) const;
+    // Region form only.
+    Location  locate(Point p, double tol) const;
+    PathSides sides(const Path& path) const;
+    bool      within(const Path& path) const;
+    bool      avoids(const Path& path) const;
+    std::vector<ClipPiece> clipOpen(const Paths& paths) const;
+};
+\end{lstlisting}
+
+A \code{Locator} builds a packed box tree (an R-tree) over the segments of a region or of a set of paths once. Each
+query then descends the tree. It does not scan every segment. Use a \code{Locator} when you ask many questions about
+one set of loops: the lead-in tests of a toolpath, the samples of a simulation, or the hit tests of a drawing.
+
+The \code{Locator} copies the region or the paths. It does not keep a reference to them. You can move a
+\code{Locator}. You cannot copy it.
+
+\subsection{The queries}
+
+\begin{itemize}
+  \item \code{nearest(p, cutoff)}: as \code{nearest} of section~\ref{sec:ch05-distance}. With \code{cutoff} $\ge 0$, a
+        segment farther than \code{cutoff} is not reported, and with no segment within the cutoff the result has
+        \code{path} $= -1$, \code{seg} $= -1$ and an infinite distance. A negative \code{cutoff} (the default) sets no
+        limit.
+  \item \code{anyCloser(p, dist)}: true when a segment is closer to \code{p} than \code{dist}. It stops at the first
+        such segment. This is the fast test of a tool radius.
+  \item \code{distance(path)}: the smallest gap between the path and the segments of the \code{Locator}, as
+        \code{distance(a, b)}.
+  \item \code{pathsWithin(p, radius)}: the indices of the contours (or paths) that have a segment within
+        \code{radius} of \code{p}, in ascending order.
+  \item \code{locate(p, tol)}: as \code{locate}. For a \code{Locator} made from a region, \code{Inside} is winding
+        number 1. For one made from paths, \code{Inside} is a winding number that is not 0, and open paths do not count.
+  \item \code{sides}, \code{within}, \code{avoids} and \code{clipOpen}: the clip forms of chapter~\ref{ch:clip}, on
+        the same tree. A \code{Locator} made from paths has no region: \code{clipOpen} gives no pieces, \code{sides}
+        is all false, and \code{within} and \code{avoids} are true.
+\end{itemize}
+
+\begin{keyresult}
+A \code{Locator} gives the same answers as the plain functions, bit for bit. Both look at the same segments and make
+the same decisions. The box of each segment is widened by $2^{-40}$ of its coordinates, so that the tree never drops a
+segment that the exact test would keep.
+\end{keyresult}
+
+\subsection{Speed}\label{sec:ch05-speed}
+
+The test \file{t\_boxtree} times the tree on the digitised drawing bird1 (\num{18684} segments). Load on the machine
+can only make a run slower. Thus the test cuts the work into chunks of about a millisecond (100 chunks of 1,000
+queries; the build is one chunk), times each chunk, and repeats all chunks in rounds. The measure is the sum, over the
+chunks, of the fastest time of each chunk. No load can make this sum less than the cost of the code on a quiet
+machine, so a measure inside the budget proves the budget. A load that keeps every hardware thread
+busy for the whole run can still make the measure go over the budget. The rule below then decides whether the test
+fails. Table~\ref{tab:ch05-times} gives the measures of the guarantee report:
+
+\begin{table}[htbp]
+\centering
+\caption{Box tree times on bird1}
+\label{tab:ch05-times}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Work} & \textbf{Measured} & \textbf{Budget} \\
+\midrule
+Build the tree & \SI{0.36}{ms} & \SI{2.0}{ms} \\
+\num{100000} \code{nearest} queries & \SI{93.6}{ms} & \SI{200}{ms} \\
+\num{100000} \code{anyCloser} queries at a tool radius & \SI{23.7}{ms} & \SI{53.6}{ms} \\
+\bottomrule
+\end{tabular}
+\src{\file{tests/unit/t\_boxtree.cpp} check B3.8}
+\end{table}
+
+The code uses less than half of each budget: 0.18, 0.47, and 0.44.
+
+\paragraph{The rule of the timing gates.} One rule applies to each timing gate of the suite: B3.8 here, C4.6 of
+\tname{t_clip}, OO11 of \tname{t_openoffset}, and R1 and R2 of \tname{t_region_cost} (\file{tests/support/timing.h}).
+A budget is a time of optimized code on the timing computer with nothing else running. Load only makes a time
+longer. The rule uses a reference loop: its fastest time, divided by \code{kReferenceMs} (4.81~ms, its quiet time on
+the timing computer), is the \term{slowdown} of the host.
+\begin{itemize}
+  \item With \code{CAMCLIP\_TIMING\_GATES} \code{ON}, a time within its budget passes on any host.
+  \item A time over its budget fails where the slowdown is at most \code{kQuietSlowdown}, 3.0: there the host can be
+    the quiet timing computer. B3.8 takes the fastest reference loop of its rounds. The other gates read
+    reference loops between their timed runs, never inside one.
+  \item A time over its budget on a host with a larger slowdown is printed against the budget, and a SKIP records
+    that the gate was not decided. The time cannot tell the cost of the code from the load there.
+  \item With \code{CAMCLIP\_TIMING\_GATES} \code{OFF}, each time is printed against its budget, and a SKIP is
+    recorded.
+\end{itemize}
+The budgets are not scaled. The timing computer (an Intel Core i9-14900T) has performance cores and efficiency cores. Pinned
+to one core, with nothing else running, the slowdown reads 1.02 to 1.08 on the performance cores and 2.514 to 2.554 on
+the efficiency cores. Thus each time over its budget fails there, on either kind of core. A loaded host of 20 threads
+can read 4.4; there a time over its budget is not decided. The value 3.0 is calibrated for the timing computer only:
+another computer needs a new calibration. B3.12 tests the verdicts of the rule without a clock.
+
+\begin{lstlisting}[caption={Many queries on one set of loops},label={lst:ch05-locator}]
+// The outlines of a drawing as closed paths.
+Paths outlines = readOutlines();            // your reader
+Locator loc(outlines);
+// Which outline did the user click on? Within 0.5 mm of the mouse.
+Nearest hit = loc.nearest(mouse, 0.5);
+if (hit.path >= 0)
+    select(hit.path);                       // your code; hit.seg and hit.t give the place
+// Is the tool centre too close to any outline?
+bool gouge = loc.anyCloser(centre, toolRadius);
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{The Containment Tree of Loops}\label{sec:ch05-nest}
+
+\begin{lstlisting}
+struct Nesting {
+    std::vector<int>  parent;       // -1 for a top-level loop
+    std::vector<int>  depth;
+    std::vector<int>  duplicateOf;  // index of an identical earlier loop, else -1
+    std::vector<bool> crossing;     // the loop properly crosses another one
+};
+Nesting nest(const Paths& closedPaths, double tol = 0.0);       // 0: the automatic eps
+\end{lstlisting}
+
+\code{nest} gives the containment tree of closed loops \emph{as given}. It resolves nothing. Duplicates stay, loops can
+touch, and loops can cross. Use it on the loops of a drawing before you decide which loops are parts and which are
+holes. Each vector has one entry for each loop, in the order of the input.
+
+\code{tol} is the distance within which two loops count as meeting. With 0, \code{nest} uses the automatic $\tol$ of
+the box of the loops. A value under \code{minTolerance()} of that box is raised to it.
+
+\subsection{How nest decides}
+
+For each pair of loops whose boxes meet (grown by \code{tol}), \code{nest} finds where each loop stands against the
+other. The contacts between the two loops (chapter~\ref{ch:numerics}) cut each segment of loop $i$ into pieces that
+meet loop $j$ only at their ends. A \term{witness} is the middle of such a piece, or a vertex of $i$, that is farther
+than \code{tol} from $j$. Its winding number about $j$ is exact (G10), and it tells on which side of $j$ its piece is.
+The relation $R(i, j)$ then is one of four:
+
+\begin{itemize}
+  \item \textbf{both}: witnesses inside $j$ and outside it;
+  \item \textbf{in}: witnesses inside only;
+  \item \textbf{out}: witnesses outside only;
+  \item \textbf{none}: no witness; loop $i$ is within \code{tol} of $j$ everywhere.
+\end{itemize}
+
+\code{nest} finds both $R(i, j)$ and $R(j, i)$ for each pair. The loops are in order of $\abs{\area}$, largest first,
+with ties by index. With $i$ before $j$ in that order, table~\ref{tab:ch05-nest} gives the result.
+
+\begin{table}[htbp]
+\centering
+\caption{The rules of \code{nest} for loops $i$ and $j$, $i$ first in the order}
+\label{tab:ch05-nest}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.2cm}L@{}}
+\toprule
+\textbf{Relations} & \textbf{Result} \\
+\midrule
+$R(i, j)$ or $R(j, i)$ is \textbf{both} & The loops cross: \code{crossing} is true for both. \\
+$R(i, j)$ and $R(j, i)$ are \textbf{none} & $j$ is a duplicate: \code{duplicateOf[j]} $= i$ (the first such $i$). \\
+$R(j, i)$ is \textbf{in} & $j$ is inside $i$. \\
+$R(i, j)$ is \textbf{in}, $R(j, i)$ is not & $i$ is inside $j$. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/query/nest.cpp}}
+\end{table}
+
+The containers of a loop are the loops it is inside that are not duplicates. The parent of a loop is its smallest
+container, and its depth is one more than the depth of the parent. A duplicate takes the parent and the depth of the
+loop that it duplicates, and it is never a parent itself.
+
+Some cases that the rules settle:
+\begin{itemize}
+  \item A loop with its reverse, or a copy that starts at another vertex, is a duplicate.
+  \item A circle that touches a hole from inside is inside the hole loop. Touching is not crossing: all witnesses of a
+        touching loop are on one side.
+  \item A loop that crosses itself can have a small $\abs{\area}$, because its lobes of opposite sign cancel. It can
+        still hold a larger loop in one lobe. That is why \code{nest} tests each pair both ways.
+  \item A loop of no length (one vertex) has its first vertex as its one witness. A point inside a square is a child
+        of the square.
+  \item A closed two-vertex loop along an edge of a square is neither a duplicate nor inside it. It touches the
+        square.
+\end{itemize}
+
+\code{nest} is exact at each scale of the input domain: the loops are scaled by a power of two when their
+coordinates are outside $2^{\pm 400}$. A \code{tol} that is not 0 must be in $[2^{-250}, 2^{250}]$. For $n$ loops whose
+boxes all meet, the cost is $O(n^2)$, because every pair must be related. For a plate with holes it is near
+$O(n\log n)$.
+
+Exact duplicates cost little. Each loop gets the group of the first loop with the same
+vertices and bulges, bit for bit. Two loops of one group are related as \textbf{none} both ways without a test: a
+witness of a loop is a point of it, and no point of a loop is farther than \code{tol} from the loop. The relations of
+a pair of groups are found once and kept only while pairs of that group remain. The order of the visits is
+the same as without the groups, so each result is the result of a test of each pair. Check Q3.11c times \code{nest}
+of 1,000 identical circles against ten times as many (bound on the time ratio: 40). Check Q3.11d: for 1,000
+distinct concentric circles the cache holds 0 entries. Check P26 times 400 and 800 concentric circles, and compares
+\code{nest} with a brute force on 250 cases of nested, touching, coincident and crossing loops, at four extreme scales
+too: 0 mismatches.
+
+\begin{lstlisting}[caption={The tree of the loops of a drawing},label={lst:ch05-nest}]
+Paths loops = {
+    rect(0, 0, 100, 50),            // 0: the plate
+    circle({20, 25}, 5),            // 1: a hole
+    circle({20, 25}, 5),            // 2: the same hole, drawn twice
+    rect(60, 10, 90, 40),           // 3: a pocket
+    circle({75, 25}, 3),            // 4: an island in the pocket
+};
+Nesting t = nest(loops);
+// t.parent      = { -1, 0, 0, 0, 3 }
+// t.depth       = {  0, 1, 1, 1, 2 }
+// t.duplicateOf = { -1, -1, 1, -1, -1 }
+// t.crossing    = all false
+\end{lstlisting}
+
+\code{nest} replaces nesting by a vote of samples, such as a test of up to 9 points of the inner loop that takes
+the majority. A vote can be wrong when a loop touches another or runs along it. The
+witnesses of \code{nest} are farther than \code{tol} from the other loop, so each decision is exact.
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch05-summary}
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}
+\label{tab:ch05-guarantees}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.0cm}LP{4.2cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+G10 & \code{locate} with $\text{tol} \ge \tol$: \code{OnBoundary} if and only if the distance is at most tol; else the
+  exact winding answer & rounding of one distance, under $\tol/16$ \\
+G11 & \code{area}, \code{length}, \code{bounds} of a path & area: equation~\eqref{eq:ch05-g11}; length: relative
+  \num{1e-13}; bounds within 8 units in the last place \\
+G13 & \code{flatten}: chords within \code{chordTol} of the arc, on the side asked & the caller's tolerance, plus
+  4 units in the last place \\
+G14 & The same input gives the same output bit for bit; a scale by a power of two that keeps the input inside the
+  domain scales the output exactly & exact \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/measure.h}, \file{query.h}, \file{polyline.h}}
+\end{table}
+
+Chapter~\ref{ch:clip} uses the same box tree and the same point location to clip open paths against a region.
+Chapter~\ref{ch:verification} tells how each check in this chapter is made.

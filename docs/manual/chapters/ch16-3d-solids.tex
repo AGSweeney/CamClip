@@ -1,0 +1,992 @@
+\chapter{Layered Solids}\label{ch:3d-solids}
+
+This chapter tells you how to hold prismatic stock as a layered solid: a list of planar regions, each over a
+half-open interval of levels. It tells you how to build a solid, how to read a section at a level, how to find the
+material above a level and the air beside it, how to measure a volume, and how to combine two solids with the
+Booleans. All the functions are in one header, \file{camclip/layered\_solid.h}. The header is opt-in:
+\file{camclip/camclip.h} does not include it, and \file{camclip/camclip3d.h} does. Table~\ref{tab:ch16-overview}
+lists the functions of this chapter. Chapter~\ref{ch:3d-overview} gives the result type \code{Result3}, the
+tolerances and the domain. Chapter~\ref{ch:3d-cuts} tells you how a cutter removes material from a layered solid.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}
+\label{tab:ch16-overview}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.3cm}LP{1.6cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{Slab3}, \code{LayeredSolid} & The slabs of a solid in one frame & \ref{sec:ch16-slabs} \\
+\code{equalRegions}, \code{storedBytes} & Equality of two regions; the bytes that the caps count &
+  \ref{sec:ch16-equal} \\
+\code{makeLayeredSolid}, \code{extrude} & A solid from your slabs, or the prism of one region &
+  \ref{sec:ch16-build} \\
+\code{sectionAt}, \code{sectionBelow} & The region at a level, or just below it, bit for bit &
+  \ref{sec:ch16-sections} \\
+\code{materialAbove}, \code{airAbove} & The XY shadow of the material above a level; a window minus that shadow &
+  \ref{sec:ch16-above} \\
+\code{volume} & The exact sum of area times thickness, rounded once & \ref{sec:ch16-volume} \\
+\code{boolean}, \code{unite}, \code{intersect}, \code{subtract}, \code{exclusiveOr} & Regularised Booleans of two
+  solids & \ref{sec:ch16-booleans} \\
+\code{applyBoolean} & A Boolean in place, with the strong guarantee & \ref{sec:ch16-apply} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/layered\_solid.h}}
+\end{table}
+
+No function of this chapter throws an exception, except \code{std::bad\_alloc} when memory is not available. Each
+function is re-entrant, and you can call it from several threads on shared \code{const} inputs. Each function returns
+a \code{Result3}. Read its \code{status} before you use its value. The contracts, with every bound and its reasoning,
+are in sections 2.4 and 5.3 of \file{docs/geometry3d.md}.
+
+% =====================================================================================================================
+\section{Slabs and the Half-Open Rule}\label{sec:ch16-slabs}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+struct Slab3 {
+    double zLow = 0.0;
+    double zHigh = 0.0;
+    Region region;
+};
+
+class LayeredSolid {
+public:
+    LayeredSolid() = default;                         // empty, in the world frame
+    explicit LayeredSolid(const Frame3& frame) : m_frame(frame) {}   // empty, in frame
+    const Frame3& frame() const noexcept { return m_frame; }
+    const std::vector<Slab3>& slabs() const noexcept { return m_slabs; }
+    bool empty() const noexcept { return m_slabs.empty(); }
+    std::size_t size() const noexcept { return m_slabs.size(); }
+    // The lowest zLow and the highest zHigh (the top); 0 for an empty solid.
+    double bottom() const noexcept { return m_slabs.empty() ? 0.0 : m_slabs.front().zLow; }
+    double top() const noexcept { return m_slabs.empty() ? 0.0 : m_slabs.back().zHigh; }
+    // Equal frames (section 2.1 of the contracts) and equal slabs: levels equal as doubles,
+    // regions equal (equalRegions).
+    friend bool operator==(const LayeredSolid& a, const LayeredSolid& b) noexcept;
+    friend bool operator!=(const LayeredSolid& a, const LayeredSolid& b) noexcept { return !(a == b); }
+
+private:
+    friend struct LayeredSolidAccess;
+    Frame3 m_frame;
+    std::vector<Slab3> m_slabs;
+};
+\end{lstlisting}
+
+A \code{LayeredSolid} lives in one setup frame, a \code{Frame3} (chapter~\ref{ch:3d-frames}). Its levels are local $z$
+values. Its regions are planar \code{Region}s in the local $(x, y)$ of the frame. A slab is the material of its region
+over the half-open interval of levels $[z_\mathrm{low}, z_\mathrm{high})$. Only the library makes a solid:
+\code{makeLayeredSolid}, \code{extrude}, the Booleans and the cuts of chapter~\ref{ch:3d-cuts}. The class has no function
+that changes a slab. Thus every solid that your program holds keeps the invariants of V15:
+
+\begin{itemize}
+  \item The slabs are sorted and pairwise disjoint: $z_\mathrm{low} < z_\mathrm{high}$ in each slab, and
+    $z_\mathrm{high}$ of a slab is at most $z_\mathrm{low}$ of the next slab.
+  \item Gaps between slabs are allowed. Several intervals of material can lie over one XY point, for example a web
+    above a slot that goes through the part.
+  \item Every region is nonempty, and its status is \code{Ok} or \code{Repaired}.
+  \item Two slabs that touch never hold equal regions with the same status (section~\ref{sec:ch16-equal}).
+\end{itemize}
+
+The accessors read the solid and do not change it. \code{frame()} gives the frame and \code{slabs()} the slabs in
+order. \code{empty()} and \code{size()} give the slab count. \code{bottom()} gives the lowest $z_\mathrm{low}$ and
+\code{top()} the highest $z_\mathrm{high}$; both are 0 for an empty solid. A default solid is empty and in the world
+frame. An empty solid has a frame too, and the frame counts in the Booleans (section~\ref{sec:ch16-booleans}). The
+operator \code{==} is true for equal frames (section~2.1 of the contracts) and equal slabs: levels equal as doubles and
+regions equal in the sense of \code{equalRegions}. It does not compare the status of the regions.
+
+\subsection{The half-open rule}
+
+A point at level $z$ belongs to the slab with $z_\mathrm{low} \le z < z_\mathrm{high}$. Two results follow from this
+rule (figure~\ref{fig:ch16-halfopen}):
+
+\begin{description}
+  \item[The top belongs to no slab.] At the top level of a solid there is no material. \code{sectionAt(top)} is empty.
+  \item[A floor belongs to the slab above it.] At the level of a pocket floor, the section is the material above the
+    floor, with the hole of the pocket. The material of the floor itself is \code{sectionBelow} of that level.
+\end{description}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small]
+  % The plate of example 13.1: rect(0, 0, 60, 40) over [-20, 0) with the round pocket of radius 10 about (30, 20)
+  % over [-8, 0): the slabs [-20, -8) (the plate, area 2400) and [-8, 0) (the plate with the hole, area
+  % 2400 - 100 pi). Side view: the cut at y = 20, through the centre of the pocket (x 20 to 40), x scaled by 0.1 cm
+  % and z by 0.15 cm. Plan views: 0.04 cm per unit. halfOpenFigure() of t_manual3d_solids checks the slabs,
+  % sectionAt(-8) = the plate with the hole, sectionBelow(-8) = the plate, sectionAt(0) empty and sectionBelow(0)
+  % = the plate with the hole.
+  \begin{scope}[x=0.1cm,y=0.15cm]
+    \filldraw[region] (0,-20) rectangle (60,-8);
+    \filldraw[region] (0,-8) rectangle (20,0);
+    \filldraw[region] (40,-8) rectangle (60,0);
+    \foreach \z in {-20,-8,0} {
+      \draw[constr] (-11,\z) -- (62,\z);
+      \node[left,font=\sffamily\footnotesize] at (-11,\z) {$z = \z$};
+    }
+    % The slab [-20, -8) at x = -8, the slab [-8, 0) at x = -4: a filled dot at zLow (included), an open dot at
+    % zHigh (excluded).
+    \draw[regionline,line width=0.9pt] (-8,-20) -- (-8,-8);
+    \fill[regionline] (-8,-20) circle (1.8pt);
+    \filldraw[draw=regionline,fill=white,line width=0.8pt] (-8,-8) circle (1.8pt);
+    \draw[regionline,line width=0.9pt] (-4,-8) -- (-4,0);
+    \fill[regionline] (-4,-8) circle (1.8pt);
+    \filldraw[draw=regionline,fill=white,line width=0.8pt] (-4,0) circle (1.8pt);
+    \node[above,font=\sffamily\footnotesize,align=center] at (30,0.5) {top: no slab};
+    \node[font=\sffamily\footnotesize] at (30,-14) {$[-20, -8)$: the plate};
+    \node[font=\sffamily\footnotesize,align=center] at (30,-4) {pocket};
+    \coordinate (up) at (60.5,-6.6);
+    \coordinate (down) at (60.5,-9.4);
+  \end{scope}
+  % Plan views, 0.04 cm per unit.
+  \begin{scope}[shift={(7.8,0.0)},x=0.04cm,y=0.04cm]
+    \filldraw[region,even odd rule] (0,0) rectangle (60,40) (30,20) circle[radius=10];
+    \node[right,font=\sffamily\footnotesize,align=left] at (62,20) {\code{sectionAt(-8)}\\ area $2400 - 100\pi$};
+    \coordinate (planUp) at (-1,20);
+  \end{scope}
+  \begin{scope}[shift={(7.8,-3.4)},x=0.04cm,y=0.04cm]
+    \filldraw[region] (0,0) rectangle (60,40);
+    \node[right,font=\sffamily\footnotesize,align=left] at (62,20) {\code{sectionBelow(-8)}\\ area 2400};
+    \coordinate (planDown) at (-1,20);
+  \end{scope}
+  \draw[-{Stealth[length=2mm]},muted,line width=0.7pt] (up) -- (planUp);
+  \draw[-{Stealth[length=2mm]},muted,line width=0.7pt] (down) -- (planDown);
+\end{tikzpicture}
+\caption{The half-open rule on the plate of example~\ref{lst:ch13-first}. Left: a side view through the centre of
+the pocket. The plate is 60 by 40 and 20 thick, over $[-20, 0)$, and the round pocket has a radius of 10 and is 8
+deep. The solid has two slabs, filled in the region
+colour: $[-20, -8)$ holds the whole plate, and $[-8, 0)$ holds the plate with the hole of the pocket. The dashed
+lines are the levels. On each slab's bar, a filled dot marks $z_\mathrm{low}$, which belongs to the slab, and an open
+dot marks $z_\mathrm{high}$, which does not. Right: the two plan views that the grey arrows lead to. The floor at
+$-8$ belongs to the slab above it, so \code{sectionAt(-8)} is the plate with the hole. \code{sectionBelow(-8)} is the
+material of the floor, the whole plate. The top, 0, belongs to no slab.}
+\label{fig:ch16-halfopen}
+\src{\tname{t_manual3d_solids}, \code{halfOpenFigure}}
+\end{figure}
+
+\subsection{Levels are never computed}
+
+The library compares levels as doubles, exactly. It never computes a level: no midpoint, no rounding, and no merge
+of two near levels. Two distinct doubles are two levels, however close they are. Levels one ulp apart therefore stay
+two slabs, with a gap of one ulp between them (example~\ref{lst:ch16-build}). Every level of a Boolean's result is a
+stored level of an operand (V15.3). A level that a cut forms, the top of a removal volume, is rounded in a stated
+direction (chapter~\ref{ch:3d-cuts}).
+
+\begin{note}
+Compute each level of your work once, and use the same double everywhere. A pocket floor at \code{0.1 + 0.2} and a
+step at \code{0.3} are two levels one ulp apart, and the solid keeps a slab of material one ulp thick between them.
+\end{note}
+
+The planar decisions inside a slab are made by the planar operations, with one length tolerance per operation. The
+tolerance comes from the XY box of the operands; levels do not enter it (chapter~\ref{ch:3d-overview}).
+
+% =====================================================================================================================
+\section{Equal Regions and Merging}\label{sec:ch16-equal}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+bool equalRegions(const Region& a, const Region& b) noexcept;
+
+std::int64_t storedBytes(const LayeredSolid& solid) noexcept;
+\end{lstlisting}
+
+\code{equalRegions} compares stored data. Two regions are equal when all of these are true:
+
+\begin{itemize}
+  \item They have the same number of contours, and contour $i$ of one matches contour $i$ of the other.
+  \item Each pair of contours has the same closed flag and the same number of vertices.
+  \item Each pair of vertices has points and bulges that are equal as doubles.
+  \item Each pair of vertices has tags that are equal in every field: \code{path}, \code{seg}, \code{user},
+    \code{kind}, \code{flags} and \code{reserved}.
+\end{itemize}
+
+The status and the tolerance of the regions are not compared. Parents and depths are not compared either: in a
+region they follow from the points and bulges. Equal regions are the same point set. The reverse is not true:
+equal geometry stored in another way, for example with other tags or another start vertex, is not equal.
+
+Two slabs that touch ($z_\mathrm{high}$ of one equal to $z_\mathrm{low}$ of the next) are one slab exactly when their
+regions are equal and have the same status. The merged slab holds the region of the lower slab, its tolerance
+included. A \code{Repaired} region is never hidden in an \code{Ok} one, or the reverse. Equal geometry stored in
+another way stays two slabs, and every Boolean then takes the planar path for it. \code{makeLayeredSolid}, the
+Booleans and the cuts merge in this way, so no solid holds two touching slabs with equal regions of the same status.
+A run of any length merges into one slab.
+
+\code{storedBytes} gives the bytes that the cap \code{Limits3::bytes} counts for a solid: \code{sizeof(Slab3)} for
+each slab, \code{sizeof(Contour)} for each contour and \code{sizeof(Vertex)} for each vertex. The capacity of a vector
+beyond its size is not counted. The sizes of the three types depend on the compiler and the platform. Set a byte cap
+from \code{storedBytes} of a solid that you measured, not from sizes that you calculate.
+
+% =====================================================================================================================
+\section{Building a Solid}\label{sec:ch16-build}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<LayeredSolid> makeLayeredSolid(const Frame3& frame, const std::vector<Slab3>& slabs,
+                                       const Limits3& limits = Limits3());
+\end{lstlisting}
+
+Give the slabs in order of level. \code{makeLayeredSolid} checks each of your slabs in order, and refuses the first
+slab that fails a check. The refusal has no value, and \code{slab} gives the index of your slab:
+
+\begin{description}
+  \item[\code{InvalidInput}, \code{NonFinite}] A level is NaN or infinite.
+  \item[\code{InvalidInput}, \code{OutsideDomain}] A level is beyond $2^{250}$ in size, or a region is outside the
+    planar domain (section~\ref{sec:ch04-domain}).
+  \item[\code{InvalidInput}, \code{BadParameter}] $z_\mathrm{low} \ge z_\mathrm{high}$.
+  \item[\code{InvalidInput}, \code{NotSorted}] The slab starts below the top of the slab before it: the slabs are
+    not sorted, or they overlap. The text of the reason is ``slabs not sorted by level, or overlapping''.
+  \item[\code{InvalidInput}, \code{UnusableRegion}] The status of a region is \code{Fallback} or
+    \code{InvalidInput}.
+\end{description}
+
+The checks of one slab run in this order: the levels, $z_\mathrm{low} < z_\mathrm{high}$, the order against the slab
+before, the status of the region, and the planar domain of the region. After the checks, \code{makeLayeredSolid} drops
+the slabs with an empty region and merges touching slabs with equal regions of the same status. It counts the slabs
+and the bytes of the merged result before it copies a region. A result with more slabs than \code{limits.slabs}, or
+more bytes than \code{limits.bytes}, gives \code{ResourceLimit} with reason \code{None}. Then \code{slab} is the index
+of the first of your slabs beyond the cap. A cap of 0 is no cap. Last, the call takes the tolerances of the XY box of
+all the regions. Two regions inside the planar domain can have a combined box that leaves the 3D domain. That refusal
+names no slab (\code{slab} is $-1$). The result reports the tolerances in \code{tolerance}; the build itself makes no
+planar decision.
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<LayeredSolid> extrude(const Region& region, double low, double high,
+                              const Frame3& frame = Frame3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{extrude} gives the prism of one region: one slab that holds the region bit for bit, with its loops, arcs and
+tags. The frame is the world frame when you do not give one. An empty region gives an empty solid, with \code{Ok}
+(V27). \code{extrude} checks the levels before it copies the region, and then checks as \code{makeLayeredSolid} does.
+A refusal names slab 0.
+
+\subsection{Worked example: building and merging}
+
+Example~\ref{lst:ch16-build} builds solids of the unit square. The first call gives two slabs that overlap. The second
+gives two slabs that touch. The third moves the second slab up by one ulp.
+
+\begin{lstlisting}[caption={Building and merging},label={lst:ch16-build}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    const Region sq = makeRegion(rect(0, 0, 1, 1));   // the unit square
+
+    // [0, 2) and [1, 3) overlap: refused.
+    Result3<LayeredSolid> bad =
+        makeLayeredSolid(Frame3(), {{0, 2, sq}, {1, 3, sq}});
+    std::printf("overlap: %s, '%s', slab %d\n", statusText(bad.status),
+                reasonText(bad.reason), static_cast<int>(bad.slab));
+
+    // [0, 2) and [2, 3) touch and hold equal regions: one slab.
+    Result3<LayeredSolid> one =
+        makeLayeredSolid(Frame3(), {{0, 2, sq}, {2, 3, sq}});
+    if (!one.hasValue()) return 1;
+    std::printf("touching: %zu slab, [%.17g, %.17g)\n", one.value->size(),
+                one.value->bottom(), one.value->top());
+
+    // The second slab starts one ulp above 2: two slabs and a gap.
+    const double next = std::nextafter(2.0, 3.0);
+    Result3<LayeredSolid> two =
+        makeLayeredSolid(Frame3(), {{0, 2, sq}, {next, 3, sq}});
+    if (!two.hasValue()) return 1;
+    std::printf("one ulp apart: %zu slabs, gap %.17g\n", two.value->size(),
+                next - 2.0);
+
+    // extrude keeps the region bit for bit; an empty region gives an empty solid.
+    Result3<LayeredSolid> prism = extrude(sq, 0, 3);
+    Result3<LayeredSolid> none = extrude(Region(), 0, 3);
+    if (!prism.hasValue() || !none.hasValue()) return 1;
+    std::printf("extrude: %zu slab, region equal: %s\n", prism.value->size(),
+                equalRegions(prism.value->slabs()[0].region, sq) ? "yes" : "no");
+    std::printf("extrude of an empty region: %s, %zu slabs\n",
+                statusText(none.status), none.value->size());
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output build
+\begin{lstlisting}[language=console]
+overlap: InvalidInput, 'slabs not sorted by level, or overlapping', slab 1
+touching: 1 slab, [0, 3)
+one ulp apart: 2 slabs, gap 4.4408920985006262e-16
+extrude: 1 slab, region equal: yes
+extrude of an empty region: Ok, 0 slabs
+\end{lstlisting}
+
+Slab 1 is the first slab out of order, so the refusal names it. The touching slabs merge into $[0, 3)$. The slabs
+$[0, 2)$ and $[2 + 2^{-51}, 3)$ stay two slabs, because $2$ and its next double are two levels. The gap between them
+is $2^{-51}$.
+
+% =====================================================================================================================
+\section{Sections}\label{sec:ch16-sections}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Region> sectionAt(const LayeredSolid& solid, double z);
+Result3<Region> sectionBelow(const LayeredSolid& solid, double z);
+\end{lstlisting}
+
+\begin{description}
+  \item[\code{sectionAt(solid, z)}] The region of the slab with $z_\mathrm{low} \le z < z_\mathrm{high}$, bit for
+    bit. At the top, in a gap, below the bottom and above the top the result is an empty region with \code{Ok}.
+  \item[\code{sectionBelow(solid, z)}] The region of the slab with $z_\mathrm{low} < z \le z_\mathrm{high}$: the
+    material just below $z$, bit for bit, or an empty region. \code{sectionBelow(top)} is the top face.
+    \code{sectionBelow} at a floor is the material of the floor.
+\end{description}
+
+Both functions find the slab by a binary search on the levels and copy one region. They make no planar decision.
+They report no tolerance (\code{tolerance} is 0) and no nested report. A level that is NaN or infinite gives
+\code{InvalidInput} with \code{NonFinite}, and a level beyond $2^{250}$ in size gives \code{InvalidInput} with
+\code{OutsideDomain}. These refusals have no value, so an invalid level is never mistaken for an empty section
+(V27).
+
+A section is the material at one level only. It says nothing about material higher up. Read
+section~\ref{sec:ch16-above} before you use a section to place a tool. Example~\ref{lst:ch16-separated} gives the
+sections of a solid with a gap.
+
+\subsection{What the sections guarantee}
+
+V16.1: at every level of a solid, and at the doubles immediately below and above it, \code{sectionAt} and
+\code{sectionBelow} select the slab of the half-open rule and return its region bit for bit. Check V16.1 of
+\tname{t_layered} tests every level of \num{10000} random solids for each long part, against a linear scan. It found
+0 wrong.
+
+% =====================================================================================================================
+\section{The Material Above a Level, and the Air}\label{sec:ch16-above}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Region> materialAbove(const LayeredSolid& solid, double z,
+                              const Options3& opt = Options3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{materialAbove(solid, z)} is the XY shadow of all material at levels $z$ and higher. It selects every slab with
+$z_\mathrm{high} > z$, slabs above a gap included, and unites their regions:
+
+\begin{enumerate}
+  \item It finds the first selected slab by a binary search. The selection compares doubles, so it is exact.
+  \item It keeps each distinct region once. Regions are distinct when \code{equalRegions} is false.
+  \item With no selected slab (at the top or above it) the result is an empty region with \code{Ok}.
+  \item With one distinct region, the result is that region bit for bit. No planar operation runs.
+  \item With $d > 1$ distinct regions, the call unites them in $L = \lceil \log_{16} d \rceil$ rounds. Each round
+    unites groups of up to 16 regions with one planar union per group (figure~\ref{fig:ch16-materialabove-rounds}).
+    For $d \le 16$ there is one round.
+\end{enumerate}
+
+One planar union of many regions whose edges overlap costs about the cube of their number. Groups of 16 keep each
+union small. Each round is a planar Boolean, with guarantee G3 (section~\ref{sec:ch07-boolguarantee}): each boundary
+point of a round's result is within $4\tol$ of the curves of its inputs. After $L$ rounds every boundary point is
+within $4L\tol$ of the selected regions' curves. A point farther than $4L\tol$ from all of them is classified exactly
+in every round. The tolerance $\tol$ comes from the XY box of the selected regions, or from \code{Options3::eps}
+(chapter~\ref{ch:3d-overview}). The call reports it in \code{tolerance.length}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,
+    grp/.style={draw=regionline,fill=regionfill,line width=0.7pt,rounded corners=1.5pt,minimum height=0.62cm,
+      inner sep=3pt,font=\sffamily\footnotesize},
+    uni/.style={draw=offsetline,fill=bandfill,line width=0.8pt,rounded corners=1.5pt,minimum height=0.62cm,
+      inner sep=3pt,font=\sffamily\footnotesize,align=center},
+    lnk/.style={-{Stealth[length=1.8mm]},muted,line width=0.6pt}]
+  % d = 40 distinct regions: L = ceil(log16 40) = 2. Round 1 unites the groups 1-16, 17-32 and 33-40 (three
+  % planar unions, calls 0, 1 and 2); round 2 unites their three results (call 3). roundsFigure() of
+  % t_manual3d_solids checks the four nested reports, with slab -1 and operations 0 to 3, and the area.
+  \node[grp] (g1) at (0,0) {regions 1 to 16};
+  \node[grp] (g2) at (3.6,0) {regions 17 to 32};
+  \node[grp] (g3) at (7.2,0) {regions 33 to 40};
+  \node[uni] (u1) at (0,1.25) {union, call 0};
+  \node[uni] (u2) at (3.6,1.25) {union, call 1};
+  \node[uni] (u3) at (7.2,1.25) {union, call 2};
+  \node[uni] (u4) at (3.6,2.5) {union, call 3};
+  \foreach \a/\b in {g1/u1,g2/u2,g3/u3,u1/u4,u2/u4,u3/u4} \draw[lnk] (\a) -- (\b);
+  \node[right,align=left,font=\sffamily\footnotesize] at (9.0,1.25) {round 1: within $4\tol$};
+  \node[right,align=left,font=\sffamily\footnotesize] at (9.0,2.5) {round 2: within $8\tol = 4L\tol$};
+  \node[right,align=left,font=\sffamily\footnotesize] at (9.0,0) {$d = 40$ distinct regions};
+\end{tikzpicture}
+\caption{The rounds of \code{materialAbove} for $d = 40$ distinct regions, so $L = \lceil\log_{16} 40\rceil = 2$.
+The boxes in the region colour are the groups of selected regions. Each box in the band colour is one planar union,
+with the index of its call, which is the \code{operation} of its nested report. Round 1 unites the three groups;
+round 2 unites the three results. Each round moves a boundary by at most $4\tol$ from the curves of its inputs, so
+the result is within $4L\tol = 8\tol$ of the selected regions' curves.}
+\label{fig:ch16-materialabove-rounds}
+\src{\tname{t_manual3d_solids}, \code{roundsFigure}; \file{src/layered/layered.cpp}}
+\end{figure}
+
+The result has the status \code{Repaired} when the status of a selected region is \code{Repaired}, or when a planar
+union repaired its input. Each planar report is kept in \code{nested}, with \code{slab} $-1$ and the index of the
+planar call, in order, as \code{operation}. The failures are these, each with no value:
+
+\begin{description}
+  \item[\code{InvalidInput}, \code{NonFinite} or \code{OutsideDomain}] The level, or a caller \code{eps}, is outside
+    the domain, or the XY box of the selected regions leaves the 3D domain.
+  \item[\code{InvalidInput}, \code{PlanarDomain}] A region that enters a planar union is outside the planar domain.
+    \code{slab} is the index of the first selected slab that holds that region, and \code{operation} is $-1$.
+  \item[\code{NumericFailure}, \code{NestedFallback} or \code{NestedInvalidInput}] A planar union fell back, or
+    refused its input after the domain check. The geometry of that union is not used.
+  \item[\code{ResourceLimit}] More selected slabs than \code{limits.slabs}, or more bytes than \code{limits.bytes}.
+    The bytes are \code{sizeof(Contour)} per contour and \code{sizeof(Vertex)} per vertex of the distinct selected
+    regions, checked before any planar work, and of the union, checked after it.
+\end{description}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Region> airAbove(const LayeredSolid& solid, double z, const Region& window,
+                         const Options3& opt = Options3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{airAbove(solid, z, window)} is \code{window} minus \code{materialAbove(z)}: the part of a window of your own,
+in the frame's $(x, y)$, that has no material at level $z$ or higher. Where nothing lies above $z$, the result is
+\code{window} bit for bit. Otherwise it is one more planar difference, so every boundary point is within
+$4(L + 1)\tol$ of the curves of the window and of the selected regions. An empty window gives an empty region with
+\code{Ok}. The window must be inside the planar domain (\code{InvalidInput}, \code{OutsideDomain}), and its status
+must be \code{Ok} or \code{Repaired} (\code{InvalidInput}, \code{UnusableRegion}). The tolerance comes from the XY
+box of the window and the selected regions. The failures of \code{materialAbove} apply, with the same \code{slab}
+and \code{operation}. The caps of \code{materialAbove} apply, and \code{limits.bytes} also
+caps the window and the result. The difference is the last planar call, and its report is the last in \code{nested}.
+
+\begin{warning}
+\code{sectionAt} is not \code{materialAbove}. A tool that goes down to a level must clear \code{materialAbove} of that
+level, not \code{sectionAt}. In a gap, \code{sectionAt} is empty, but material above the gap is still there. A tool
+placed by \code{sectionAt} goes down through that material and gouges the part. Use \code{materialAbove} for the
+material that a tool must not touch, and \code{airAbove} for the space where it can go (V16.2, V24.5).
+\end{warning}
+
+\subsection{Worked example: separated slabs}
+
+Example~\ref{lst:ch16-separated} extrudes a square of 10 by 10 over $[0, 3)$. It then removes all material over
+$[1, 2)$ with \code{removePrism} (chapter~\ref{ch:3d-cuts}), which leaves two slabs with a gap between them. It is the
+fixture of checks V16.2 of \tname{t_layered} and V24.5 of \tname{r_release3}.
+
+\begin{lstlisting}[caption={Sections against the material above a level},label={lst:ch16-separated}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    const Region square = makeRegion(rect(-5, -5, 5, 5));
+    Result3<LayeredSolid> made = extrude(square, 0, 3);
+    if (!made.hasValue()) return 1;
+    LayeredSolid solid = *made.value;
+    // Remove all material over [1, 2): the slabs [0, 1) and [2, 3) stay.
+    const Region all = makeRegion(rect(-10, -10, 10, 10));
+    if (!removePrism(solid, all, 1, 2).hasValue()) return 1;
+    for (const Slab3& s : solid.slabs())
+        std::printf("slab [%.17g, %.17g): area %.17g\n", s.zLow, s.zHigh,
+                    s.region.area());
+
+    Result3<Region> at = sectionAt(solid, 1.5);
+    Result3<Region> above = materialAbove(solid, 1.5);
+    Result3<Region> air = airAbove(solid, 1.5, makeRegion(rect(-20, -20, 20, 20)));
+    if (!at.hasValue() || !above.hasValue() || !air.hasValue()) return 1;
+    std::printf("sectionAt(1.5): area %.17g\n", at.value->area());
+    std::printf("materialAbove(1.5): area %.17g, equal to the square: %s\n",
+                above.value->area(),
+                equalRegions(*above.value, square) ? "yes" : "no");
+    std::printf("airAbove(1.5): area %.17g, %zu contours\n", air.value->area(),
+                air.value->size());
+
+    const double levels[2] = {1, 3};
+    for (double z : levels) {
+        Result3<Region> a = sectionAt(solid, z);
+        Result3<Region> b = sectionBelow(solid, z);
+        if (!a.hasValue() || !b.hasValue()) return 1;
+        std::printf("z = %.17g: sectionAt %.17g, sectionBelow %.17g\n", z,
+                    a.value->area(), b.value->area());
+    }
+    Result3<double> v = volume(solid);
+    if (!v.hasValue()) return 1;
+    std::printf("volume %.17g, tolerance %.17g\n", *v.value, v.tolerance.length);
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output separated
+\begin{lstlisting}[language=console]
+slab [0, 1): area 100
+slab [2, 3): area 100
+sectionAt(1.5): area 0
+materialAbove(1.5): area 100, equal to the square: yes
+airAbove(1.5): area 1500, 2 contours
+z = 1: sectionAt 0, sectionBelow 100
+z = 3: sectionAt 0, sectionBelow 100
+volume 200, tolerance 0
+\end{lstlisting}
+
+At 1.5 the section is empty, but the slab $[2, 3)$ is above it: \code{materialAbove(1.5)} is the square, bit for bit,
+because only one distinct region is selected. The air in the window of 40 by 40 is the window with a square hole,
+$1600 - 100 = 1500$, in two contours. At 1 the floor of the gap belongs to the gap, so \code{sectionAt(1)} is empty and
+\code{sectionBelow(1)} is the material of the floor. At 3, the top, the section is empty and \code{sectionBelow(3)} is
+the top face. All the values are exact integers, so the program prints them in full. Figure~\ref{fig:ch16-separated}
+draws the solid and the three regions at 1.5.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small]
+  % The solid of example 16.2: the square (-5, -5)-(5, 5) over [0, 1) and [2, 3). Side view: x by 0.1 cm, z by
+  % 0.7 cm. The level 1.5 is dashed. A cutter of radius 2 (x -2 to 2) goes down to 1.5 and crosses [2, 3). Plan
+  % views of the window (-20, -20)-(20, 20) at 0.05 cm per unit, centred at the height of the level 1.5:
+  % sectionAt(1.5) empty (the square's outline only), materialAbove(1.5) the square (area 100), airAbove(1.5,
+  % window) the window minus the square (area 1500, two contours). separatedFigure() of t_manual3d_solids checks
+  % the air: two contours, the second a hole of area 100.
+  \begin{scope}[x=0.1cm,y=0.7cm]
+    \filldraw[region] (-5,0) rectangle (5,1);
+    \filldraw[region] (-5,2) rectangle (5,3);
+    \draw[constr] (-5,1) rectangle (5,2);
+    \draw[constr] (-12,1.5) -- (12,1.5);
+    \node[left,font=\sffamily\footnotesize] at (-12,1.5) {$z = 1.5$};
+    \foreach \z in {0,1,2,3} \node[right,font=\sffamily\footnotesize] at (5.5,\z) {\z};
+    \draw[openpath] (-2,4.4) -- (-2,1.5) -- (2,1.5) -- (2,4.4);
+    \draw[-{Stealth[length=2.4mm]},draw=amber,line width=1.2pt] (-11,3.9) -- (-2.6,2.6);
+    \node[above,font=\sffamily\footnotesize,text=amber] at (-11,3.9) {meets $[2, 3)$};
+  \end{scope}
+  % Plan views.
+  \begin{scope}[shift={(3.4,1.05)},x=0.05cm,y=0.05cm]
+    \draw[construct,line width=0.4pt] (-20,-20) rectangle (20,20);
+    \draw[muted,line width=0.6pt,dashed] (-5,-5) rectangle (5,5);
+    \node[below,align=center,font=\sffamily\footnotesize] at (0,-21) {\code{sectionAt}\\ area 0};
+  \end{scope}
+  \begin{scope}[shift={(6.0,1.05)},x=0.05cm,y=0.05cm]
+    \draw[construct,line width=0.4pt] (-20,-20) rectangle (20,20);
+    \filldraw[region] (-5,-5) rectangle (5,5);
+    \node[below,align=center,font=\sffamily\footnotesize] at (0,-21) {\code{materialAbove}\\ area 100};
+  \end{scope}
+  \begin{scope}[shift={(8.6,1.05)},x=0.05cm,y=0.05cm]
+    \filldraw[region,even odd rule] (-20,-20) rectangle (20,20) (-5,-5) rectangle (5,5);
+    \node[below,align=center,font=\sffamily\footnotesize] at (0,-21) {\code{airAbove}\\ area 1500};
+  \end{scope}
+\end{tikzpicture}
+\caption{The sections of example~\ref{lst:ch16-separated} against the material above a level. Left: a side view of the
+slabs $[0, 1)$ and $[2, 3)$ in the region colour, the removed interval $[1, 2)$ dashed, and the level 1.5 dashed. The
+amber outline is a cutter that goes down to 1.5. It meets the upper slab (amber arrow). Right: plan views at 1.5 in
+the window of 40 by 40 (thin grey outline). \code{sectionAt(1.5)} is empty; the dashed outline only marks where the
+square is. \code{materialAbove(1.5)} is the square. \code{airAbove(1.5, window)} is the window with a square hole,
+area 1500.}
+\label{fig:ch16-separated}
+\src{\tname{t_manual3d_solids}, \code{separatedFigure}}
+\end{figure}
+
+\subsection{What the material above guarantees}
+
+V16.2 is the result of example~\ref{lst:ch16-separated}. V16.3 and V16.4: one distinct region comes back bit for bit;
+otherwise every point farther than $4\tol$ from the selected regions' curves is classified exactly, and every boundary
+point is within $4\tol$ of one of them; \code{airAbove} holds the same against \code{window} minus the selection with
+$8\tol$. V16.5 extends this to $d > 16$ with $4L\tol$ and $4(L + 1)\tol$. \tname{t_layered} classified 60 random
+points at four random levels of each random solid, and 16 boundary points of each contour: 0 wrong. The worst boundary
+point of \code{airAbove} was $0.0857\tol$ from a curve, 0.0107 of its bound (V16.4). Check V16.5 united up to 400
+distinct regions ($L = 3$) and found every boundary point below $10^{-6}$ of its bound.
+
+% =====================================================================================================================
+\section{Volume}\label{sec:ch16-volume}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<double> volume(const LayeredSolid& solid);
+\end{lstlisting}
+
+\code{volume} sums the slabs. For each slab it takes the stored area $A_i$ of the region (\code{Region::area}) and
+forms $A_i z_{\mathrm{high},i} - A_i z_{\mathrm{low},i}$ as two exact products. It sums all the products exactly and
+rounds the sum once, to the nearest double, ties to even. A result below $2^{-1022}$ is rounded in the same way. Thus
+the volume is within
+\begin{equation}
+\abs{\mathrm{volume} - \textstyle\sum_i A_i\,(z_{\mathrm{high},i} - z_{\mathrm{low},i})} \le u\,\abs{V} + 2^{-1075}
+\label{eq:ch16-volume}
+\end{equation}
+of the exact sum of the stored terms (V17). Each stored area carries the error of G11 (equation~\eqref{eq:ch05-g11}),
+times the thickness of its slab. Against the exact geometry, with $A_i^*$ the exact area and $S_i$ the arc terms of
+G11, the bound is
+$\sum_i t_i \bigl(10^{-13}(\abs{A_i^*} + S_i) + 2^{-1075}\bigr) + u\abs{V} + 2^{-1075}$, with $t_i$ the thickness.
+A prism of an integer rectangle with integer levels has its volume exactly: 200 in example~\ref{lst:ch16-separated}.
+
+\code{volume} always returns \code{Ok}; the empty solid has the volume 0 (V27). Like \code{sectionAt} and
+\code{sectionBelow}, it makes no planar decision and reports no tolerance: \code{tolerance} is 0.
+
+Check V17 of \tname{t_layered} compares the sum with a big-integer sum of its own. The worst case used 0.9999 of
+$u\abs{V} + 2^{-1075}$, because correct rounding reaches half a unit, and 0.0002 of the bound against the exact
+geometry. Check V17.2 tests $V(A \cup B) + V(A \cap B) = V(A) + V(B)$ on random pairs: the largest difference was
+\num{1.7e-13}, below $10^{-7}$ of its bound.
+
+% =====================================================================================================================
+\section{Booleans of Solids}\label{sec:ch16-booleans}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<LayeredSolid> boolean(BoolOp op, const LayeredSolid& a, const LayeredSolid& b,
+                              const Options3& opt = Options3(), const Limits3& limits = Limits3());
+Result3<LayeredSolid> unite(const LayeredSolid& a, const LayeredSolid& b,
+                            const Options3& opt = Options3(), const Limits3& limits = Limits3());
+Result3<LayeredSolid> intersect(const LayeredSolid& a, const LayeredSolid& b,
+                                const Options3& opt = Options3(), const Limits3& limits = Limits3());
+Result3<LayeredSolid> subtract(const LayeredSolid& a, const LayeredSolid& b,
+                               const Options3& opt = Options3(), const Limits3& limits = Limits3());
+Result3<LayeredSolid> exclusiveOr(const LayeredSolid& a, const LayeredSolid& b,
+                                  const Options3& opt = Options3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+A Boolean of two solids works on the common refinement of their levels. The refinement is every level of both
+operands, sorted, with equal doubles once. Interval $k$ runs from level $k$ to level $k + 1$. Over each interval, each
+operand is either one of its slabs or nothing. The Boolean decides each interval in one of two ways:
+
+\begin{description}
+  \item[Algebraically] When one side is empty, or when the two regions are equal (\code{equalRegions}),
+    table~\ref{tab:ch16-algebra} gives the result. No planar call runs, and a region is taken bit for bit.
+  \item[By a planar Boolean] Otherwise the planar Boolean of the two regions (section~\ref{sec:ch07-booleans}) runs
+    with the tolerance of the operation. Its report is kept in \code{nested} with \code{slab} the index of the
+    interval. A \code{Fallback} or \code{InvalidInput} report is refused before its region is used.
+\end{description}
+
+\begin{table}[htbp]
+\centering
+\caption{The intervals that a Boolean decides without a planar call}
+\label{tab:ch16-algebra}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.2cm}LLL@{}}
+\toprule
+\textbf{Operation} & \textbf{Only $A$ has material} & \textbf{Only $B$ has material} & \textbf{Equal regions} \\
+\midrule
+\code{unite} & $A$'s region & $B$'s region & the region \\
+\code{intersect} & nothing & nothing & the region \\
+\code{subtract} ($A - B$) & $A$'s region & nothing & nothing \\
+\code{exclusiveOr} & $A$'s region & $B$'s region & nothing \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/layered\_solid.h}; \file{src/layered/layered.cpp}}
+\end{table}
+
+The Boolean drops empty results and merges touching slabs with equal regions of the same status. The result is
+regularised: it has no empty slab and no slab of zero thickness, and a shared face or a shared edge, a contact of zero
+volume, leaves nothing. Two blocks that share a side face intersect in nothing, and their union is one slab with one
+contour (example~\ref{lst:ch16-booleans}).
+
+The tolerance of a Boolean comes from the XY box of all the regions of both operands, or from
+\code{Options3::eps}. Levels do not enter it. The failures are these, each with no value:
+
+\begin{description}
+  \item[\code{InvalidInput}, \code{FrameMismatch}] The operands are in different frames. An empty solid has a frame
+    too, so an empty operand in another frame is refused as well. This check comes first.
+  \item[\code{InvalidInput}, \code{NonFinite} or \code{OutsideDomain}] A caller \code{eps} is outside the domain, or
+    the XY box of the operands leaves the 3D domain.
+  \item[\code{InvalidInput}, \code{PlanarDomain}] A region of an interval that needs a planar call is outside the
+    planar domain. \code{slab} is the interval.
+  \item[\code{NumericFailure}, \code{NestedFallback} or \code{NestedInvalidInput}] A planar Boolean fell back, or
+    refused its input after the domain check. \code{slab} is the interval.
+  \item[\code{ResourceLimit}] The result needs more slabs than \code{limits.slabs}, checked before a slab is stored,
+    or more bytes than \code{limits.bytes} (\code{storedBytes} of the temporary result), checked after each slab is
+    stored. The temporary result can exceed the byte cap by one slab; a published result never does. \code{slab} is
+    the interval, and the reason is \code{None}.
+\end{description}
+
+The slab index of a failure is always an interval of the refinement, not a slab of an operand. The reports of the
+intervals before the failure, and the report of the failing interval, stay in \code{nested}.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,x=0.13cm,y=0.18cm]
+  % Example 16.3: A = (0, 0)-(10, 10) over [0, 10) and B = (5, 5)-(15, 15) over [5, 15). Side view (x against z) of
+  % A (region colour) and B (teal outline, band fill). The refinement levels 0, 5, 10, 15 are dashed. The four
+  % results as stacks of slabs, with the areas that the program prints: unite 100, 175, 100; intersect 25 on
+  % [5, 10); subtract 100, 75; exclusiveOr 100, 150, 100.
+  \foreach \z in {0,5,10,15} {
+    \draw[constr] (-3,\z) -- (76,\z);
+    \node[left,font=\sffamily\footnotesize] at (-3,\z) {\z};
+  }
+  \filldraw[region] (0,0) rectangle (10,10);
+  \filldraw[draw=offsetline,fill=bandfill,fill opacity=0.7,line width=1.0pt] (5,5) rectangle (15,15);
+  \node[font=\sffamily\footnotesize] at (2.5,2.5) {$A$};
+  \node[font=\sffamily\footnotesize] at (12.5,12.5) {$B$};
+  \node[below,font=\sffamily\footnotesize] at (7.5,-1.5) {$A$ and $B$};
+  \foreach \x/\name/\vol/\slabs in {
+      22/unite/1875/{0/5/100,5/10/175,10/15/100},
+      36/intersect/125/{5/10/25},
+      50/subtract/875/{0/5/100,5/10/75},
+      64/exclusiveOr/1750/{0/5/100,5/10/150,10/15/100}} {
+    \foreach \lo/\hi/\a in \slabs {
+      \filldraw[region] (\x,\lo) rectangle (\x+10,\hi);
+      \node[font=\sffamily\footnotesize] at (\x+5,{(\lo+\hi)/2}) {\a};
+    }
+    \node[below,align=center,font=\sffamily\footnotesize] at (\x+5,-1.5) {\code{\name}\\ $V = \vol$};
+  }
+\end{tikzpicture}
+\caption{The common refinement of example~\ref{lst:ch16-booleans}. Left: a side view of $A$, the square of 10 over
+$[0, 10)$ in the region colour, and $B$, the square of 10 moved by $(5, 5)$ over $[5, 15)$, with a teal outline. The
+dashed lines are the levels of the refinement: 0, 5, 10 and 15. Right: the four results as stacks of slabs in the
+region colour, each with the area of its region and the volume $V$ under it. Only the interval $[5, 10)$, where both
+operands have material, needs a planar call.}
+\label{fig:ch16-refinement}
+\src{\tname{t_manual3d_solids}, example~\ref{lst:ch16-booleans}}
+\end{figure}
+
+\subsection{Worked example: Booleans of two offset blocks}
+
+Example~\ref{lst:ch16-booleans} combines the block $A$, a square of 10 over $[0, 10)$, with the block $B$, a square
+of 10 moved by $(5, 5)$ over $[5, 15)$. The refinement levels are 0, 5, 10 and 15 (figure~\ref{fig:ch16-refinement}).
+Then it combines $A$ with $C$, a block that touches $A$ on a side face, and with $D$, a copy of $A$ in the frame of
+example~\ref{lst:ch14-lift}.
+
+\begin{lstlisting}[caption={Booleans of two offset blocks},label={lst:ch16-booleans}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+namespace {
+void show(const char* name, const Result3<LayeredSolid>& r)
+{
+    if (!r.hasValue()) {
+        std::printf("%s: %s, '%s'\n", name, statusText(r.status),
+                    reasonText(r.reason));
+        return;
+    }
+    std::printf("%s: slabs %zu, volume %.17g\n", name, r.value->size(),
+                *volume(*r.value).value);
+    for (const Slab3& s : r.value->slabs())
+        std::printf("  [%.17g, %.17g) area %.17g, contours %zu\n", s.zLow, s.zHigh,
+                    s.region.area(), s.region.size());
+}
+} // namespace
+
+int main()
+{
+    Result3<LayeredSolid> a = extrude(makeRegion(rect(0, 0, 10, 10)), 0, 10);
+    Result3<LayeredSolid> b = extrude(makeRegion(rect(5, 5, 15, 15)), 5, 15);
+    Result3<LayeredSolid> c = extrude(makeRegion(rect(10, 0, 20, 10)), 0, 10);
+    Result3<Frame3> f =
+        makeFrame(Point3{100, 0, 50}, Vector3{0, 0, 1}, Vector3{1, 1, 0});
+    if (!a.hasValue() || !b.hasValue() || !c.hasValue() || !f.hasValue()) return 1;
+    Result3<LayeredSolid> d =
+        extrude(makeRegion(rect(0, 0, 10, 10)), 0, 10, *f.value);
+    if (!d.hasValue()) return 1;
+
+    show("unite(A, B)", unite(*a.value, *b.value));
+    show("intersect(A, B)", intersect(*a.value, *b.value));
+    show("subtract(A, B)", subtract(*a.value, *b.value));
+    show("exclusiveOr(A, B)", exclusiveOr(*a.value, *b.value));
+    show("intersect(A, C)", intersect(*a.value, *c.value));   // a shared face
+    show("unite(A, C)", unite(*a.value, *c.value));
+    show("unite(A, D)", unite(*a.value, *d.value));           // another frame
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output booleans
+\begin{lstlisting}[language=console]
+unite(A, B): slabs 3, volume 1875
+  [0, 5) area 100, contours 1
+  [5, 10) area 175, contours 1
+  [10, 15) area 100, contours 1
+intersect(A, B): slabs 1, volume 125
+  [5, 10) area 25, contours 1
+subtract(A, B): slabs 2, volume 875
+  [0, 5) area 100, contours 1
+  [5, 10) area 75, contours 1
+exclusiveOr(A, B): slabs 3, volume 1750
+  [0, 5) area 100, contours 1
+  [5, 10) area 150, contours 2
+  [10, 15) area 100, contours 1
+intersect(A, C): slabs 0, volume 0
+unite(A, C): slabs 1, volume 2000
+  [0, 10) area 200, contours 1
+unite(A, D): InvalidInput, 'operands in different frames'
+\end{lstlisting}
+
+The intervals $[0, 5)$ and $[10, 15)$ have one operand only, so each result there is that operand's square, bit for
+bit. In $[5, 10)$ the exclusive or has two L-shaped contours of 75 each, which touch at the corners $(10, 5)$ and
+$(5, 10)$. $A$ and $C$ share the face $x = 10$: their intersection is empty with \code{Ok}, and their union is one
+slab with one contour of 20 by 10. $D$ is in another frame, so the union is refused (V27).
+
+\subsection{What the Booleans guarantee}
+
+V18: at every level, every point farther than $4\tol$ from the operands' curves at that level has the Boolean of the
+operands' memberships. Every boundary point of a result slab is within $4\tol$ of an operand curve at its level. The
+result is regularised, and empty operands and equal regions are decided algebraically, bit for bit. Checks V18.1 to
+V18.3 of \tname{t_layered} test 15 fixed pairs under all four operations and \num{10000} random pairs for each long
+part, with points at random and just beyond $4\tol$ of the curves on both sides. They found 0 wrong in about 6.1
+million classified points for each long part. The worst boundary point used $4.8\times10^{-7}$ of the bound. The
+closed-form volumes were exact, and the pair at scales $2^{-250}$ to $2^{-196}$ gave 0 wrong.
+
+% =====================================================================================================================
+\section{In Place with the Strong Guarantee}\label{sec:ch16-apply}
+
+% listing: header camclip/layered_solid.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<std::size_t> applyBoolean(LayeredSolid& solid, BoolOp op, const LayeredSolid& other,
+                                  const Options3& opt = Options3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{applyBoolean} sets \code{solid} to \code{op(solid, other)}. It builds the result whole in a temporary. It swaps
+the result into \code{solid} only after every interval has passed. The swap does not allocate, so nothing can fail
+after it. On any failure, \code{std::bad\_alloc} included, \code{solid} is unchanged bit for bit. The failures are
+those of the Boolean, with the same \code{slab}, \code{reason} and nested reports. The value is the slab count of the
+published solid. The cuts of chapter~\ref{ch:3d-cuts} use the same transaction.
+
+\subsection{Worked example: the strong guarantee}
+
+Example~\ref{lst:ch16-apply} unites $A$ and $B$ of example~\ref{lst:ch16-booleans} in place, first with a cap of 2
+slabs and then with a cap of 3.
+
+\begin{lstlisting}[caption={A Boolean in place under a cap},label={lst:ch16-apply}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    Result3<LayeredSolid> a = extrude(makeRegion(rect(0, 0, 10, 10)), 0, 10);
+    Result3<LayeredSolid> b = extrude(makeRegion(rect(5, 5, 15, 15)), 5, 15);
+    if (!a.hasValue() || !b.hasValue()) return 1;
+    LayeredSolid solid = *a.value;
+    const LayeredSolid copy = solid;
+
+    Limits3 limits;
+    limits.slabs = 2;   // the union needs 3 slabs
+    Result3<std::size_t> r =
+        applyBoolean(solid, BoolOp::Union, *b.value, Options3(), limits);
+    std::printf("slabs = 2: %s, slab %d, reason '%s', planar reports %zu\n",
+                statusText(r.status), static_cast<int>(r.slab), reasonText(r.reason),
+                r.nested.size());
+    std::printf("  solid unchanged: %s\n", solid == copy ? "yes" : "no");
+
+    limits.slabs = 3;
+    r = applyBoolean(solid, BoolOp::Union, *b.value, Options3(), limits);
+    if (!r.hasValue()) return 1;
+    std::printf("slabs = 3: %s, value %zu, volume %.17g\n", statusText(r.status),
+                *r.value, *volume(solid).value);
+    std::printf("  solid unchanged: %s\n", solid == copy ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output apply
+\begin{lstlisting}[language=console]
+slabs = 2: ResourceLimit, slab 2, reason 'none', planar reports 1
+  solid unchanged: yes
+slabs = 3: Ok, value 3, volume 1875
+  solid unchanged: no
+\end{lstlisting}
+
+The third slab of the union is the interval $[10, 15)$, interval 2 of the refinement, so the cap refuses it there. The
+planar report of interval 1 is kept. The solid is unchanged. With a cap of 3 the union is published, and the solid
+holds the three slabs of example~\ref{lst:ch16-booleans}.
+
+\subsection{What the transaction guarantees}
+
+V19: a failure in any interval, in a planar call or in an interval decided algebraically, publishes nothing, names
+the interval, and keeps the reports before it and its own. \code{applyBoolean} leaves the solid unchanged bit for bit,
+also after a \code{std::bad\_alloc} in a middle interval. A \code{Repaired} planar report gives the result with the
+status \code{Repaired}. Caps refuse one below the result's count and accept the count itself. Check V19 of
+\tname{t_layered} injects these faults through a per-thread test hook: 60 injections in the Booleans, and 24 in
+\code{materialAbove} and \code{airAbove} (V19.5), where an injected \code{std::bad\_alloc} propagates to the caller. It
+found 0 wrong.
+
+% =====================================================================================================================
+\section{Accuracy}\label{sec:ch16-accuracy}
+
+Table~\ref{tab:ch16-guarantees} gives the guarantees of \file{layered\_solid.h} and the worst cases that the tests
+measured. Section~\ref{sec:ch18-cases} gives the cases and the platforms. $\tol$ is the length tolerance of the operation: $2^{-29}$ for the
+random solids of the test, whose XY box is about 10 units.
+
+{\small
+\begin{longtable}{@{}P{0.8cm}P{4.6cm}P{2.6cm}P{3.0cm}P{2.9cm}@{}}
+\caption{Guarantees of layered solids and their measured worst cases}\label{tab:ch16-guarantees}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound (kind)} & \textbf{Check} & \textbf{Measured worst} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound (kind)} & \textbf{Check} & \textbf{Measured worst} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V15 & Slab invariants of every solid; empty regions dropped; touching equal regions of one status merged; levels one
+  ulp apart kept; every level of a result a level of an operand & exact & V15.1, V15.2,
+  V15.3 & 0 wrong \\
+V16 & Sections by the half-open rule, bit for bit; \code{materialAbove} within $4L\tol$; \code{airAbove} within
+  $4(L + 1)\tol$ & selection exact; derived (G3 per round) & V16.1 to V16.5 & 0 wrong; boundary 0.0107 of the bound
+  (V16.4) \\
+V17 & Volume: the exact sum rounded once & $u\abs{V} + 2^{-1075}$, plus G11 per area (derived) & V17.1 to V17.3 &
+  sum 0.9999 (correct rounding); geometry 0.0002 \\
+V18 & Booleans: exact membership farther than $4\tol$; boundaries within $4\tol$; regularised; algebraic cases bit for
+  bit & derived (G3, one planar operation per interval) & V18.1 to V18.3 & 0 wrong; boundary
+  $4.8\times10^{-7}$ \\
+V19 & Transactions: a failure publishes nothing and names the interval; caps exact & exact & V19.1 to V19.5 &
+  0 wrong \\
+V26 & Determinism: the same bits twice and from eight threads at once & exact & V26 (8 threads, 12 pairs) &
+  0 differing \\
+V27 & An invalid request has no value; a valid empty result is \code{Ok} & exact & V27 & 0 wrong \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md}, section 5.3; \tname{t_layered}}
+
+% =====================================================================================================================
+\section{Cost and Limits}\label{sec:ch16-cost}
+
+\subsection{Cost}
+
+\begin{itemize}
+  \item \code{sectionAt} and \code{sectionBelow} cost a binary search and one region copy.
+  \item \code{volume} costs one pass over the slabs and one exact sum.
+  \item A Boolean costs one planar operation for each interval where both operands have material and their regions
+    are not equal. The other intervals cost a copy.
+  \item \code{materialAbove} grows with the number of distinct regions above the level and with their arrangement.
+    \code{airAbove} costs one more planar difference.
+\end{itemize}
+
+On one core of an Intel Core i9-14900T (Windows 11, MinGW-w64 GCC 13.1, Release), \tname{t_layered} measured these
+times without a cache. On a solid of 64 slabs over nine distinct regions, \code{sectionAt} took 0.07 to
+\SI{0.09}{\micro\second}, \code{materialAbove} 2.4 to 3.5~ms and \code{volume} 37 to \SI{56}{\micro\second}. On a
+stepped pocket of $n$ distinct rectangles, \code{materialAbove} took 8.7~ms at 256 slabs, 43~ms at 1024 and 228~ms at
+4096. One planar union of all the rectangles took 0.13~s, 7.1~s and 498~s: about the cube of the count. The solid
+keeps no cache. When your program queries one level many times, keep the region that the first query gives.
+
+\subsection{Limits}
+
+\begin{itemize}
+  \item The byte cap counts the stored slabs, and the inputs and results of a query. It does not count the memory of
+    the planar work. A planar operation allocates what its inputs need.
+  \item A solid holds flat floors only. A sloped floor, a ball-end finish or a draft cannot be held exactly. An
+    approximation must be an inner bound that you prove, applied as prisms (chapter~\ref{ch:3d-guarantees}).
+  \item All operands of a Boolean must be in one frame. Transform your stock into the setup frame of the work.
+\end{itemize}
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch16-summary}
+
+A layered solid is a sorted list of half-open slabs in one frame. A point at level $z$ belongs to the slab with
+$z_\mathrm{low} \le z < z_\mathrm{high}$, so a floor belongs to the slab above it and the top to no slab. Levels are
+never computed. Sections are exact copies. \code{materialAbove} is the material that a tool going down to a level
+must clear, and \code{sectionAt} is not. The volume is an exact sum rounded once. The Booleans work interval by
+interval, regularise their results, and publish nothing on a failure.
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}
+\label{tab:ch16-summary}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.2cm}LP{4.4cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+V15 & Slab invariants; merging of equal touching regions only; levels never computed & exact \\
+V16 & \code{sectionAt} and \code{sectionBelow} bit for bit; \code{materialAbove}; \code{airAbove} & exact; $4L\tol$;
+  $4(L + 1)\tol$ \\
+V17 & \code{volume} & $u\abs{V} + 2^{-1075}$ of the exact sum, plus G11 \\
+V18 & Booleans of solids, regularised & exact farther than $4\tol$ \\
+V19 & Transactions and caps & exact \\
+V26 & Determinism and threads & exact \\
+V27 & Invalid requests against valid empty results & exact \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md}, section 5.3}
+\end{table}

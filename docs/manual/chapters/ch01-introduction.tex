@@ -1,0 +1,932 @@
+\chapter{Introduction}\label{ch:intro}
+
+This chapter tells what CamClip is and why it exists. It gives the guarantees that CamClip makes, the scope of
+version~1, and its open limits. It also tells how this manual is arranged and which conventions it
+uses.
+
+% =========================================================================
+\section{What CamClip Is}\label{sec:ch01-what}
+
+CamClip is a C++17 library for plane geometry in computer-aided manufacturing (CAM), with opt-in 3D geometry for
+tool paths and stock. In CamClip, a planar path is a
+sequence of straight segments and circular-arc segments. The path stays in that form through every operation. The
+operations take lines and arcs, and they return lines and arcs.
+
+CamClip gives these operations:
+
+\begin{itemize}
+  \item \textbf{Booleans.} Union, intersection, difference, and exclusive or, with the non-zero, even-odd,
+        positive, and negative fill rules.
+  \item \textbf{Offsets.} Offsets of regions inward and outward, with round, miter, and square joins. Open paths
+        widened with round ends. A band around a closed path. A one-sided offset of an open path. The rings of a
+        pocket.
+  \item \textbf{Clipping.} Open paths clipped against a region, for example tool moves against stock.
+  \item \textbf{Sweeps.} The Minkowski sum of a region and a path of lines and arcs: the area that a tool shape
+        covers when it moves along the path.
+  \item \textbf{Measure and query.} Area, length, bounds, point location, nearest point, distances, and the
+        containment tree of a set of loops.
+  \item \textbf{Polylines.} Flatten a path to chords, fit lines and arcs to a polyline, and simplify a path.
+\end{itemize}
+
+The opt-in 3D geometry gives:
+
+\begin{itemize}
+  \item \textbf{Frames and transforms.} Frames and rigid transforms, with exact predicates: the side of a point
+        against a plane, parallel vectors, the handedness of three axes, and the relation of two planes
+        or of a line and a plane (chapter~\ref{ch:3d-frames}).
+  \item \textbf{3D paths.} Paths of lines, circular arcs, and constant-pitch helices. The number of whole turns
+        of an arc or a helix is explicit. A split and a join are exact: a join of the two pieces of a split gives
+        the original segment bit for bit. A contact with a plane is exact, or for an oblique helix bracketed with a
+        stated bound (chapter~\ref{ch:3d-paths}).
+  \item \textbf{Layered solids.} Prismatic solids made of half-open slabs $[z_{\mathrm{low}}, z_{\mathrm{high}})$.
+        The section of each slab is a planar region. The solid gives sections, the material above a level,
+        volumes, and regularized booleans (chapter~\ref{ch:3d-solids}).
+  \item \textbf{Cuts.} The stock that a vertical flat-ended cutter removes along moves at a constant level and
+        along plunges. \code{cutStock} applies the cutting moves of a path to the stock as one transaction
+        (chapter~\ref{ch:3d-cuts}).
+\end{itemize}
+
+The 3D geometry uses the planar library inside each slab, so an arc stays an arc in 3D. It has its own result
+type, \code{Result3}, and its own guarantees, V1 to V28 (chapter~\ref{ch:3d-guarantees}). The 3D headers are
+separate: a program that includes only \file{camclip.h} sees none of the 3D names and runs none of the 3D code
+(section~\ref{sec:ch02-3d}).
+
+The library has these properties:
+
+\begin{itemize}
+  \item It uses the C++ standard library only. It has no other dependency.
+  \item The interface uses double-precision numbers in the units of the caller. The namespace is \code{camclip}.
+  \item The library is static. The license is the MIT License.
+  \item A region is a tree of outer loops, holes, and islands. Its orientation, contour order, and start vertex
+        are documented, and they depend only on the geometry of the result.
+  \item Each result carries a status. A failure is never silent.
+\end{itemize}
+
+CamClip is made to replace Clipper2 in 2D CAM programs for mills and lathes. Chapter~\ref{ch:migration} maps each
+Clipper2 call of such a program to its CamClip call.
+
+% =========================================================================
+\section{Why CamClip Exists}\label{sec:ch01-why}
+
+Clipper2 is a polygon library. It has no arcs. A CAM program that uses it flattens each arc to chords before a
+call, and fits arcs to the result again for the G-code. Four properties of Clipper2 2.0.1 matter in this use. Each
+is described below, with the answer that CamClip gives.
+
+\subsection{The Arc Tolerance of \code{InflatePaths} Has a Hidden Unit}\label{sec:ch01-arctol}
+
+\code{InflatePaths} offsets a set of paths. Its parameter \code{arc\_tolerance} is the largest distance between a
+chord of a round join and the true arc. For \code{PathsD}, Clipper2 scales this value by $10^{\text{precision}}$
+itself, and then clamps it to $\min(\abs{\delta}, \text{arc\_tolerance})$. A caller that scales it as well, as the
+integer interface requires, gets a tolerance $10^4$ times too large in millimeters and $10^5$ times in inches. The
+round joins then have a chord error of up to the whole offset: a few segments that cut far inside the tool radius.
+
+Nothing fails in such a call. Only a test of the form ``the tool center is never closer than $R$'' finds the error.
+
+\textbf{CamClip:} An offset call has no arc tolerance. A round join is one true arc about the source vertex. Thus
+no parameter exists whose unit can change.
+
+\subsection{\code{PointInPolygon} Truncates Coordinates to Integers}\label{sec:ch01-pip}
+
+\code{PointInPolygon} tells if a point is inside, outside, or on a polygon. It calls \code{CrossProductSign}. For
+an exact sign, that function converts the coordinate differences to integers. For \code{PointD}, each difference
+less than 1.0 becomes 0, and the sign becomes 0. \code{PointInPolygon} reports a sign of 0 as \code{IsOn}. Thus a
+point up to approximately one drawing unit from an edge is reported as on the edge: up to 1~mm, or 1~in.
+
+For a CAM program this means that a lead-in end up to 1~mm inside the grown material passes a waste check made
+with \code{PointInPolygon}. A copy of Clipper2 must be patched to avoid it.
+
+\textbf{CamClip:} \code{locate} works in doubles. It takes the boundary tolerance as an explicit distance. It
+returns \code{OnBoundary} if and only if the point is within that distance of the boundary. In all other cases it
+returns the exact answer of the winding number (guarantee G10). Chapter~\ref{ch:measure} gives the function.
+
+\subsection{Concave Joins Make Dense Polylines Slow}\label{sec:ch01-dense}
+
+Clipper2 2.0.1 adds the source vertex to the raw offset at each concave join. This makes a small negative spike,
+and the final union of the offset must remove each spike. The spikes keep an offset that must be empty from being
+non-empty (Clipper2 issues 873 and 916).
+
+A densely digitized outline is nearly straight at almost each vertex, and approximately half of its vertices are
+concave for each direction of offset. The drawing \file{bird1.dxf} has \num{18688} vertices, and each of its offsets
+carries about \num{9000} spikes through the union, which makes the offset approximately 9 times slower. The usual
+answer is a thinning pass (Ramer--Douglas--Peucker) before each offset, which adds one more term to the error
+budget.
+
+\textbf{CamClip:} An offset keeps a face only if the face is at least the offset distance from the whole source.
+Thus an offset that must be empty is empty by construction (guarantee G8). No spike is put at a concave vertex, and
+the cost on dense input is near-linear in the number of vertices. CamClip has no thinning pass.
+
+\subsection{Chords Are Never Conservative, So the Caller Keeps an Error Budget}\label{sec:ch01-budget}
+
+Clipper2 puts the points of a round join on the circle of radius $\abs{\delta}$ about the vertex. Thus the middle
+of each chord is inside the true arc. Let $\sweepang$ be the angle of the arc that one chord replaces. The chord is
+closer to the vertex than the offset distance by its sagitta:
+\begin{equation}
+  s = \offd\left(1 - \cos\frac{\sweepang}{2}\right).
+  \label{eq:ch01-sagitta}
+\end{equation}
+For a tool path, this is the unsafe side. The tool center passes too near an outside corner of the part, and the
+tool removes material from the part. Figure~\ref{fig:ch01-join} shows the two cases.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.0,font=\small]
+  % Panel (a): Clipper2 round join, two chords of 45 degrees on the circle of radius d about the vertex.
+  \def\d{1.6}
+  \begin{scope}
+    \fill[regionfill] (-2.2,-2.2) rectangle (0,0);
+    \draw[boundary] (-2.2,0) -- (0,0) -- (0,-2.2);
+    \draw[constr] (0,\d) arc[start angle=90,end angle=0,radius=\d];
+    \fill[signal!30] (0,\d) arc[start angle=90,end angle=45,radius=\d] -- cycle;
+    \fill[signal!30] (45:\d) arc[start angle=45,end angle=0,radius=\d] -- cycle;
+    \draw[draw=signal,line width=1.1pt,line join=round]
+      (-2.2,\d) -- (0,\d) -- (45:\d) -- (\d,0) -- (\d,-2.2);
+    \draw[constr] (0,0) -- (67.5:1.4782);
+    \node[vtx] at (0,0) {};
+    \node[vtx,fill=signal] at (0,\d) {};
+    \node[vtx,fill=signal] at (45:\d) {};
+    \node[vtx,fill=signal] at (\d,0) {};
+    \node[font=\scriptsize,anchor=east,align=right] at (-0.15,0.85) {$\offd\cos\frac{\sweepang}{2}$};
+    \draw[construct,line width=0.4pt,-{Stealth[length=1.4mm]}] (1.95,1.75) -- (1.33,1.36);
+    \node[font=\scriptsize,anchor=west,align=left] at (1.9,1.85) {chord inside\\the arc};
+    \node[font=\scriptsize,anchor=north west] at (-2.2,-0.1) {part};
+    \node[font=\sffamily\small\bfseries,anchor=west] at (-2.2,2.7) {(a) Clipper2: chords};
+  \end{scope}
+  % Panel (b): CamClip round join, one arc of radius d about the vertex. The band holds the points within d.
+  \begin{scope}[xshift=7.2cm]
+    \fill[bandfill] (-2.2,0) -- (0,0) -- (0,-2.2) -- (\d,-2.2) -- (\d,0)
+      arc[start angle=0,end angle=90,radius=\d] -- (-2.2,\d) -- cycle;
+    \fill[regionfill] (-2.2,-2.2) rectangle (0,0);
+    \draw[boundary] (-2.2,0) -- (0,0) -- (0,-2.2);
+    \draw[offsetpath] (-2.2,\d) -- (0,\d) arc[start angle=90,end angle=0,radius=\d] -- (\d,-2.2);
+    \draw[dim] (0,0) -- (45:\d);
+    \node[font=\scriptsize,anchor=south east] at (22.5:0.95) {$\offd$};
+    \node[vtx] at (0,0) {};
+    \node[font=\scriptsize,anchor=west,align=left] at (1.5,1.6) {one arc of radius $\offd$\\about the vertex};
+    \node[font=\scriptsize,anchor=north west] at (-2.2,-0.1) {part};
+    \node[font=\scriptsize,anchor=west] at (-2.1,0.8) {band within $\offd$};
+    \node[font=\sffamily\small\bfseries,anchor=west] at (-2.2,2.7) {(b) CamClip: one arc};
+  \end{scope}
+\end{tikzpicture}
+\caption{A round join at a convex corner of a part, offset by $\offd$. (a) The points of the chords are on the
+circle of radius $\offd$. Each chord is inside the arc by the sagitta $s$ of equation~\eqref{eq:ch01-sagitta}, so
+the shaded parts are closer to the corner than $\offd$. The figure uses two chords of $\sweepang = 45^\circ$. (b)
+CamClip returns the true arc. The band holds the points within $\offd$ of the part.}
+\label{fig:ch01-join}
+\src{Clipper2 2.0.1, the round joins of \code{InflatePaths}; equation~\eqref{eq:ch01-sagitta}.}
+\end{figure}
+
+Because of this, a program that offsets with Clipper2 carries an error budget. It makes the offset larger than
+the tool radius by the sum of the budget, so that the tool center is never closer than the radius.
+Table~\ref{tab:ch01-budget} gives the terms of a typical budget. The price is that the wall is left proud by up to
+approximately $0.7\,\mathit{tol}$. A simulation of the cut shrinks the part by a small amount for a similar
+reason.
+
+\begin{table}[htbp]
+\centering
+\caption{A typical error budget of one Clipper2 offset}\label{tab:ch01-budget}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.16\linewidth}P{0.18\linewidth}L@{}}
+\toprule
+\textbf{Term} & \textbf{Value} & \textbf{Cause} \\
+\midrule
+$t_s$ & $\mathit{tol}/10$ & Chords of the flattened source. \\
+$t_e$ & $\mathit{tol}/10$ & Thinning of the source vertices. \\
+$t_j$ & $\mathit{tol}/10$ & Chords of the round joins of Clipper2 (\code{arc\_tolerance}). \\
+$t_f$ & $\mathit{tol}/5$ & Fit of the result to lines and arcs. \\
+$2g$ & $2\cdot 10^{-\text{prec}}$ & The integer grid of Clipper2, counted for input and for output. \\
+\midrule
+Margin & $0.5\,\mathit{tol} + 2g$ & 0.0027~mm with $\mathit{tol} = 0.005$~mm, $\text{prec} = 4$; 0.00012~in with
+$\mathit{tol} = 0.0002$~in, $\text{prec} = 5$. \\
+\bottomrule
+\end{tabularx}
+\src{Clipper2 2.0.1, \code{InflatePaths}; equation~\eqref{eq:ch01-sagitta}.}
+\end{table}
+
+\textbf{CamClip:} An offset result is never closer to the source than the distance asked. The caller adds no
+margin. The terms $t_s$, $t_e$, $t_j$, $t_f$, and $2g$, and the shrink of a simulation, have no successor. The
+one allowance left is the G-code rounding step of the program itself.
+
+% =========================================================================
+\section{What Arc-Native Means}\label{sec:ch01-arcnative}
+
+``Arc-native'' means that an arc is a segment type of its own, in the input, inside each operation, and in the
+output. CamClip never replaces an arc by chords unless you ask for chords. These rules follow:
+
+\begin{itemize}
+  \item The offset of an arc is an arc on the same center. Its radius is $r + \offd$ or $r - \offd$.
+  \item A round join is one arc about the source vertex.
+  \item A boolean cuts an arc into arcs of the same circle.
+  \item An input point that is a vertex of the result keeps its input coordinates. An input segment that is a
+        whole segment of the result keeps its input bulge, bit for bit (guarantee G15).
+\end{itemize}
+
+A vertex stores the shape of the segment that starts at it as a \term{bulge}:
+\begin{equation}
+  \bulge = \tan\frac{\sweepang}{4},
+  \label{eq:ch01-bulge}
+\end{equation}
+where $\sweepang$ is the signed sweep angle of the arc. A bulge of 0 is a line. A positive bulge is a
+counterclockwise arc. The bulge has the five degrees of freedom of an arc, no more. Both ends of an arc are at the
+same distance from its center by construction. Chapter~\ref{ch:data} gives the data types and the conversions
+to and from the center form of G-code and DXF.
+
+Inside an operation, CamClip cuts each arc into x-monotone pieces and finds the contacts between pieces with one
+kernel for lines and arcs. Chapter~\ref{ch:arrangement} gives the method. Figure~\ref{fig:ch01-steps} shows the
+three steps that every region operation uses.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small,
+    stepbox/.style={draw=steel,fill=soft,rounded corners=2pt,line width=0.7pt,align=center,
+                    minimum height=1.55cm,text width=2.9cm,inner sep=4pt},
+    io/.style={align=center,text width=1.6cm,font=\small\sffamily},
+    flow/.style={-{Stealth[length=2mm]},line width=0.8pt,draw=navy}]
+  \node[io] (in) at (0,0) {lines and arcs};
+  \node[stepbox,right=0.5cm of in] (build) {\textbf{1. Build}\\[1pt]{\footnotesize x-monotone pieces, box
+    tree, contacts, weld, merge}};
+  \node[stepbox,right=0.5cm of build] (label) {\textbf{2. Label}\\[1pt]{\footnotesize a winding number per
+    face and operand}};
+  \node[stepbox,right=0.5cm of label] (select) {\textbf{3. Select}\\[1pt]{\footnotesize faces by a predicate;
+    loops and hole tree}};
+  \node[io,right=0.5cm of select] (out) {\code{Region}};
+  \draw[flow] (in) -- (build);
+  \draw[flow] (build) -- (label);
+  \draw[flow] (label) -- (select);
+  \draw[flow] (select) -- (out);
+
+\end{tikzpicture}
+\caption{The three steps of a region operation. Only the edge set and the face predicate change from one
+operation to the next. \code{makeRegion}, the booleans, the offsets of a region, the offsets of open paths, the
+sweeps and \code{simplify} of a region use them.}
+\label{fig:ch01-steps}
+\src{\file{src/arr/noding.h}, \file{src/arr/topology.h}; chapter~\ref{ch:arrangement}.}
+\end{figure}
+
+One intersection kernel, one tolerance, one noding routine, and one output routine serve every operation. Thus a
+property that holds there holds for every operation. Open paths do not need an arrangement: CamClip cuts each
+segment at its contacts with the boundary of the region and locates each piece (chapter~\ref{ch:clip}).
+
+% =========================================================================
+\section{The Headline Guarantees}\label{sec:ch01-guarantees}
+
+\subsection{One Tolerance, Relative to the Work}\label{sec:ch01-eps}
+
+Each operation uses one length tolerance $\tol$. Let $h$ be half the diagonal of the joint bounding box of all
+inputs, with arc extremes included. For an offset, $h$ also includes $\abs{\delta}$. For a sweep, the box is the box
+of the path plus the box of the shape. Let $M$ be the smallest power of two that is not less than $h$. Then
+\begin{equation}
+  \tol = M \cdot 2^{-32} \approx 2.33\times 10^{-10}\, M.
+  \label{eq:ch01-eps}
+\end{equation}
+Far from the origin, the doubles at the coordinates can be farther apart than this value. Thus $\tol$ also has a
+lower limit at the spacing of the doubles there: $\tol$ is at least $32\,\mathrm{ulp}(X)$, where $X$ is the largest
+coordinate size of the box. This term decides only for work more than $2^{16} M$ from the origin
+(section~\ref{sec:ch04-grid}).
+
+$\tol$ is a power of two. Thus when you scale the input by a power of two, the result scales exactly. You can set
+\code{Options::eps} to a larger value for input that you know is less accurate. A smaller value is used down to the
+floor $M\cdot 2^{-36}$. \code{Report::eps} gives the value that the operation used. The functions
+\code{tolerance(box)} and \code{minTolerance(box)} give the automatic value and the floor.
+Table~\ref{tab:ch01-eps} gives typical values. Chapter~\ref{ch:tolerance} gives the full numeric model.
+
+\begin{table}[htbp]
+\centering
+\caption{The value of $\tol$ for typical work}\label{tab:ch01-eps}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{0.22\linewidth}P{0.22\linewidth}@{}}
+\toprule
+\textbf{Extent of the work} & $\tol$ & \textbf{Largest arc radius} \\
+\midrule
+Up to 64~mm (a lathe half-section) & \SI{1.5e-8}{mm} & 262~m \\
+Up to 1024~mm & \SI{2.4e-7}{mm} & 4.2~km \\
+Up to 4096~mm & \SI{9.5e-7}{mm} & 16.8~km \\
+Up to 64~in & \SI{1.5e-8}{in} & \num{21800}~ft \\
+\midrule
+\multicolumn{3}{@{}p{0.95\linewidth}@{}}{\footnotesize For comparison: a usual Clipper2 grid is
+\SI{1e-4}{mm} or \SI{1e-5}{mm}, a usual G-code step is \SI{1e-3}{mm}, and the budget of
+table~\ref{tab:ch01-budget} is \SI{2.7e-3}{mm}.} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/options.h} (\code{tolerance}); \file{src/core/pathops.h} (\code{radiusCap}). The radius
+cap is $R_{\max} = \tol\cdot 2^{44}$.}
+\end{table}
+
+\subsection{The Input Domain}\label{sec:ch01-domain}
+
+CamClip states its guarantees for input inside a stated domain:
+
+\begin{itemize}
+  \item Each input coordinate (a vertex, a query point, a level) is finite, with $\abs{x} \le 2^{250}$.
+  \item Each bulge is finite.
+  \item Each path and each region that has an extent has a box, arc extremes included, whose half diagonal is in
+        $[2^{-250}, 2^{250}]$. A path of one point or of no point has no extent.
+  \item \code{Options::eps}, and the \code{tol} of \code{nest}, is 0 (automatic) or in $[2^{-250}, 2^{250}]$.
+\end{itemize}
+
+$2^{250}$ is approximately $1.8\times10^{75}$, and $2^{-250}$ is approximately $5.5\times10^{-76}$. CAM drawings are far
+inside these limits. Each public function refuses input outside the domain. A function whose result has a status
+returns \code{Status::InvalidInput}. Each other function returns the result of an empty input. The function
+\code{inDomain} makes the same decision for the caller. Section~\ref{sec:ch04-domain} gives the full rule.
+
+\subsection{Offsets: Never Closer, at Most a Stated Margin Farther}\label{sec:ch01-offsetguar}
+
+With \code{OffsetOptions::safeSide} set (the default), the offset by $\delta$ gives these guarantees:
+
+\begin{itemize}
+  \item \textbf{G4.} No point of the result boundary is closer to the boundary of the input than $\abs{\delta}$.
+        The caller adds no margin.
+  \item \textbf{G5.} No point of the result boundary is farther from the boundary of the input than
+        $\abs{\delta} + 6\tol$.
+  \item \textbf{G8.} An offset that must be empty is empty. A region that is nowhere wider than $2\abs{\delta}$
+        gives an empty result when you shrink it by $\abs{\delta}$.
+\end{itemize}
+
+To get G4, the offset uses the distance $\abs{\delta} + 4\tol$ (\code{Report::bias}). The error budget inside the
+operation then puts each point of the result between $\abs{\delta} + 1.4\tol$ and $\abs{\delta} + 5.6\tol$ from the
+source. Figure~\ref{fig:ch01-band} shows the band. Without \code{safeSide}, the distance is within $3\tol$ of
+$\abs{\delta}$ on both sides. G6 states the same bounds as sets: a grown result contains the exact region grown by
+$\abs{\delta}$ and lies inside the region grown by $\abs{\delta} + 6\tol$ up to holes under the sliver size; a shrunk
+result lies inside the exact region shrunk by $\abs{\delta}$ and contains the region shrunk by $\abs{\delta} + 6\tol$
+up to loops under the sliver size (without \code{safeSide}, $\abs{\delta} \pm 3\tol$). A hole or a loop under the sliver size is a
+hole of that grown set, or a loop of that shrunk set, in which no disc of radius $2\tol$ fits: such a hole may be
+filled and such a loop missing. In the guarantee report, P9 of \tname{t_offset} measures the closest result point
+with \code{safeSide} at $3.171\tol$ above $\abs{\delta}$, and the farthest at $4.052\tol$ above it, over \num{3760}
+cases.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small]
+  % Not to scale: the band from |delta| to |delta| + 6 eps is drawn 1.2 high against |delta| = 2; the result at the bias 4 eps.
+  \fill[regionfill] (0,-0.8) rectangle (10,0);
+  \draw[boundary] (0,0) -- (10,0);
+  \fill[bandfill] (0,2.0) rectangle (10,3.2);
+  \draw[constr] (0,2.0) -- (10,2.0);
+  \draw[constr] (0,3.2) -- (10,3.2);
+  \draw[offsetpath] (0,2.8) -- (10,2.8);
+  \draw[dim] (1.0,0) -- (1.0,2.0);
+  \node[anchor=west,font=\scriptsize] at (1.05,1.0) {$\abs{\delta}$};
+  \draw[dim] (2.4,2.0) -- (2.4,2.8);
+  \node[anchor=west,font=\scriptsize] at (2.45,2.4) {bias $4\tol$};
+  \node[anchor=west,font=\scriptsize] at (10.1,2.0) {$\abs{\delta}$: G4, never closer};
+  \node[anchor=west,font=\scriptsize] at (10.1,3.25) {$\abs{\delta} + 6\tol$: G5};
+  \node[anchor=west,font=\scriptsize,color=teal] at (10.1,2.68) {result boundary};
+  \node[anchor=west,font=\scriptsize] at (0.1,-0.45) {input region};
+  \node[anchor=west,font=\scriptsize] at (5.0,2.35) {band of the result};
+\end{tikzpicture}
+\caption{Where the boundary of an offset result can be, with \code{safeSide}. The figure is not to scale: $\tol$
+is approximately $2.3\times10^{-10}$ of the size of the work.}
+\label{fig:ch01-band}
+\src{Sections~\ref{sec:ch04-budget} and~\ref{sec:ch04-guarantees}; \file{include/camclip/offset.h}.}
+\end{figure}
+
+The bias has one result that you must know. A feature that is exactly $2\abs{\delta}$ wide does not let the tool
+pass. The feature must be wider than $2\abs{\delta} + 8\tol$ (guarantee G9). Chapter~\ref{ch:booleans} gives the
+offset functions, and chapter~\ref{ch:verification} gives each guarantee with its test.
+
+\subsection{Measured Worst Cases}\label{sec:ch01-builtguar}
+
+Each test prints the worst case that it found for each guarantee, against its bound. The guarantee report
+(\file{docs/guarantees.md}, section~\ref{sec:ch11-report}) collects these lines from one run of the default suite, and
+0 are violated. Table~\ref{tab:ch01-measured} gives examples from the report.
+
+\begin{table}[htbp]
+\centering
+\caption{Examples of measured worst cases}\label{tab:ch01-measured}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.09\linewidth}LP{0.17\linewidth}P{0.2\linewidth}@{}}
+\toprule
+\textbf{Id} & \textbf{Guarantee or check} & \textbf{Bound} & \textbf{Worst measured} \\
+\midrule
+G2 & Both ends of an arc are at the same distance from its center (\code{arcOf}), for an arc whose chord middle
+is at the origin. & 2~ulp of $r$ & 0.73~ulp, \num{133367} arcs \\
+G3 & A cut point of \code{clipOpen} is near the boundary of the region. & $4\tol$ & $1.1\tol$, \num{21543} cases \\
+G10 & \code{locate} far from the origin: the distance at which it decides, against a reference. & $\tol/16$ &
+$0.031\tol$, 180 cases \\
+G11 & \code{area} of a circle in pieces, relative. & $10^{-13}$ & $2.3\times10^{-14}$, \num{2000} cases \\
+N3.1 & Noding: a point of $P^*$ from the owner of its cell. & $0.523\tol$ & $0.5\,\tol$, \num{58085} points \\
+D3 & Answers at scales $2^k$ inside the domain against the answer at scale 1, scaled. & 0 differences & 0 \\
+L7 & \code{makeRegion}: an output part from the reference curve of its piece, sampled. The exact count of parts
+outside the bound is 0. & $1.5\tol$ & $1.461\tol$, \num{1781} regions \\
+L6 & \code{makeRegion}: pairs of output segments that meet other than at a stored vertex of both (I1), exact. & 0
+pairs & 0, \num{1781} regions \\
+G4 & \code{offset} with \code{safeSide}: the closest result boundary point, above $\abs{\delta}$. & $\ge 0$ &
+$3.171\tol$, \num{3760} cases \\
+G5 & \code{offset} with \code{safeSide}: the farthest result boundary point, above $\abs{\delta}$. & $6\tol$ &
+$4.052\tol$, \num{3760} cases \\
+G9 & \code{offset}: area xor of the identities that the bias shifts, in $\tol$ times the perimeter. & 8 & 4.23 \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: tests \tname{t_path}, \tname{t_clip}, \tname{t_far}, \tname{t_measure},
+\tname{t_noding}, \tname{t_domain}, \tname{t_label} and \tname{t_offset}.}
+\end{table}
+
+\subsection{The Status Travels with the Result}\label{sec:ch01-status}
+
+Each operation checks its own result. Each \code{Region} stores the \code{Status} of the operation that made it,
+and the $\tol$ of that operation: \code{region.status()} and \code{region.tolerance()}. A caller that does not pass a
+\code{Report} still has the status. The status has four values:
+
+\begin{itemize}
+  \item \code{Status::Ok}: each internal check passed.
+  \item \code{Status::Repaired}: the result holds its guarantees. A doubtful face or a rejected edge was moved to
+        the safe side, or a later attempt was necessary.
+  \item \code{Status::Fallback}: the result is the documented safe substitute. For example, a failed shrink
+        gives an empty region, so no path is cut and the material stays.
+  \item \code{Status::InvalidInput}: for example, a coordinate outside the input domain, or an open path where a
+        closed path is necessary.
+\end{itemize}
+
+\begin{keyresult}
+\textbf{Key result.} CamClip states each tolerance in units of one $\tol$, and $\tol$ is relative to the size of
+the work. An offset is never closer than the distance asked. Each result says how it was made. The caller keeps no
+error budget for the geometry library.
+\end{keyresult}
+
+\subsection{The 3D Guarantees}\label{sec:ch01-3dguar}
+
+The 3D geometry has its own guarantees, V1 to V28. They are separate from G1 to G16, and they do not weaken or
+change a planar guarantee. Each one has a derived bound, or it is exact, and a numbered check in a 3D test measures
+it. These rules apply to each 3D call:
+
+\begin{itemize}
+  \item \textbf{The result type.} Each 3D function that can refuse its input returns a \code{Result3}: a
+        \code{Status3}, a reason, the effective tolerances, and a value only on success. An invalid request is
+        never an empty value.
+  \item \textbf{One tolerance per call.} A call has one length tolerance, by the rule of
+        equation~\eqref{eq:ch01-eps}. For a solid or a cut, the box of work is the XY box of the operands in the
+        frame of the stock, grown by the cutter radius where a cutter applies. The levels are exact and do not
+        enter.
+  \item \textbf{Transactions.} An operation that changes a solid builds a complete temporary result and publishes
+        it only if every slab passes. A failure leaves the solid unchanged bit for bit and names the failing
+        segment, operation, and slab. \code{cutStock} checks every cutting move before it starts, and applies all
+        the moves or none.
+\end{itemize}
+
+The strongest measured results are these. The exact predicates of V3 give 0 wrong answers in
+\num{160080000} cases of each check. A join of the two pieces of a split gives the original segment bit for bit
+(V8, 0 wrong). On the release fixtures (V24 and V25), the volumes after the cuts equal their closed forms in
+double, and the sections are within \SI{1.1e-13}{\milli\metre\squared} of their closed forms. Chapter~\ref{ch:3d-guarantees} gives
+each guarantee with its bound, its test, and its worst measured case.
+
+% =========================================================================
+\section{Scope and Non-Goals}\label{sec:ch01-scope}
+
+Version~1 covers the region and path operations of a 2D mill and lathe CAM program: each Clipper2 call that
+chapter~\ref{ch:migration} maps. It does not include these items:
+
+\begin{itemize}
+  \item Voronoi or medial-axis offsets. They need a second numeric kernel.
+  \item Splines and ellipses as segment types. Fit them to lines and arcs with \code{fitArcs} first.
+  \item Exact or interval arithmetic for the coordinates of a result. Results are doubles with one stated tolerance.
+        Exact arithmetic decides only some signs, for example the orientation of three points
+        (chapter~\ref{ch:numerics}).
+  \item Input outside the input domain of section~\ref{sec:ch01-domain}. It is refused, not processed.
+  \item Threads inside an operation, a spatial index that you can update, and a cache of results.
+  \item Butt and square ends on open paths, bevel joins, triangulation, a special case for rectangle clipping,
+        and a Z callback. CAM tool paths do not need them.
+  \item An incremental ladder of pocket rings and a chain-level bypass in booleans. They are possible
+        optimizations. Version~1 does not depend on them.
+  \item Source code from Clipper2. CamClip is written from the start, and Clipper2 is a test oracle only
+        (section~\ref{sec:ch02-noclipper}).
+  \item In the 3D geometry: ball, bull-nose, and drill cutters; tilted cutter axes; ramps and helices with a rise
+        as cuts; sloped floors; STEP and B-rep. A cut with such a cutter or move is refused with
+        \code{Status3::Unsupported}, not approximated (chapter~\ref{ch:3d-guarantees}).
+\end{itemize}
+
+% =========================================================================
+\section{The Modules}\label{sec:ch01-stages}
+
+Table~\ref{tab:ch01-stages} gives the modules of the library and what each one delivers. The headers in
+\file{include/camclip} declare the whole interface of version~1, and each function has a definition. The interface
+is frozen; the 3D headers are opt-in and separate from it (chapter~\ref{ch:3d-overview}). Section~\ref{sec:ch02-planned} gives each header.
+
+\begin{table}[htbp]
+\centering
+\caption{The modules of CamClip}\label{tab:ch01-stages}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}P{0.24\linewidth}L@{}}
+\toprule
+\textbf{Modules} & \textbf{Delivers} \\
+\midrule
+\code{core} (headers), test support & Build files, all public headers, the internal contracts
+\file{arr/arrangement.h} and \file{index/boxtree.h}, the test harness, generators, the DXF reader, the
+\file{.ccl} reader and \code{ccl\_run}, the Clipper2 oracle, the NoClipper check. \\
+\code{core}, \code{geom}, \code{measure}, \code{polyline} & Path builders, \code{arcTo} and \code{arcOf},
+transforms, \code{normalized}, \code{area}, \code{length}, \code{bounds}, shape tests, \code{pointAt},
+\code{splitAt}, \code{rotateStart}, \code{flatten}. \\
+\code{kernel} & \code{contacts(A, B)} of two pieces, with the residual check. \\
+\code{index}, \code{query} & The box tree; \code{locate}, \code{windingNumber}, \code{nearest},
+\code{distance}, \code{Locator}, \code{nest}. \\
+\code{clip} & \code{clipOpen}, \code{clipInside}, \code{clipOutside}, \code{sides}, \code{within},
+\code{avoids}, \code{crosses}, level intervals, \code{boundsInWindow}. \\
+\code{arr} (noding) & The exact kernel, normalize, weld, curve classes and pieces, struts, the crossing pass,
+weights, cells and walks, edges and their drawings, the moves, the rotation system, and the workspace. \\
+\code{arr} (topology), \code{boolean} & Vertex fans, the two labelers, checks C1 to C5, extraction, the
+driver with its attempts and fallbacks; \code{makeRegion}. \\
+\code{boolean} & Booleans of two operands, \code{unite} of a list, \code{intersectionArea},
+\code{overlaps}, the fast path; the reference \code{clipOpen} on the arrangement (P20). \\
+\code{offset} & Round, miter and square offsets, \code{offsetRings}, \code{sourceCoverage},
+\code{isThickerThan}, \code{erodedArea}. \\
+\code{openoffset} & \code{offsetOpen}, bands, \code{offsetSide}. \\
+\code{sweep} & Patches for line and line, line and arc, arc and arc; the circle shortcut; tags. \\
+\code{polyline} & \code{fitArcs}, \code{simplify} of paths and regions, \code{tidy}. \\
+\code{bench}, \tname{d_fuzz}, \tname{t_fallback}, install & The timing targets in \code{bench};
+the fuzz driver over each public function; a check of G16 on forced \code{Fallback} results; README; install rules
+and the CMake package; the guarantee report. \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{The opt-in 3D geometry}} \\
+\code{geometry3} & \file{geometry3.h}: \code{Point3}, \code{Vector3}, \code{Line3}, \code{Box3}, \code{Plane3},
+\code{Frame3}, \code{RigidTransform3}; \code{lift} and \code{project}; rigid transforms; the exact predicates; the
+result type \code{Result3} and the 3D tolerances (chapter~\ref{ch:3d-frames}). \\
+\code{path3} & \file{path3.h}: \code{Segment3} (line, arc, helix) and \code{Path3}; evaluation, length, split,
+trim, join, bounds, contacts with a plane, lifting a planar path and recovering it, tessellation
+(chapter~\ref{ch:3d-paths}). \\
+\code{layered} & \file{layered\_solid.h}: \code{Slab3} and \code{LayeredSolid}; \code{makeLayeredSolid}, \code{extrude},
+\code{sectionAt}, \code{sectionBelow}, \code{materialAbove}, \code{airAbove}, \code{volume}, the booleans of
+solids, \code{applyBoolean} (chapter~\ref{ch:3d-solids}). \\
+\code{sweep3} & \file{sweep3.h}: \code{removePrism}, \code{Cutter3}, \code{removal}, \code{cutStock}
+(chapter~\ref{ch:3d-cuts}). \\
+\bottomrule
+\end{tabularx}
+\src{\file{CMakeLists.txt}; \file{src}.}
+\end{table}
+% =========================================================================
+\section{Limits and Open Items}\label{sec:ch01-open}
+
+This section gives the evidence for the library, its measured speed, and each limit that is open.
+
+\subsection{The Evidence}\label{sec:ch01-evidence}
+
+\begin{itemize}
+  \item \textbf{Default suite.} Every test passes (\code{ctest -j4 -E "t\_noding\_long\_f8|bench\_offset"},
+    Release, MinGW g++~13.1): 72 tests on a clean clone, 85 with Clipper2 (section~\ref{sec:ch11-suite}). The same suite passes with MSVC (Visual Studio 2022, x86-64), on Linux x86-64
+    with glibc and GCC~15.3 or GCC~11.4, on Alpine Linux x86-64 (musl, GCC~13.2), on Linux ARM64 with GCC~13.3 and
+    on macOS ARM64 with Apple Clang~21 (chapter~\ref{ch:platforms}).
+  \item \textbf{Guarantee report.} \file{docs/guarantees.md}, generated from one run of the default suite with
+    Clipper2 and the sample drawings, 0 violated (section~\ref{sec:ch11-report}).
+  \item \textbf{Sample drawings.} The drawings bird1, bird2 and Breakme are not distributed with CamClip. The timings
+    and guarantee lines of this manual that name them come from a run with \code{CAMCLIP\_SAMPLE\_DIR} set. Without
+    them, those checks are skipped and the benchmark uses its generated stand-in outline.
+  \item \textbf{Long suite.} Every long test except the 400 parts of the F8 gate passes on Linux x86-64; the
+    long tests of the sweeps, the booleans, the fuzz run and the 3D geometry also pass on macOS ARM64
+    (section~\ref{sec:ch11-long}).
+  \item \textbf{Timing.} Measured on an Intel Core i9-14900T, one performance core (the processor has 24 cores, of
+    which 8 are performance cores), Release build (MinGW g++~13.1), each program pinned to that core. The computer
+    runs other work on its other cores, so these times are indicative. Each timing program ran three times; the
+    tables give the minimum and the median. The public benchmark workload (section~\ref{sec:ch11-workload}) runs
+    from a clean clone; table~\ref{tab:ch11-workload} gives its times on an Intel Xeon W-2255 (Linux, GCC~15).
+\end{itemize}
+
+\subsection{Measured Speed}\label{sec:ch01-timing}
+
+Table~\ref{tab:ch01-times} gives each timing target and budget that the manual quotes, with the program and the
+arguments that measure it. \code{bench 3 0 targets} gives the fastest of 3 rounds of each workload, and
+\tname{t_region_cost} the fastest of 15 runs. The speed targets are reported, not enforced. The suite
+enforces only its own timing checks (section~\ref{sec:ch02-tests}).
+
+{\small
+\begin{longtable}{@{}P{0.47\linewidth}P{0.1\linewidth}P{0.1\linewidth}P{0.24\linewidth}@{}}
+\caption{Timing targets, in ms}\label{tab:ch01-times}\\
+\toprule
+\textbf{Workload (program)} & \textbf{Min} & \textbf{Median} & \textbf{Target} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Workload (program)} & \textbf{Min} & \textbf{Median} & \textbf{Target} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+bird1: \code{makeRegion} with an outside and an inside offset at 3~mm (\code{bench 3 0 targets}) & 321.8 & 322.1 & 150; requirement 300: not met \\
+bird1: \code{makeRegion} alone (same run) & 39.0 & 39.4 & 40: met \\
+bird2: \code{makeRegion} with an outside and an inside offset at 3~mm & 173.8 & 174.2 & 150: not met; requirement 300: met \\
+W1 \code{sweep} of one move, line move, insert of 8 segments & 0.311 & 0.312 & 0.03: not met \\
+W1 \code{sweep}, 90~degree arc move, 8 segments & 5.202 & 5.223 & 0.03: not met \\
+W1 \code{sweep}, line move, polygon of 60 edges & 0.917 & 0.925 & 0.03: not met \\
+W1 \code{sweep}, arc move, 60 edges & 17.74 & 17.77 & 0.03: not met \\
+W2 \code{subtract(stock, swept)}, line move, 8 & 0.669 & 0.677 & 0.15: not met \\
+W2, arc move, 8 & 0.667 & 0.675 & 0.15: not met \\
+W2, line move, 60 & 0.710 & 0.717 & 0.15: not met \\
+W2, arc move, 60 & 0.822 & 0.828 & 0.15: not met \\
+W3 \code{intersectionArea(swept, part)}, line move, 8 & 0.122 & 0.122 & 0.1: not met \\
+W3, arc move, 8 & 0.119 & 0.121 & 0.1: not met \\
+W3, line move, 60 & 0.145 & 0.145 & 0.1: not met \\
+W3, arc move, 60 & 0.183 & 0.183 & 0.1: not met \\
+W4 back-plot frame of 8 cuts & 9.991 & 10.01 & 2 (budget 8): not met \\
+W5 pocket ladder, 14 rings & 32.84 & 32.93 & 3: not met \\
+W6 \code{poolOffsets}, 8 parts & 10.32 & 10.33 & 5: not met \\
+W7 lead test, for each lead & 0.003 & 0.003 & 0.02: met \\
+W8 bird1 as a pocket, 29 rings & \num{2082.5} & \num{2084.9} & \num{1000}: not met \\
+R1 (G8) bird1 \code{node} (\tname{t_region_cost}, fastest of 15) & 20.59 & 20.90 & 30: met \\
+R2 (G8) bird1 \code{makeRegion} (\tname{t_region_cost}) & 39.66 & 39.90 & 100: met \\
+G8 the fifty tangent circles, \code{node} (probe) & 127.0 & 127.2 & 500: met \\
+G8 the fifty tangent circles, \code{makeRegion} (probe) & 130.1 & 130.2 & 500 (whole call): met \\
+G8 the closed pencil of \num{1000} lines meeting within $\tol$, \code{makeRegion} (\code{bench\_workload -{}-full}; AMD EPYC 4124P, GCC~13, two runs) & \num{380246} & \num{385396} & \num{2000} for \code{node}: not met \\
+\end{longtable}
+}
+
+The probes are small programs outside the tree, linked against \file{libcamclip.a} and the test support library;
+each times a call three times and keeps the fastest. The closed pencil is a row of the public benchmark
+(section~\ref{sec:ch11-workload}); its \code{makeRegion} includes the \code{node} of the budget. The miter and
+square joins are measured with a probe: \code{offset} of the region of bird1 and of bird2 by $\pm 3$~mm with each
+join, the fastest of 9 runs (three runs of the probe), on the same core. Table~\ref{tab:ch01-joins} gives the times. Every result is
+\code{Status::Ok} at attempt~0.
+
+\begin{table}[htbp]
+\centering
+\caption{One offset of a region by join, in ms (probe, fastest of 9, one performance core of an Intel Core i9-14900T)}
+\label{tab:ch01-joins}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Outline} & \textbf{Round} & \textbf{Miter} & \textbf{Square} \\
+\midrule
+bird1, $+3$~mm & 130.3 & 991.0 (7.6 times) & \num{1720.5} (13.2 times) \\
+bird1, $-3$~mm & 154.5 & \num{1142.2} (7.4 times) & \num{1989.8} (12.9 times) \\
+bird2, $+3$~mm & 64.2 & 613.3 (9.6 times) & \num{1034.9} (16.1 times) \\
+bird2, $-3$~mm & 68.4 & 720.0 (10.5 times) & \num{1306.4} (19.1 times) \\
+\bottomrule
+\end{tabular}
+\src{a probe linked against \file{libcamclip.a}.}
+\end{table}
+
+\subsection{Open Items}\label{sec:ch01-items}
+
+Each item below is a limit of the library as it is. The column ``Where'' names the section that discusses it.
+
+{\small
+\begin{longtable}{@{}P{0.06\linewidth}P{0.66\linewidth}P{0.2\linewidth}@{}}
+\caption{Open items}\label{tab:ch01-items}\\
+\toprule
+\textbf{Item} & \textbf{What is open, and the evidence} & \textbf{Where} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Item} & \textbf{What is open, and the evidence} & \textbf{Where} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{3}{@{}l}{\textit{\code{makeRegion} and the arrangement}} \\
+1 & The cost budgets of G8 on dense input are not all met. The closed pencil of \num{1000} lines meeting within
+  $\tol$: \code{makeRegion} takes 380 to 391~s (two runs) on an AMD EPYC 4124P (status Ok), against 2~s for \code{node}. The
+  fifty tangent circles meet their budget of 0.5~s (\code{node} 0.13~s, \code{makeRegion} 0.13~s), and so does
+  bird1 (R1 and R2). No test measures the
+  budgets on dense input. & section~\ref{sec:ch09-open6} \\
+2 & The cost of large families of circles tangent at one point with near-equal radii is measured on one family only:
+  20 circles through one stored point with radius ratios from 0.99 to $1 - 10^{-12}$ take 0.024 to 0.045~s in
+  \code{makeRegion}. Other placements of the touch point have no cost measurement. & section~\ref{sec:ch09-open6} \\
+3 & The repairs of the output are checked exactly by the next I1 check, but they are not proven to succeed. The bulge
+  tolerance \num{1e-9} of G14 for a translated \code{makeRegion} is stated, not derived. &
+  section~\ref{sec:ch09-open6} \\
+4 & \code{makeRegion} of a region's own contours can give other bits than the region; the guarantees hold on both. &
+  section~\ref{sec:ch07-offset-limits} \\
+5 & At the floor of the domain ($2^{-242}$), a grow and a shrink of a touching hole give an area xor of 26.8 to
+  $28.8\tol$ times the perimeter, against 8, with \code{Status::Ok}. & section~\ref{sec:ch07-offset-limits} \\
+\multicolumn{3}{@{}l}{\textit{Booleans}} \\
+6 & Attempt~0 for three or more curves tangent at one point with near-equal radii is proven for one class, and for
+  the case of one apex circle where the face between the sides is selected. A touch point not stored on every curve,
+  and one side that ends before the sides part, are measured, not proven. The checks B16, B21 and B22 run these
+  families in the default suite and in seed sweeps of the long suite; no failing input is known. &
+  section~\ref{sec:ch09-open7} \\
+7 & B23 checks the order of the corrections of the driver through a test hook. No input is known that needs that
+  order. & section~\ref{sec:ch09-open7} \\
+8 & Test sharpness: P5 measures with the library's own xor; P20.8 does not check that sides alternate; the default
+  \tname{p_boolean} has 600 cases; the seeds 201 to 204 of \tname{d_boolean} are not in CTest. &
+  section~\ref{sec:ch09-open7} \\
+9 & The comment of \file{src/clip/window.cpp} says that \code{boundsInWindow} is exact within $\tol/8$; the guarantee
+  is $4\tol$ (G3). & section~\ref{sec:ch09-open7} \\
+10 & W2 and W3 take 1.2 to 5.5 times their targets (table~\ref{tab:ch01-times}). & section~\ref{sec:ch07-bool-limits}
+  \\
+\multicolumn{3}{@{}l}{\textit{Offsets of a region}} \\
+11 & Speed. bird1 at 3~mm takes 322.1~ms (\code{makeRegion} with an outside and an inside offset), against the
+  requirement of 300~ms and the target of 150~ms; bird2 takes 174.2~ms and meets the requirement. &
+  section~\ref{sec:ch07-offset-time} \\
+12 & A wrong cover is not seen: a covered face is not searched for a clear vote, so a wrong cover keeps
+  \code{Status::Ok}. & section~\ref{sec:ch07-offset-limits} \\
+13 & The margin $\tol/8$ of the stack trim is argued but has no numbered check, and the stack does not continue
+  across the start of a closed path. No failure is known. & section~\ref{sec:ch07-offsetsteps} \\
+14 & \code{OffsetCheck::Exact} adds about 92 to 102~ms to an offset of bird1 at $\pm 3$~mm that takes 120 to 141~ms
+  with no check, so it is off by default; \code{Samples} adds about 10~ms. & section~\ref{sec:ch07-offset-time} \\
+\multicolumn{3}{@{}l}{\textit{Miter and square joins, offsets of open paths}} \\
+15 & Miter and square joins are slow: a miter offset takes 7.4 to 10.5 times a round offset of bird1 and bird2 at
+  $\pm 3$~mm, and a square offset 12.9 to 19.1 times (table~\ref{tab:ch01-joins}). The count of exact-kernel
+  decisions of O22 is 10.71 times that of round, against its bound of 12. Corners built into the raw curve would
+  remove the corner booleans. The results are correct. & section~\ref{sec:ch07-open-limits} \\
+16 & \code{offsetSide}: a source segment welded away (at most $\tol/2$) is listed in \code{dropped} and makes S5
+  report a fault; S3 near a cusp is decided only within about $10^{-5}$~rad of a half turn; G2 and G7 of an arc
+  above the radius cap are stated against the ends. & section~\ref{sec:ch07-open-limits} \\
+17 & Extreme scales, sub-$\tol$ pieces, and \code{offsetSide} without \code{safeSide} near $3\tol$ are not tested;
+  piece segments of at most $\tol$ between two arcs and connectors a little over $4\tol$ are not handled specially;
+  none occurs in the tests. & section~\ref{sec:ch07-open-limits} \\
+18 & Test sharpness: P12 measures 0 on every case; the miter family of \tname{d_open} excludes crossings and spikes.
+  & section~\ref{sec:ch07-open-limits} \\
+\multicolumn{3}{@{}l}{\textit{Sweeps}} \\
+19 & Speed of one move: W1 takes 0.31 to 17.8~ms, against 0.03~ms (table~\ref{tab:ch01-times}). An arc move of W1
+  costs about 17 to 19 times a line move. & section~\ref{sec:ch07-sweep-limits} \\
+20 & The bound for a line join whose chord spans a vertex of the circle is argued, not proven (T1 worst
+  $0.125\tol$ in \num{4000} cases). & section~\ref{sec:ch07-sweep-limits} \\
+21 & Extreme scales; front pieces a few ulp wide; the sampled oracle (16\,\% of points unclassified); few cases of
+  loops that touch at a point; the tag map of the circle shortcut (no assertion). The oracle of P21 is wrong near
+  nearly flat path arcs, and the two tests of the tag of the circle shortcut do not check that they reach the case
+  that they guard. & section~\ref{sec:ch07-sweep-limits} \\
+\multicolumn{3}{@{}l}{\textit{Polyline}} \\
+22 & G13 for regions holds in one direction only. & section~\ref{sec:ch07-polyline-limits} \\
+23 & \code{tidy} can leave segments shorter than \code{minLength} where absorption is blocked: 78 of \num{576458}
+  output segments of the random paths of \tname{t_polyline_long}, none on bird1 and bird2. Quality, not a bound. &
+  section~\ref{sec:ch07-polyline-limits} \\
+24 & A one-sided \code{simplify} thins little on convex stretches (a property of G15 and the one-sided rule); arcs
+  are not merged across the start or with a side; \code{fitArcs} tries only the arc through the first, middle and
+  last vertex; extreme scales are not tested. & section~\ref{sec:ch07-polyline-limits} \\
+\multicolumn{3}{@{}l}{\textit{The whole library}} \\
+25 & Speed: W1 to W6 and W8 miss their targets by 1.2 to about 590 times (table~\ref{tab:ch01-times}). Only W7
+  meets its target. & section~\ref{sec:ch07-cost} \\
+26 & The F8 gate of the long suite (the 400 parts of \tname{t_noding_long_f8}, \num{200000} cases) is not part of
+  the long-suite runs; every other long test, with the fuzz run of one million cases, passes on Linux x86-64. The evidence for the F8 gate is the default suite, \tname{t_cell_shortcuts} and the guarantee report. & section~\ref{sec:ch11-long} \\
+27 & The fuzz driver stays inside 1~mm to 1~m; Z10 and Z13 check forms, not each interval or cut point against a
+  brute force; \code{d\_fuzz \ldots{} long k/n} overflows a 32-bit count past $2^{31}$. & section~\ref{sec:ch11-fuzz}
+  \\
+28 & MSVC (Visual Studio 2022, x86-64) passes the default suite; its long suite is not run. &
+  chapter~\ref{ch:platforms} \\
+29 & Test time on loaded hosts: on one core of an Intel Core i9-14900T, \tname{p_offset} takes 96~s of its timeout of
+  900~s, and \tname{t_exact_kernel_long_X10} \num{1466}~s of its \num{7200}~s; a loaded host runs them several times slower. &
+  section~\ref{sec:ch02-tests} \\
+30 & Threads and the floating-point environment: the library does not change a caller's exception masks, and with a
+  compiler other than GCC and Clang it sets only the rounding mode. A CamClip call after the thread-exit key has run
+  on the same thread is not supported. The fibre-local route has no test. &
+  section~\ref{sec:ch11-threads} \\
+31 & The shortcuts for tangent chains of arcs: one bound is an argument by hand (margin 1.1 at the floor of $\tol$);
+  the reference of S2 cuts classes of one segment only. & section~\ref{sec:ch11-tangent} \\
+\multicolumn{3}{@{}l}{\textit{The 3D geometry}} \\
+32 & Speed of \code{cutStock} on many separate features in one slab: each subtraction works on the whole region of
+  the slab, so a batch of $n$ separate features grows about as $n^{2.6}$ (12.8~s at 100 slots, 104~s at 300).
+  Repeated cuts of one slot cost linearly. No time budget is stated or checked for the 3D calls. &
+  chapter~\ref{ch:3d-guarantees} \\
+33 & The library assumptions A1 to A3 (the accuracy of \code{std::sin}, \code{std::cos}, \code{std::tan},
+  \code{std::atan}, \code{std::atan2}, \code{std::acos} and \code{std::hypot}) on the Microsoft runtime: its
+  library documents no accuracy. The check V6.0 measures them there and passes with MSVC 2022, but the bounds that
+  use them rest on that measurement only. & chapter~\ref{ch:3d-guarantees} \\
+\end{longtable}
+}
+
+% =========================================================================
+\section{How This Manual Is Arranged}\label{sec:ch01-arrangement}
+
+The manual has four parts and two appendices.
+
+\textbf{Part~I, Using CamClip.}
+\begin{itemize}
+  \item Chapter~\ref{ch:intro}, this chapter, tells what CamClip is and gives its limits.
+  \item Chapter~\ref{ch:building} tells how to build CamClip, run its tests, and add it to a program.
+  \item Chapter~\ref{ch:data} gives the data types: points, vertices with bulges, paths, tags, contours, and
+        regions.
+  \item Chapter~\ref{ch:tolerance} gives the numeric model: the tolerance $\tol$, the frame of a call, and the
+        status of a result.
+  \item Chapter~\ref{ch:measure} gives the functions that measure a path, flatten it, and query a point.
+  \item Chapter~\ref{ch:clip} gives the functions that clip open paths against a region.
+  \item Chapter~\ref{ch:booleans} gives the region operations: booleans, offsets, and sweeps.
+  \item Chapter~\ref{ch:migration} tells how to replace the Clipper2 calls of a CAM program.
+\end{itemize}
+
+\textbf{Part~II, How CamClip Works.}
+\begin{itemize}
+  \item Chapter~\ref{ch:arrangement} gives the arrangement kernel: pieces, the box tree, noding, fans, labeling,
+        and extraction.
+  \item Chapter~\ref{ch:numerics} gives the numerical methods: supporting curves, the contacts kernel, and the
+        order of attempts after a failure.
+\end{itemize}
+
+\textbf{Part~III, Verification.}
+\begin{itemize}
+  \item Chapter~\ref{ch:verification} gives each guarantee and the test that checks it.
+\end{itemize}
+
+\textbf{Part~IV, 3D Geometry.}
+\begin{itemize}
+  \item Chapter~\ref{ch:3d-overview} gives the 3D headers, the result of a 3D call, and the tolerances.
+  \item Chapter~\ref{ch:3d-frames} gives frames, rigid transforms, and the 3D primitives.
+  \item Chapter~\ref{ch:3d-paths} gives 3D paths of lines, arcs, and helices.
+  \item Chapter~\ref{ch:3d-solids} gives layered solids: sections, volumes, and booleans.
+  \item Chapter~\ref{ch:3d-cuts} gives removal volumes and the update of the stock by a cutter.
+  \item Chapter~\ref{ch:3d-guarantees} gives the 3D guarantees, the limits, and the measured speed.
+\end{itemize}
+
+\textbf{Appendices.} Appendix~\ref{app:api} is the API reference. Appendix~\ref{app:glossary} is the glossary.
+
+If you are new to CamClip, read chapters~\ref{ch:intro} to~\ref{ch:tolerance} first. Then read the chapter for the
+operation that you need. For the 3D geometry, read chapter~\ref{ch:3d-overview} next.
+
+% =========================================================================
+\section{Conventions}\label{sec:ch01-conventions}
+
+\subsection{Text}
+
+This manual uses ASD-STE100 Simplified Technical English for its text. It uses \textit{The Chicago Manual of
+Style}, 18th edition, for titles, punctuation, numbers, captions, and notes. Table~\ref{tab:ch01-type} gives the
+type styles.
+
+\begin{table}[htbp]
+\centering
+\caption{Type styles}\label{tab:ch01-type}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.3\linewidth}L@{}}
+\toprule
+\textbf{Style} & \textbf{Use} \\
+\midrule
+\code{offset}, \code{Status::Ok} & Names from the code: functions, types, fields, values, and CMake variables. \\
+\file{include/camclip/types.h} & File and directory names. A relative name starts at the root of the CamClip
+repository. \\
+\term{bulge} & A term at the place where the manual defines it. Appendix~\ref{app:glossary} lists the terms. \\
+G1 to G16 & The guarantees of table~\ref{tab:ch04-guarantees}. \\
+C1 to C8; K1 to K12 & The internal checks of an operation (table~\ref{tab:ch09-checks}), and the contract of
+noding (section~\ref{sec:ch09-rules}). \\
+N5.1, K3, Q3.1 & A numbered check in a test program. The letter and number name the check in the source of the
+test. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Notices}
+
+The manual uses these notices:
+
+\begin{warning}
+A warning tells you about a condition that can cause a wrong tool path, for example a cut into the part.
+\end{warning}
+
+\begin{caution}
+A caution tells you about a condition that can cause a wrong result, a failed build, or a loss of data.
+\end{caution}
+
+\begin{note}
+A note gives information that helps you.
+\end{note}
+
+A box with the title ``Procedure'' gives the steps of a task, one instruction to each step. A box with a green
+frame gives a key result of a chapter.
+
+\subsection{Mathematics}
+
+Table~\ref{tab:ch01-symbols} gives the symbols that occur in many chapters.
+
+\begin{table}[htbp]
+\centering
+\caption{Symbols}\label{tab:ch01-symbols}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.14\linewidth}L@{}}
+\toprule
+\textbf{Symbol} & \textbf{Meaning} \\
+\midrule
+$\tol$ & The tolerance of an operation, \code{eps} in \code{Options} and \code{Report}, equation~\eqref{eq:ch01-eps}.
+A length, in the units of the caller. \\
+$\bulge$ & The bulge of a vertex, $\tan(\sweepang/4)$, equation~\eqref{eq:ch01-bulge}. \\
+$\sweepang$ & The signed sweep angle of an arc, in radians. Positive is counterclockwise. \\
+$\offd$, $\delta$ & An offset distance. $\delta$ has a sign: $\delta > 0$ grows, $\delta < 0$ shrinks. $\offd$ is a
+distance with no sign. \\
+$\wind$ & A winding number. \\
+$M$ & The size of the work: the smallest power of two not less than the half diagonal. \\
+ulp & A unit in the last place of a double. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+All coordinates and distances are in the units of the caller: millimeters or inches. CamClip does not know the
+unit. Angles are in radians. A positive area and a positive sweep are counterclockwise, with $x$ to the right and
+$y$ up. An outer loop of a region is counterclockwise, and a hole is clockwise.
+
+\subsection{Code Examples}
+
+Code examples use the names and signatures of the headers in \file{include/camclip}. Every listing of Part~IV is a
+complete program or a header excerpt that a test compiles, runs or compares; its printed output is the program's
+real output. The example below makes a
+plate with round corners and measures it.
+
+\begin{lstlisting}
+#include <camclip/camclip.h>
+#include <cstdio>
+#include <vector>
+
+int main()
+{
+    using namespace camclip;
+
+    // A 40 x 20 plate with corners of radius 5, centred on (50, 30).
+    const Path plate = roundedRect(Point{50.0, 30.0}, 20.0, 10.0, 5.0);
+
+    std::printf("CamClip %s\n", versionString());
+    std::printf("area   %.12g\n", area(plate));        // signed, exact with arcs
+    std::printf("length %.12g\n", length(plate));
+    std::printf("eps    %.6g\n", tolerance(bounds(plate)));
+
+    // Distance from a point above the plate to the plate: 10.
+    std::printf("gap    %.12g\n", distance(plate, Point{50.0, 50.0}));
+
+    // Chords for a display, outside the arcs by at most 0.005.
+    const std::vector<Point> chords = flatten(plate, 0.005, ChordSide::Outside);
+    std::printf("%zu points\n", chords.size());
+    return 0;
+}
+\end{lstlisting}
+
+The bounding box of the plate is 40 by 20. Its half diagonal is $\sqrt{20^2 + 10^2} \approx 22.4$, so $M = 32$ and
+$\tol = 32\cdot 2^{-32} = 2^{-27}$, approximately $7.45\times10^{-9}$, by equation~\eqref{eq:ch01-eps}.

@@ -1,0 +1,705 @@
+\chapter{Open Paths against a Region}\label{ch:clip}
+
+This chapter tells you how to cut open paths with a region and how to test a path against a region. A CAM program
+asks these questions all the time. Does this lead-in stay in the waste? Which parts of this pass are in the material?
+Where does this level line cross the part? How high is the part inside this window?
+
+The functions are in \file{camclip/clip.h}. They do not build an arrangement. They use the
+box tree and the contacts kernel directly, so their cost follows the number of segments that a path meets, not the
+size of the region. The \code{Locator} of chapter~\ref{ch:measure} has the same functions on a prebuilt tree.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}
+\label{tab:ch06-overview}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}LP{1.4cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{clipOpen} & All the pieces of each path, each with its side and its interval of arc length &
+  \ref{sec:ch06-clipopen} \\
+\code{clipInside}, \code{clipOutside} & The pieces of one kind, as paths & \ref{sec:ch06-clipopen} \\
+\code{sides}, \code{within}, \code{avoids}, \code{crosses} & Which kinds of piece exist, without building them &
+  \ref{sec:ch06-predicates} \\
+\code{levelIntervalsY}, \code{levelIntervalsX} & The parts of a horizontal or vertical line inside the region &
+  \ref{sec:ch06-level} \\
+\code{boundsInWindow} & The exact box of the part of the region inside a window & \ref{sec:ch06-window} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/clip.h}}
+\end{table}
+
+\begin{note}
+Each function in this chapter takes a \code{Region}. Only the library makes a non-empty region, and the public
+function that makes one is \code{makeRegion} (section~\ref{sec:ch07-makeregion}). The examples use
+\code{makeRegion}. The tests of the clip module make their regions with an internal function, so that they do not
+depend on \code{makeRegion}.
+\end{note}
+
+% =====================================================================================================================
+\section{Pieces and Sides}\label{sec:ch06-pieces}
+
+\begin{lstlisting}
+enum class Side { Inside, Outside, Boundary };
+struct ClipPiece {
+    Path   path;                   // open, in the direction of its source
+    Side   side = Side::Outside;
+    int    source = 0;             // index into the paths given
+    double s0 = 0.0, s1 = 0.0;     // arc length along the source path
+};
+\end{lstlisting}
+
+A region cuts a path into pieces at the points where the path meets the boundary. Each piece has one side:
+
+\begin{description}
+  \item[\code{Inside}] The piece is in the interior of the region.
+  \item[\code{Outside}] The piece is outside the region.
+  \item[\code{Boundary}] The piece runs along the boundary of the region.
+\end{description}
+
+The region is a closed set: it holds its boundary. A \code{Boundary} piece is therefore in the region. A path that
+touches the boundary at one point is cut there, and both parts keep their side. A path that runs along two edges of a
+square is one \code{Boundary} piece. Figure~\ref{fig:ch06-pieces} shows an example.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,scale=1.25]
+  % Region: the rectangle 0..6 x 0..3 with a round hole of radius 0.7 about (4, 1.5).
+  % Path: (-1, 1.5) -> (5.5, 1.5) -> (5.5, 3) -> (2, 3) -> (2, 4); length 6.5 + 1.5 + 3.5 + 1 = 12.5.
+  \fill[regionfill,even odd rule] (0,0) rectangle (6,3) (4,1.5) circle (0.7);
+  \draw[boundary] (0,0) rectangle (6,3);
+  \draw[boundary] (4,1.5) circle (0.7);
+  % pieces
+  \draw[openpath,dash pattern=on 3pt off 2pt] (-1,1.5) -- (0,1.5);
+  \draw[offsetpath,line width=1.6pt] (0,1.5) -- (3.3,1.5);
+  \draw[openpath,dash pattern=on 3pt off 2pt] (3.3,1.5) -- (4.7,1.5);
+  \draw[offsetpath,line width=1.6pt] (4.7,1.5) -- (5.5,1.5) -- (5.5,3);
+  \draw[signal,line width=2.4pt,opacity=0.75] (5.5,3) -- (2,3);
+  \draw[openpath,dash pattern=on 3pt off 2pt] (2,3) -- (2,4);
+  % direction
+  \draw[-{Stealth[length=2mm]},openline,line width=0.8pt] (-0.75,1.5) -- (-0.45,1.5);
+  % cut points
+  \foreach \p in {(0,1.5),(3.3,1.5),(4.7,1.5),(5.5,3),(2,3)}{ \node[vtx,fill=black] at \p {}; }
+  % labels of the pieces
+  \node[above,font=\sffamily\scriptsize] at (-0.5,1.5) {1 Out};
+  \node[below,font=\sffamily\scriptsize] at (1.65,1.5) {2 In};
+  \node[below,font=\sffamily\scriptsize] at (4.0,1.42) {3 Out};
+  \node[right,font=\sffamily\scriptsize] at (5.5,2.2) {4 In};
+  \node[above,font=\sffamily\scriptsize] at (3.75,3.0) {5 Boundary};
+  \node[left,font=\sffamily\scriptsize] at (2,3.55) {6 Out};
+  % legend
+  \begin{scope}[shift={(7.0,2.6)}]
+    \draw[offsetpath,line width=1.6pt] (0,0) -- (0.6,0); \node[right,font=\sffamily\scriptsize] at (0.65,0) {\code{Inside}};
+    \draw[openpath,dash pattern=on 3pt off 2pt] (0,-0.4) -- (0.6,-0.4);
+      \node[right,font=\sffamily\scriptsize] at (0.65,-0.4) {\code{Outside}};
+    \draw[signal,line width=2.4pt,opacity=0.75] (0,-0.8) -- (0.6,-0.8);
+      \node[right,font=\sffamily\scriptsize] at (0.65,-0.8) {\code{Boundary}};
+    \node[vtx,fill=black] at (0.3,-1.2) {}; \node[right,font=\sffamily\scriptsize] at (0.65,-1.2) {cut point};
+  \end{scope}
+\end{tikzpicture}
+\caption{The pieces of one open path against a rectangle with a round hole. The path starts at the left. Its pieces
+come in order along the path: Outside, Inside, Outside (in the hole), Inside, Boundary (along the top edge), and
+Outside. Pieces 4 and 5 are cut at the path vertex $(5.5, 3)$, which is on the boundary. The arc lengths of the six
+pieces are $[0, 1]$, $[1, 4.3]$, $[4.3, 5.7]$, $[5.7, 8]$, $[8, 11.5]$ and $[11.5, 12.5]$.}
+\label{fig:ch06-pieces}
+\src{\file{src/clip/clipcore.h}}
+\end{figure}
+
+% =====================================================================================================================
+\section{Clip Open Paths}\label{sec:ch06-clipopen}
+
+\begin{lstlisting}
+std::vector<ClipPiece> clipOpen(const Paths& paths, const Region& region,
+                                const Options& opt = Options());
+Paths clipInside(const Paths& paths, const Region& region,      // Inside and Boundary
+                 const Options& opt = Options());
+Paths clipOutside(const Paths& paths, const Region& region,     // Outside only
+                  const Options& opt = Options());
+\end{lstlisting}
+
+\code{clipOpen} gives every piece of every path. The pieces of one path come in order along it, in its direction.
+The paths come in the order that you gave them. Each piece has:
+
+\begin{itemize}
+  \item \code{path}: the geometry of the piece, an open path in the direction of its source;
+  \item \code{side}: \code{Inside}, \code{Outside} or \code{Boundary};
+  \item \code{source}: the index of its path in \code{paths};
+  \item \code{s0}, \code{s1}: the start and the end of the piece, as arc lengths along the source path, with
+        $0 \le s_0 < s_1 \le$ \code{length(source)}.
+\end{itemize}
+
+The pieces of a path partition it. The first piece starts at $s_0 = 0$, each piece starts where the one before it
+ends, and the last piece ends at the length of the path.
+
+\code{clipInside} gives the \code{Inside} and the \code{Boundary} pieces, because the region holds its boundary.
+\code{clipOutside} gives the \code{Outside} pieces. Both give the paths only, without the sides and the intervals.
+
+\subsection{What a piece holds}
+
+CamClip clips each path as you gave it. It does not normalise the path first.
+\begin{itemize}
+  \item A vertex of the source inside a piece keeps its coordinates and its tag, bit for bit. A whole source segment
+        keeps its bulge, bit for bit (G15). An arc over half a turn stays one segment, so a piece can have
+        $\abs{\bulge} > 1$ where its source had it.
+  \item A part of a segment has the bulge of its part of the arc. Its new end point is a cut point. It has the tag
+        of its segment. The bulge of the part comes from its own stored chord and the radius of the source arc, not
+        from the fraction alone.
+  \item A part of an arc that is more than half a turn is stored as its two halves, split at the point of the source
+        at the middle fraction, with the tag of the segment. Thus such a piece has one vertex more. A single arc
+        between two close points has its circle fixed by them, and the rounding of its ends could turn that circle.
+        Each half spans more than a quarter turn between ends at least $r\sqrt{2}$ apart, so the rounding moves it by
+        about 1.4 units in the last place.
+  \item An arc whose bulge is subnormal is one chord. Its sagitta is under $2^{-985}\tol$.
+  \item A segment of no length is left out of the pieces.
+  \item A path outside the input domain (section~\ref{sec:ch04-domain}), a path of one vertex, and a path of no length
+        have no piece.
+\end{itemize}
+
+\code{clipOpen}, \code{clipInside}, and \code{clipOutside} return nothing for a region or an \code{Options} value
+outside the input domain. For such input, \code{sides} gives all false, and \code{within}, \code{avoids}, and
+\code{crosses} give \code{false}: the safe answer, not the answer of an empty path.
+
+Only the kernel sees normalised pieces: an arc over half a turn as its two halves, and an arc above the radius cap
+$R_{\max} = \tol \cdot 2^{44}$ as chords with a sagitta of at most $\tol/2$. The kernel maps its cut positions back to
+fractions of the source segment.
+
+\subsection{Closed paths}
+
+\code{clipOpen} accepts a closed path. It clips it as an open path from its first vertex round to that vertex again.
+The first and the last piece are not joined across the first vertex, so each piece keeps $s_0 < s_1$. Use a closed
+path to get the part of a boundary that lies between two levels, with its tags, for a roughing pass that follows the
+profile.
+
+\subsection{The tolerance of a clip}
+
+Each path is clipped with its own tolerance: the $\tol$ of the joint box of the region and that one path. \code{Options::eps}
+replaces the automatic value, down to the floor (chapter~\ref{ch:tolerance}). The kernel works in the local frame of
+that box. So the pieces of a path are those of \code{clipOpen} of that path alone, whatever other paths are in the
+call. The forms of the \code{Locator} use the automatic $\tol$ and give the same pieces bit for bit.
+
+Far from the origin, the tolerance of each box has the term $32\,\mathrm{ulp}(X)$ of section~\ref{sec:ch04-grid}. The
+clip forms each $\tol$ from a box with \code{tolerance()} or \code{minTolerance()}, and it puts each calculated point
+into the coordinates with at most two roundings for each coordinate. Thus G3 holds wherever the work is in the domain. Check C4.14 runs the clip checks on drawings moved $2^{20}$ to $2^{40}$ times their size, with 0 failures;
+cut points are at most $2\tol$ from the boundary (bound $4\tol$).
+
+\begin{note}
+\code{clipOpen} has no \code{Report} argument. The kernel counts its residual failures inside the library, but a
+caller cannot read the count.
+\end{note}
+
+\begin{lstlisting}[caption={Clip one tool path},label={lst:ch06-clip}]
+#include <camclip/camclip.h>
+using namespace camclip;
+// The rectangle 6 x 3 with a round hole.
+Region part = makeRegion(Paths{rect(0, 0, 6, 3), circle({4, 1.5}, 0.7)},
+                         FillRule::EvenOdd);
+Path move;
+move.moveTo({-1, 1.5}).lineTo({5.5, 1.5}).lineTo({5.5, 3})
+    .lineTo({2, 3}).lineTo({2, 4});
+std::vector<ClipPiece> pieces = clipOpen(Paths{move}, part);
+// Six pieces, as in figure 6.1:
+//   Outside [0, 1], Inside [1, 4.3], Outside [4.3, 5.7],
+//   Inside [5.7, 8], Boundary [8, 11.5], Outside [11.5, 12.5]
+for (const ClipPiece& pc : pieces)
+    if (pc.side == Side::Inside)
+        emitCut(pc.path);              // your code: a cutting move
+    else
+        emitRapid(pc.path);            // your code: a move in the air
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{How a Path Is Cut}\label{sec:ch06-method}
+
+\code{clipOpen} uses the \term{direct method}. It does not build an arrangement. For each path, it does these steps:
+
+\begin{enumerate}
+  \item \textbf{Pieces for the kernel.} Each segment of the path becomes one or more kernel pieces in the local frame.
+        The region segments whose boxes meet the box of the segment, grown by $2\tol$, come from the box tree of the
+        region.
+  \item \textbf{Contacts.} The kernel (chapter~\ref{ch:numerics}) gives the contacts of each pair: crossings, touches,
+        end contacts and the ends of overlaps. Each contact is a cut position along the segment.
+  \item \textbf{Cuts.} A cut within $\tol/2$ (along the path) of a vertex of the path moves to that vertex. Cuts within
+        $\tol/2$ of one another are one cut.
+  \item \textbf{Sides.} Each stretch between two cuts gets a side.
+        \begin{itemize}
+          \item It is \code{Boundary} if its middle lies in an overlap of the kernel.
+          \item Otherwise its side is the winding number at its first \term{witness}: the first of its middle and its
+                dyadic points, down to $1/64$ of the stretch, that is farther than $\tol$ from the boundary. The
+                winding number there is exact (G10).
+          \item A stretch longer than $4\tol$ with no witness among its samples goes to a \term{cover test}. The
+                points within $2\tol$ of a region segment form a band, or an annular sector, with two end discs. The
+                points where the stretch meets the edges of these bands split it into parts. The middle of the first
+                part that is farther than $2\tol$ from every segment decides the side.
+          \item A stretch with no witness at all lies within $2\tol$ of the boundary everywhere. A run of such
+                stretches of total length at most $4\tol$ stands for one meeting point with the boundary. It goes to
+                its neighbours, and one cut is put at the break of the run nearest its middle. A longer run is
+                \code{Boundary}.
+        \end{itemize}
+  \item \textbf{Joins.} Stretches of the same side are joined across a vertex of the path. At a cut they are joined
+        only if both are \code{Boundary}.
+\end{enumerate}
+
+Between two contacts the path does not cross the boundary. So each point of a stretch that is farther than $\tol$
+from the boundary is on the same side, and one such point decides for the whole stretch. A point within $\tol$ of the
+boundary decides nothing. Guarantee G3 makes no statement within $4\tol$ of the boundary, and a cut moves by at most
+$2\tol$ along the path, so each cut point stays within $4\tol$ of the boundary.
+
+Why the run rule is necessary: when a path passes a vertex of the region, the kernel can report the meeting on each of
+the two region segments at slightly different places. The stretch between those two contacts is a few $\tol$ long, and
+its middle is within $\tol$ of the boundary. The run rule makes that stretch one meeting point.
+
+Why the cover test is necessary: a stretch with no witness among its 63 samples is not always a stretch along the
+boundary. A path arc concentric with a region arc, at exactly $\tol$ outside it, can run past the end of the region
+arc. The part beyond the end is after the last sample, and without the cover test it would be reported as
+\code{Boundary} up to \num{1.97e7}~$\tol$ from the boundary. With the cover test, the worst \code{Boundary} point is
+1.06~$\tol$ from the boundary (check C4.7).
+
+An arc over half a turn is split for the kernel at the apex of its stored ends, and only then moved into the local
+frame. If the apex were formed from the moved ends, the rounding of the ends would turn the circle of an arc near a
+full turn: a chord of 15.6~$\tol$ would put a cut 11.9~$\tol$ off the boundary. Check C4.13 measures cut points at
+most \num{1.9e-6}~$\tol$ from the boundary near the origin, and $0.906\tol$ far out.
+
+\paragraph{Cost.} The cost for $m$ path pieces against a region of $n$ segments is $O((m + k)(\log n + x))$, with $k$
+overlap records and $x$ pairs within reach:
+\begin{itemize}
+  \item The overlap records of a segment are sorted once. One index then moves forward over them as the stretches come
+        in order along the path. For a path along a 10,000-gon, the test looks at 10,000 records for 10,000
+        stretches, where a scan looks at $10^8$.
+  \item A region segment of more than 8 kernel pieces keeps its pieces and a box tree of them for the whole path. A
+        path piece is paired only with the pieces whose boxes meet its own box grown by $2\tol$. Check C4.17, at the
+        floor of $\tol$ with 8,807 chords on each side, measures 2.50 kernel calls for each chord (bound 8); a scan of
+        all pieces would make \num{77580863} calls.
+  \item The cover test keeps the region pieces of the clip and the pieces of the current path segment, and finds the
+        first piece of a stretch by binary search. Check C4.18 measures 1.73 units of work for each chord and stretch
+        (bound 8).
+\end{itemize}
+
+% =====================================================================================================================
+\section{Test a Path without Cutting It}\label{sec:ch06-predicates}
+
+\begin{lstlisting}
+struct PathSides {
+    bool inside = false, outside = false, boundary = false;
+};
+PathSides sides(const Path& path, const Region& region, const Options& opt = Options());
+bool within(const Path& path, const Region& region, const Options& opt = Options());  // no Outside
+bool avoids(const Path& path, const Region& region, const Options& opt = Options());  // no Inside
+bool crosses(const Path& path, const Region& region, const Options& opt = Options()); // both
+\end{lstlisting}
+
+These functions tell you which kinds of piece \code{clipOpen} would give for one path. They do not build the pieces.
+
+\begin{table}[htbp]
+\centering
+\caption{The predicates and the pieces of \code{clipOpen}}
+\label{tab:ch06-predicates}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.0cm}P{4.6cm}LP{1.8cm}@{}}
+\toprule
+\textbf{Function} & \textbf{True when} & \textbf{Typical question} & \textbf{Empty path} \\
+\midrule
+\code{sides} & (one flag for each kind of piece) & What does this move do? & all false \\
+\code{within} & no \code{Outside} piece & Does the lead-in stay in the waste region? & true \\
+\code{avoids} & no \code{Inside} piece & Does the rapid stay out of the stock? & true \\
+\code{crosses} & an \code{Inside} piece and an \code{Outside} piece & Does this move go in and out? & false \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/clip.h}, \file{src/clip/relate.cpp}}
+\end{table}
+
+\code{Boundary} pieces do not change \code{within} or \code{avoids}. A path along the boundary is within the region
+(the region holds its boundary), and it also avoids the interior.
+
+The predicates use the same classification as \code{clipOpen}. Their answers therefore agree with the pieces by
+construction, and check P20.3 confirms it on the whole corpus. Each predicate stops as soon as its answer is known:
+\code{sides} when all three kinds are found, \code{within} at the first \code{Outside} stretch, \code{avoids} at the
+first \code{Inside} stretch, and \code{crosses} when both are found. The code takes the segments in order and settles a
+stretch as soon as no later segment can change it. Check C4.8 uses a path of \num{1003} segments whose first three
+segments give every kind: \code{sides} reads 4 segments, \code{within} 1, and \code{avoids} and \code{crosses} 2.
+
+\begin{lstlisting}[caption={Test lead-ins with a Locator},label={lst:ch06-leads}]
+// The waste: where the tool may go.
+Locator waste(wasteRegion);
+// A lead-in arc to the contact point P0, centre C, radius a.
+Path lead;
+lead.moveTo(start).arcTo(P0, C, /*clockwise=*/false);
+if (waste.within(lead)) {
+    // No part of the lead enters the material. A part along the
+    // boundary of the waste is allowed.
+}
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{Level Intervals}\label{sec:ch06-level}
+
+\begin{lstlisting}
+std::vector<Interval> levelIntervalsY(const Region& region, double level, double minLength = 0.0);
+std::vector<Interval> levelIntervalsX(const Region& region, double level, double minLength = 0.0);
+\end{lstlisting}
+
+\code{levelIntervalsY} gives the parts of the line $y = \text{level}$ that are in the region, as intervals of $x$.
+\code{levelIntervalsX} gives the parts of the line $x = \text{level}$, as intervals of $y$. The intervals are in
+ascending order. An interval shorter than \code{minLength} is dropped. These are the passes of a roughing cycle: one
+call for each level.
+
+The function clips one line across the bounding box of the region, by the direct method, at the tolerance of the box
+of the region. The rules:
+\begin{itemize}
+  \item The region is a closed set, so \code{Inside} and \code{Boundary} pieces count. Pieces that meet end to end are
+        one interval. A level along the step of an L shape gives one interval over the lower edge and the inside. A
+        level through the point where two discs touch gives one interval.
+  \item A line that meets the region at one point only gives no interval.
+  \item A level within $\tol$ of a tangent level is a touch of the kernel. It gives no interval, although the true
+        chord can be up to $2\sqrt{2r\tol}$ long. Every point of that chord is within $\tol$ of the boundary.
+  \item A level outside the box of the region, a level that is not finite, and an empty region give no interval.
+\end{itemize}
+
+The ends of an interval are exact crossings of the line with the lines and arcs of the region, within $\tol/8$ of both
+(the residual of the kernel). You do not have to turn a region by a quarter turn to get intervals in $y$: use
+\code{levelIntervalsX}.
+
+% =====================================================================================================================
+\section{Bounds in a Window}\label{sec:ch06-window}
+
+\begin{lstlisting}
+Box boundsInWindow(const Region& region, const Box& window);
+\end{lstlisting}
+
+\code{boundsInWindow} gives the exact bounding box of the part of the region inside an axis-aligned window. It is the
+box of the \term{regularised} intersection, the closure of the common interior. That is the box that
+\code{bounds(intersect(region, makeRegion(rect)))} gives, but no intersection is built. ``Exact'' is within $4\tol$,
+the bound of G3: a vertex of the region within $4\tol$ of a side of the window can count as inside. \tname{t_clip_ref}
+measures at most $1.875\tol$ beyond the exact box (section~\ref{sec:ch06-ref}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,scale=0.85]
+  % Left: a disc of radius 2 and the window [-3, 0.8] x [-1, 3]. The part inside: x from -2 to 0.8, y from -1 to 2.
+  \begin{scope}
+    \begin{scope}
+      \clip (-3,-1) rectangle (0.8,3);
+      \fill[bandfill] (0,0) circle (2);
+    \end{scope}
+    \draw[boundary] (0,0) circle (2);
+    \draw[openpath,dash pattern=on 4pt off 2pt] (-3,-1) rectangle (0.8,3);
+    \draw[offsetpath,line width=0.9pt] (-2,-1) rectangle (0.8,2);
+    \node[anchor=south west,font=\sffamily\scriptsize,text=openline] at (-3,3) {window};
+    \node[font=\sffamily\scriptsize,text=offsetline,align=center] at (-0.6,0.5) {result\\box};
+    \node[font=\sffamily\scriptsize,text=navy] at (1.6,-1.75) {region};
+    \foreach \p in {(-2,-1),(0.8,-1),(0.8,2),(-2,2)}{ \node[vtx,fill=offsetline] at \p {}; }
+    \node[font=\sffamily\scriptsize,anchor=east] at (-3.05,-1) {$y_{\min} = -1$};
+    \node[font=\sffamily\scriptsize,anchor=south] at (0.8,3.02) {$x_{\max} = 0.8$};
+    \node[font=\sffamily\small\bfseries,text=navy] at (-0.5,-2.6) {\code{boundsInWindow}};
+  \end{scope}
+  % Right: an annulus (radii 2 and 1) and the level y = 0.5. Intervals: x in [-1.936, -0.866] and [0.866, 1.936].
+  \begin{scope}[shift={(7.2,0)}]
+    \fill[regionfill,even odd rule] (0,0) circle (2) (0,0) circle (1);
+    \draw[boundary] (0,0) circle (2) (0,0) circle (1);
+    \draw[constr] (-2.6,0.5) -- (2.6,0.5);
+    \draw[offsetpath,line width=1.8pt] (-1.936,0.5) -- (-0.866,0.5);
+    \draw[offsetpath,line width=1.8pt] (0.866,0.5) -- (1.936,0.5);
+    \foreach \x in {-1.936,-0.866,0.866,1.936}{ \node[vtx,fill=offsetline] at (\x,0.5) {}; }
+    \node[anchor=west,font=\sffamily\scriptsize] at (2.6,0.5) {$y = 0.5$};
+    \node[font=\sffamily\scriptsize,anchor=south] at (-1.4,0.55) {$I_1$};
+    \node[font=\sffamily\scriptsize,anchor=south] at (1.4,0.55) {$I_2$};
+    \node[font=\sffamily\small\bfseries,text=navy] at (0,-2.6) {\code{levelIntervalsY}};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: the box of the part of a disc of radius 2 inside the window $[-3, 0.8]\times[-1, 3]$. The disc gives
+$x_{\min} = -2$ and $y_{\max} = 2$. The window edges give $x_{\max} = 0.8$ and $y_{\min} = -1$. Right: the level
+$y = 0.5$ across an annulus with radii 2 and 1 gives two intervals, $I_1 = [-\sqrt{3.75}, -\sqrt{0.75}]$ and $I_2 = [\sqrt{0.75}, \sqrt{3.75}]$.}
+\label{fig:ch06-window}
+\src{\file{src/clip/window.cpp}, \file{src/clip/level.cpp}}
+\end{figure}
+
+The rules:
+\begin{itemize}
+  \item The result is empty when the region and the window share no area. A region that touches the window only along
+        an edge or at a point gives the empty box. A window of no width or of no height gives the empty box.
+  \item A window edge can be infinite. \code{\{5, -inf, +inf, +inf\}} is the half-plane $x \ge 5$. A strip, a quadrant
+        and the whole plane are windows too.
+  \item A window with a NaN edge gives the empty box.
+\end{itemize}
+
+The \code{Box} fields are in the order \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax}.
+
+\subsection{How it is calculated}
+
+The box of a compact set is the box of its boundary. The boundary of the regularised intersection of the region $R$
+and the window $W$ has three parts:
+\begin{enumerate}
+  \item the boundary of $R$ inside $W$: the \code{Inside} pieces of the loops of $R$ clipped against $W$;
+  \item the boundary of $W$ inside $R$: the \code{Inside} pieces of the edges of $W$ clipped against $R$;
+  \item the parts where the two boundaries run together with both interiors on the same side: the \code{Boundary}
+        pieces of the loops of $R$ whose direction is that of the counter-clockwise window edge they run along.
+\end{enumerate}
+The loops of $R$ have their interior on the left (invariant I2, chapter~\ref{ch:data}), and so has the window when it
+is taken counter-clockwise. Where the directions are opposite, $R$ and $W$ only touch along that edge, and that edge
+does not count. The box of the pieces includes the axis extremes of each arc piece.
+
+Before the clip, the window is cut down to the box of $R$ grown by an eighth of its size. The new edges are farther
+than that from $R$, so the answer does not change. The tolerance is thus that of the region, however large the window
+is, and infinite edges become finite ones.
+
+\begin{lstlisting}[caption={The floor of a part at one $z$},label={lst:ch06-window}]
+// A lathe half-section: x is z, y is the radius r.
+const double inf = std::numeric_limits<double>::infinity();
+Box slice = boundsInWindow(part, Box{zc - 1e-3, -inf, zc + 1e-3, inf});
+if (!slice.empty()) {
+    double floorR = slice.ymin;        // the lowest radius of the part in the slice
+}
+// Or the exact floor on the line z = zc itself:
+std::vector<Interval> iv = levelIntervalsX(part, zc);
+if (!iv.empty()) {
+    double floorAtZ = iv.front().lo;   // the lowest interval comes first
+}
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{What Each Function Guarantees}\label{sec:ch06-guarantees}
+
+\begin{keyresult}
+G3 for \code{clipOpen}: every cut point (a piece end that is not an end of the path) lies within $4\tol$ of the boundary of the region, and every point of a
+\code{Boundary} piece lies within $4\tol$ of the boundary. A point of a piece that is farther than $4\tol$ from the
+boundary is on the side of its piece.
+\end{keyresult}
+
+The other promises of this chapter:
+\begin{itemize}
+  \item \textbf{Partition.} The pieces of a path cover it once, in order, from $s = 0$ to its length.
+  \item \textbf{Source geometry.} A source vertex in a piece keeps its coordinates and its tag, and a whole source
+        segment keeps its bulge, bit for bit (G15). Each point of a piece lies on the source path.
+  \item \textbf{Independence.} The pieces of a path do not depend on the other paths of the call.
+  \item \textbf{Agreement.} \code{sides} and the predicates agree with the pieces. The \code{Locator} forms give the
+        answers of the plain forms bit for bit.
+  \item \textbf{Scale.} A clip of the input scaled by $2^k$ gives the pieces scaled by $2^k$, bit for bit (G14).
+  \item \textbf{Level intervals.} Each end is within $\tol/8$ of the line and of the region segment that it crosses.
+  \item \textbf{Window.} \code{boundsInWindow} is the box of the regularised intersection.
+\end{itemize}
+
+Table~\ref{tab:ch06-checks} gives the checks of the clip module and their worst cases. In the guarantee report,
+\file{t\_clip} makes \num{6604382} checks with 0 failures, and \file{d\_clip} makes \num{2639} checks with 0 failures.
+
+\begingroup\small
+\begin{longtable}{@{}P{1.3cm}P{7.3cm}P{6.3cm}@{}}
+\caption{Checks of the clip module}\label{tab:ch06-checks}\\
+\toprule
+\textbf{Check} & \textbf{What it does} & \textbf{Worst case (bound)} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Check} & \textbf{What it does} & \textbf{Worst case (bound)} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+C4.1 & Fixed cases: along two edges, touching a corner, tangent to an arc, tangent to a hole from inside, a path vertex
+  on an edge, a closed path, an arc over half a turn; 8 orientations, scales $2^{-10}$ to $2^{10}$; \num{4704} cases &
+  every piece on its expected side; interval ends \num{9.5e-7}~$\tol$ from the closed forms ($4\tol$) \\
+C4.2 & Level intervals of discs, annuli and rounded rectangles at random levels, $64\tol$ or more from tangency &
+  ends \num{3.2e-6}~$\tol$ from the arc ($\tol/8$); $\abs{x - x^*}\sin\varphi$ \num{3.6e-6}~$\tol$ ($\tol/8$);
+  \code{levelIntervalsX} on the mirror \num{4.8e-6}~$\tol$ from \code{levelIntervalsY} ($\tol/4$) \\
+C4.3 & The pieces at scale $2^k$, $k$ from $-40$ to 40, against the pieces at $2^0$ times $2^k$; 280 cases &
+  0 differences, bit for bit \\
+C4.4 & \code{boundsInWindow} against closed forms: a disc cut through its centre, an L shape with its step on a window
+  edge, regions that touch the window, windows of no width, windows from $10^2$ to $10^{100}$ around a disc, windows
+  with infinite edges, NaN edges & all pass; huge windows 0~$\tol$ from the closed form ($4\tol$) \\
+C4.5 & Paths that pass within a few $\tol$ of a region vertex; a path that ends within $\tol/4$ of an edge; a
+  segment shorter than $\tol/2$ across an edge & all pass \\
+C4.6 & The lead test: \num{10000} leads (a line and an arc) through a \code{Locator}, best of 3 runs &
+  \SI{7.4}{\micro s} per lead on bird1, \SI{5.6}{\micro s} on the stand-in outline (\SI{20}{\micro s}) \\
+C4.7 & Path arcs concentric with a region arc at $r \pm c\,\tol$, $c$ from 0.5 to 2, past the end of the region arc;
+  lines along an edge past its corner & \code{Boundary} point 1.06~$\tol$ ($4\tol$) \\
+C4.8 & Early stop of the predicates on a path of \num{1003} segments & segments read: 4, 1, 2, 2 (bounds 4, 1, 2, 2)
+  \\
+C4.9 & Arcs above the radius cap, at $R_{\max}/2$, $R_{\max}$ and $2R_{\max}$, radii to $10^{16}$, flat arcs; \num{6480}
+  cases, \num{923712} samples & cut points and \code{Boundary} points within 1~$\tol$ ($4\tol$); 0 far samples on the
+  wrong side \\
+C4.10 & A path clipped with a stray path at $10^2$, $10^4$ or $10^8$ in the same call; 24 cases & 0 differences from
+  the path alone \\
+C4.11 & Segments of no length inside, outside, at a crossing, on an edge, at a corner, in a closed path & 0 failures \\
+C4.12 & Subnormal bulges and flat arcs whose radius is beyond the doubles, as paths and as region edges; 8
+  orientations, both directions; \num{1600} cases & each call ends; 0 partition failures; 0 far samples on the wrong
+  side; at most 3 kernel calls a case (64) \\
+C4.13 & Arcs near a full turn (gaps of $10^{-2}$ to $10^{-13}$ of a turn), cut near their ends and in the middle of the
+  sweep & pieces \num{8.7e-7}~$\tol$ from the source ($\tol/16$); cut points \num{1.9e-6}~$\tol$ from the boundary
+  ($4\tol$) \\
+C4.14 & The checks of the clip on drawings moved $2^{20}$ to $2^{40}$ sizes from the origin & 0
+  failures; cut points $2\tol$ ($4\tol$); piece points $0.0343\tol$ ($\tol/16$) \\
+C4.15 & A path along a regular 100-, 1,000-, and 10,000-gon & 1 record looked at for each record (1) \\
+C4.16 & Arcs whose apex is beyond the doubles, lines longer than \code{DBL\_MAX}; 900 paths & no piece exactly for the
+  756 paths outside the domain; 0 wrong \\
+C4.17 & A path on a region arc above the radius cap, at the floor of $\tol$ & 2.50 kernel calls for each chord (8) \\
+C4.18 & A path at 0.9 to 1.1~$\tol$ along that arc, where the cover test decides & 1.73 units of work for each chord
+  and stretch (8) \\
+C4.19 & Squares and half discs at the upper edge of the domain, with lines across them & 12 lines; cut
+  \num{1.4e-6}~$\tol$ from the edge ($4\tol$) \\
+G3 & Cut points (\num{21543} samples) and \code{Boundary} points (\num{283050} samples) & 1.1~$\tol$ and 1.06~$\tol$
+  ($4\tol$) \\
+P20.1 & The pieces partition each path; piece points on the source & 0 failures; \num{1.4e-6}~$\tol$ ($\tol/16$) \\
+P20.2 & The middle of each piece against \code{locate} & 0 mismatches \\
+P20.3 & \code{sides}, \code{within}, \code{avoids}, \code{crosses} against the pieces & 0 mismatches \\
+P20.4 & \code{Locator} forms against the plain forms & 0 differences, bit for bit \\
+P20.5 & \code{boundsInWindow} against a dense sampling, 561 windows & beyond the result \num{4.8e-7}~$\tol$ ($4\tol$) \\
+P20.6 & Histogram polygons against integer windows, most of them on an edge, 8 orientations, \num{38400} windows &
+  0 different from the exact answer \\
+P20.7 & The pieces of each path in a call against the path alone, whole corpus & 0 differences \\
+D4.1 & Inside and outside lengths against a Clipper2 bracket, 391 subjects & 0.068 of the slack (1) \\
+D4.2 & Level intervals against the Clipper2 bracket, 480 lines & 0 failures \\
+\end{longtable}
+\endgroup
+\src{\file{tests/unit/t\_clip.cpp}, \file{tests/diff/d\_clip.cpp}}
+
+\subsection{The reference clip on the arrangement}\label{sec:ch06-ref}
+
+A second \code{clipOpen} is built on the arrangement: \code{detail::clipOpenRef} in
+\file{src/clip/clip\_ref.cpp}. It is internal and exists for the tests: the tests
+require it and the direct \code{clipOpen} to agree. It is the one file of the clip module that uses the arrangement.
+
+For each path, it uses the frame and the $\tol$ of the direct clip (\code{clipFrame}). The loops of the region go into
+channel 0 as \code{Boundary}. Each segment of the path goes into channel 1 as an open path of its own, with no winding
+delta, so that the owners of each edge name the source segment. After noding, the faces and the labels, each edge of
+the path gets its side:
+\begin{itemize}
+  \item \code{Boundary} if it also has an owner in channel 0;
+  \item else \code{Inside} if its face has a winding number other than 0 in channel 0;
+  \item else \code{Outside}.
+\end{itemize}
+The walk of a segment can pass a vertex twice (K11). The reference therefore takes the walk as the Euler trail of the
+records of the segment, from the one vertex whose out-degree is larger than its in-degree by one, and checks the shape
+of the trail (\code{brokenWalks} otherwise). The position of a vertex along an arc is the fraction of arc length of
+its nearest point on the arc. Parts of one side are joined as the direct clip joins them.
+
+The reference has a wider bound than the direct clip: $8\tol$, not $4\tol$. The walk of a segment lies within
+$4\tol$ of the segment (K10), and a face label is the winding number only at points more than $4\tol$ from the
+region's input (K9). Thus the reference gives the winding number at each point more than $8\tol$ from the region's
+boundary.
+
+\tname{t_clip_ref} checks the arrangement half of P20 (table~\ref{tab:ch06-ref}). Every fourth case also runs far from
+the origin, translated by $(1.37, -0.71) \cdot 2^{40}$ times its size.
+
+\begin{table}[htbp]
+\centering
+\caption{The arrangement half of P20 (\tname{t_clip_ref}, seed 7, default count)}\label{tab:ch06-ref}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.1\linewidth}LP{0.28\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{What it checks} & \textbf{Worst case (bound)} \\
+\midrule
+P20.8 & The reference's pieces partition each path by arc length: $s_0 = 0$, contiguous bit for bit, $s_1$ equal to the
+  length, $s_0 < s_1$ & 0 failures on \num{1744} paths, 286 far from the origin; 0 broken walks \\
+P20.9 & The direct side against the winding number beyond $4\tol$ from the boundary, the reference side beyond $8\tol$
+  & 0 wrong; where the two differ, at most $3.57\tol$ from the boundary ($8\tol$) \\
+P20.10 & Copied region segments longer than $\tol$ are \code{Boundary} in both & \num{1535} of \num{1535} \\
+P20.11 & \code{bounds(intersect(R, makeRegion(W)))} inside \code{boundsInWindow(R, W)} grown by $4\tol$, \num{1050}
+  windows & $1.84\tol$ ($4\tol$); 0 deep points missed \\
+P20.11 & \code{boundsInWindow(R, W)} inside the exact box of the closed $R \cap W$, in long double, grown by $4\tol$ &
+  $1.875\tol$ ($4\tol$) \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/clip/clip\_ref.h}; \file{tests/unit/t\_clip\_ref.cpp}.}
+\end{table}
+
+The second check of P20.11 needs no boolean. It computes the exact box from the definition: the vertices of
+$R$ in $W$, the crossings of the lines and arcs of $R$ with the four sides of $W$ that lie in $W$, the axis extremes of
+the arcs of $R$ in $W$, and the corners of $W$ in the closed $R$. The worst of $1.875\tol$ occurs only far from the
+origin. There, a vertex of $R$ up to $1.875\tol$ outside a side of $W$ counts as inside, which G3 allows. Thus
+\code{boundsInWindow} is exact to $4\tol$, not to $\tol/8$ as the comment of \file{src/clip/window.cpp} says.
+
+\begin{note}
+P20.8 also checks each end of a reference piece against the point of the path at its arc length: at most
+\num{3.4e-6}\,$\tol$ (bound $\tol/16$). It does not check that the sides alternate where pieces are joined
+(section~\ref{sec:ch09-open7}).
+\end{note}
+
+% =====================================================================================================================
+\section{Use in CAM Programs}\label{sec:ch06-apps}
+
+A CAM program written for Clipper2 answers the questions of this chapter with polygons and with samples. This
+section shows the usual cases and the CamClip call that answers each one. Chapter~\ref{ch:migration} gives the full
+call map.
+
+\subsection{Milling: lead-ins and features in a pocket}
+
+A mill program plans each lead-in so that it stays in the waste. With Clipper2 it tests a lead arc at a number of
+points of its half circle (16, say) and a lead line at fewer, each with \code{PointInPolygon} on the flattened waste
+loops, and counts a point that \code{IsOn} a loop as waste. A lead arc that enters the material between two samples
+passes that test.
+
+\begin{itemize}
+  \item With CamClip, make a \code{Locator} of the waste region once. Then test each lead with
+        \code{within(lead)}. A \code{Boundary} piece is allowed, as \code{IsOn} is. The answer is exact for the
+        whole arc, not for some points of it. Check C4.6 measures this test at \SI{7.4}{\micro s} per lead on bird1.
+\end{itemize}
+
+A pocket operation clears the other features of the drawing that lie in the pocket. With Clipper2 it samples each
+feature and tests each sample with \code{PointInPolygon}.
+
+\begin{itemize}
+  \item With CamClip, a feature is cleared with the pocket when \code{avoids(feature, pocket)} is false. Then the
+        feature has an \code{Inside} piece.
+\end{itemize}
+
+\subsection{Turning: windows and levels}
+
+A lathe program finds the extent of the part in a window many times, for example the top of a groove. With
+Clipper2 it intersects the part with a rectangle and takes the box of the result.
+
+\begin{lstlisting}
+// With Clipper2: a window rect(zmin, zmax, rmin, rmax), an intersection, the box of its vertices.
+Box sl = vertexBox(Intersect(part, rect(g.zLeft, g.zRight,
+                   g.inside ? 0.0 : rSplit, g.inside ? rSplit : rOut + 1.0)));
+// With CamClip: no intersection is built. Box is {xmin, ymin, xmax, ymax}.
+Box sl = boundsInWindow(part, Box{g.zLeft, g.inside ? 0.0 : rSplit,
+                                  g.zRight, g.inside ? rSplit : rOut + 1.0});
+\end{lstlisting}
+
+\begin{caution}
+A lathe window is often ordered $(z_{\min}, z_{\max}, r_{\min}, r_{\max})$. CamClip's \code{Box} is
+$\{x_{\min}, y_{\min}, x_{\max}, y_{\max}\}$, and \code{rect} of CamClip takes $(x_{\min}, y_{\min}, x_{\max},
+y_{\max})$. Change the order of the arguments when you move a call.
+\end{caution}
+
+Other uses in a lathe program:
+\begin{itemize}
+  \item \textbf{Slice loops.} A loop that steps a thin window by a small amount (\SI{0.05}{mm}, say) until the slice
+        has area, for example to find the room behind a thread, finds the first $z$ at which the window meets the
+        region. That $z$ is the $x_{\min}$ or the $x_{\max}$ of one \code{boundsInWindow} call over the whole range.
+        One call gives the exact $z$. The loop gives it to the step.
+  \item \textbf{Thin windows.} The floor at one $z$, for parting and grooving, is found with a window a few
+        \si{\micro m} wide and very high. With CamClip the high sides can be infinite
+        (listing~\ref{lst:ch06-window}). For the floor on the line $z = z_c$ itself, use
+        \code{levelIntervalsX(part, zc)}.
+  \item \textbf{Roughing levels.} With Clipper2, a roughing level is an open line clipped against the part, after
+        the part is mapped into $(u, v)$ coordinates for each kind of roughing; short intervals are dropped and the
+        rest sorted. With CamClip, one call on the part replaces both: \code{levelIntervalsY(part, r, 0.01)} for an
+        outside longitudinal level at the radius $r$, \code{levelIntervalsY(part, -v, 0.01)} for an inside
+        longitudinal level $v$ (where $v = -r$), and \code{levelIntervalsX(part, z, 0.01)} for a facing level at
+        $z$. The intervals come in ascending order; read them from the back to cut from high $z$ to low $z$. A
+        \code{minLength} of 0.01 keeps an interval of exactly \SI{0.01}{mm}.
+\end{itemize}
+
+\subsection{Summary of the replacements}
+
+\begin{table}[htbp]
+\centering
+\caption{Clip calls that replace sampled and polygon code}
+\label{tab:ch06-replace}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.4cm}LP{3.6cm}@{}}
+\toprule
+\textbf{With Clipper2} & \textbf{Problem} & \textbf{CamClip} \\
+\midrule
+A lead-in tested at sample points with \code{PointInPolygon} & A short entry between samples is not seen &
+  \code{Locator::within} \\
+Samples of each feature in a pocket, \code{PointInPolygon} & The same, and the flattening error & \code{avoids} \\
+The box of \code{Intersect(part, rect(...))} & Builds a polygon for a box; chords of the arcs &
+  \code{boundsInWindow} \\
+Slice loops in small steps & Many intersections; the answer only to the step & one \code{boundsInWindow} \\
+Level intervals from a Clipper2 open subject & Chords of the arcs; a coordinate swap for each roughing kind &
+  \code{levelIntervalsY}, \code{levelIntervalsX} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/clip.h}}
+\end{table}

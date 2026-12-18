@@ -1,0 +1,782 @@
+\chapter{Frames, Transforms, and 3D Primitives}\label{ch:3d-frames}
+
+This chapter tells you how to use the 3D primitives that the other 3D chapters build on: points and vectors, boxes,
+lines and planes, frames, rigid transforms, and the exact predicates. It tells you how a frame is made from your
+doubles, how points move between a frame and the world, how transforms compose, and which decisions are exact. All the
+functions are in \file{camclip/geometry3.h}. The result type \code{Result3}, the status and reason codes and the
+tolerance rule are in chapter~\ref{ch:geometry3d}. Table~\ref{tab:ch14-functions} lists the functions of this chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}\label{tab:ch14-functions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.4cm}LP{1.4cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+Operators, \code{dot}, \code{cross}, \code{norm}, \code{distance} & Bare values & \ref{sec:ch14-primitives} \\
+\code{bounds3}, \code{unitVector} & The box of points; a unit vector & \ref{sec:ch14-primitives} \\
+\code{makeFrame} (two forms) & A right-handed orthonormal frame & \ref{sec:ch14-frames} \\
+\code{lift}, \code{project} & Local to world, world to local & \ref{sec:ch14-lift} \\
+\code{translation3}, \code{rotation3}, \code{rigidTransform3} & A rigid transform & \ref{sec:ch14-transforms} \\
+\code{compose}, \code{inverse}, \code{apply}, \code{toWorld}, \code{toLocal} & Products, inverses, images &
+  \ref{sec:ch14-transforms} \\
+\code{sideOf}, \code{parallel}, \code{handedness}, \code{relation} & Exact decisions on your doubles &
+  \ref{sec:ch14-predicates} \\
+\code{signedDistance} & The distance from a plane, with its sign & \ref{sec:ch14-predicates} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/geometry3.h}}
+\end{table}
+
+Coordinates are doubles in your units, and angles are radians. Frames are right-handed, and a positive rotation obeys
+the right-hand rule. A translation moves points only: a vector is rotated, never translated. The symbol $u = 2^{-53}$
+is the unit roundoff (chapter~\ref{ch:geometry3d}). A function that can refuse its input returns a \code{Result3}. It
+answers input outside the 3D domain with \code{InvalidInput} and no value, never with an empty value. The vector
+arithmetic and the accessors of stored data return bare values and refuse nothing. No function throws an exception
+except \code{std::bad\_alloc}, and every function is safe on shared \code{const} inputs from several threads.
+
+% =====================================================================================================================
+\section{Points, Vectors, Boxes, Lines, and Planes}\label{sec:ch14-primitives}
+
+A \code{Point3} is a position and a \code{Vector3} is a direction or an offset. Both hold three doubles, 0 by
+default, but their operators differ. The difference of two points is a vector, and a point plus a vector is a point.
+There is no sum of two points. Each operator component is one IEEE operation, rounded once. Two points or two vectors
+are equal (\code{==}) when their components are equal as doubles.
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+inline double dot(Vector3 a, Vector3 b) noexcept { return (a.x * b.x + a.y * b.y) + a.z * b.z; }
+inline Vector3 cross(Vector3 a, Vector3 b) noexcept
+{
+    return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+double norm(Vector3 v) noexcept;
+double distance(Point3 a, Point3 b) noexcept;
+\end{lstlisting}
+
+\begin{description}
+  \item[\code{dot}, \code{cross}] Each component in the order of the header. These are values, not decisions: use
+    them for lengths and angles, never for a sign that must be right (section~\ref{sec:ch14-predicates}).
+  \item[\code{norm}] The vector is scaled by a power of two so that its largest component is in $[1, 2)$. The square
+    root of the sum of squares is then scaled back. The scaling is exact, so no square overflows or underflows. The
+    result is within $3u\abs{v}$ of $\abs{v}$, plus $2^{-1075}$ below $2^{-1022}$ (V4.1). It is infinite only when
+    $\abs{v}$ is beyond the largest double. A zero vector gives 0; a NaN or an infinity gives an infinity or NaN.
+  \item[\code{distance}] \code{norm(a - b)}: within $4u\abs{a - b}$, plus $2^{-1075}$ below $2^{-1022}$ (V4.4).
+\end{description}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+struct Box3 {                         // empty when a max is below its min
+    double xmin = 0.0, ymin = 0.0, zmin = 0.0, xmax = -1.0, ymax = -1.0, zmax = -1.0;
+    bool empty() const noexcept { return xmax < xmin || ymax < ymin || zmax < zmin; }
+};
+struct Line3 {                        // the finite segment from a to b
+    Point3 a, b;
+};
+struct Plane3 {                       // the points q with normal . (q - point) = 0; the normal
+    Point3  point;                    // need not be a unit vector, and is not normalised for
+    Vector3 normal;                   // any exact decision
+};
+\end{lstlisting}
+
+A default \code{Box3} is empty. A box of one point is not empty, but it has no extent, and the tolerance rule gives it
+0. A \code{Line3} is a finite segment, not an infinite line, and its two points can be equal. The normal of a
+\code{Plane3} can have any finite nonzero size. The library never normalises it for an exact decision: the decision
+is about the plane of the doubles that you gave, and a rounded unit normal would be a different plane. These types are
+plain data. Each function checks what it uses.
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Box3> bounds3(const std::vector<Point3>& points);
+Result3<Box3> bounds3(const Line3& line);
+
+Result3<Vector3> unitVector(Vector3 v);
+\end{lstlisting}
+
+\code{bounds3} gives the smallest box of the points, with stored doubles as its faces, and reports the length
+tolerance of that box. A point with a NaN or an infinity is refused with \code{NonFinite}, and a coordinate beyond
+$2^{250}$ with \code{OutsideDomain}. \code{unitVector} divides the scaled vector by its length: the result has a length
+within $4u$ of 1 (V4.2) and a direction within $2u$ radians of $v$ (V4.3), for a vector of any finite size. A zero
+vector gives \code{ZeroVector}, and a NaN or an infinity \code{NonFinite}.
+
+% =====================================================================================================================
+\section{Frames}\label{sec:ch14-frames}
+
+A \code{Frame3} is an origin $o$ and three orthonormal axes $x$, $y$, $z$ with $z = x \times y$. It is the coordinate
+system of a setup, a fixture or a plane of work, and every path, solid and cut lives in one
+(chapters~\ref{ch:3d-paths} to~\ref{ch:3d-cuts}). The accessors \code{origin}, \code{xAxis}, \code{yAxis} and \code{zAxis}
+return the stored doubles. A default \code{Frame3} is the world. Only \code{makeFrame} makes another frame. It derives
+the unit axes once and stores them, so a frame does not change when you use it.
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Frame3> makeFrame(Point3 origin, Vector3 normal, Vector3 xHint);
+Result3<Frame3> makeFrame(Point3 origin, Vector3 x, Vector3 y, Vector3 z);
+\end{lstlisting}
+
+\subsection{How the axes are derived}
+
+\begin{enumerate}
+  \item $z = n/\abs{n}$, with the normal $n$ first scaled by a power of two to its largest component, as in
+        \code{unitVector}. A normal of any finite size gives the same $z$.
+  \item The part of the hint $h$ perpendicular to the normal,
+        \begin{equation}
+        h_\perp = h\,(n \cdot n) - n\,(n \cdot h),
+        \label{eq:ch14-perp}
+        \end{equation}
+        is formed exactly from your doubles, as integers times powers of two. Each component is rounded once, at a
+        common scale, and the vector is normalised.
+  \item Its part along the stored $z$ is removed once (one Gram--Schmidt pass), and it is normalised again: this is
+        $x$. Then $y = z \times x$, normalised.
+\end{enumerate}
+
+Because $h_\perp$ is exact before its one rounding, a hint almost along the normal still gives the right $x$: there is
+no cancellation in $h - (h \cdot z)z$. Only a hint exactly collinear with the normal is refused. The axes are
+orthonormal within $8u$ per entry of $A^{\mathsf T}A - I$ for $A = [x\ y\ z]$; $z$ is within $2u$ radians of the
+normal, and $x$ within $12u$ radians of $h_\perp$, whatever the angle between hint and normal (V1.3). For a normal and
+a hint along signed axes, of any power-of-two lengths, the axes are exactly the signed unit axes (V1.2).
+
+\subsection{Three axes of your own}
+
+The second form takes three axes, for example the columns of a setup that your program read. The sign of
+$\det[x\ y\ z]$ is decided exactly on your doubles: 0 gives \code{CollinearAxes}, a negative sign \code{LeftHanded}.
+The axes are then normalised, and each pairwise cosine must be at most $2^{-32}$ in size, or the result is
+\code{NotOrthonormal}. This is the angular tolerance $\tol_A$ at the automatic tolerance; a frame has no box of work,
+so the test does not depend on its size. Accepted axes give \code{makeFrame(origin, z, x)}: your $y$ decides only the
+acceptance, and the stored $y$ is $z \times x$.
+
+\subsection{Refusals}
+
+Every refusal is \code{InvalidInput} with no value. The origin is tested first, then the normal (or $x$, $y$, $z$),
+then the hint, then the exact conditions.
+
+\begin{description}
+  \item[\code{NonFinite}] A NaN or an infinity in the origin, the normal, the hint or an axis.
+  \item[\code{OutsideDomain}] A coordinate of the origin beyond $2^{250}$ in size.
+  \item[\code{ZeroVector}] A zero normal, hint or axis. Any other finite direction is accepted.
+  \item[\code{CollinearAxes}] $n \times h = 0$ exactly; for three axes, a determinant of exactly 0.
+  \item[\code{LeftHanded}, \code{NotOrthonormal}] Three axes with a negative determinant, or with a pairwise cosine
+    above $2^{-32}$.
+\end{description}
+
+\subsection{Frame equality}
+
+Two frames are equal when their origins and derived axes are equal as doubles. The normals $(0,0,1)$ and $(0,0,2)$
+with the hints $(1,0,0)$ and $(3,0,0)$ give equal frames: the scaling is exact and the hints have one perpendicular
+direction. Origins one ulp apart give frames that are not equal:
+
+\begin{lstlisting}
+Result3<Frame3> f1 = makeFrame({100, 0, 50}, {0, 0, 1}, {1, 0, 0});
+Result3<Frame3> f2 = makeFrame({100, 0, 50}, {0, 0, 2}, {3, 0, 0});
+bool same = *f1.value == *f2.value;          // true: the same derived axes
+const double x1 = std::nextafter(100.0, 200.0);      // one ulp above 100
+Result3<Frame3> f3 = makeFrame({x1, 0, 50}, {0, 0, 1}, {1, 0, 0});
+bool moved = *f1.value == *f3.value;         // false: the origins are one ulp apart
+\end{lstlisting}
+
+Layered solids and cuts use this equality: two operands are in one frame only when their frames are equal bit for bit
+(\code{FrameMismatch}, chapter~\ref{ch:3d-solids}).
+
+% =====================================================================================================================
+\section{Lift and Project}\label{sec:ch14-lift}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<Point3>  lift(const Frame3& frame, Point3 local);
+Result3<Vector3> lift(const Frame3& frame, Vector3 local);
+Result3<Point3>  project(const Frame3& frame, Point3 world);
+Result3<Vector3> project(const Frame3& frame, Vector3 world);
+\end{lstlisting}
+
+For a frame with origin $o$ and axes $x$, $y$, $z$, \code{lift} and \code{project} compute
+\begin{equation}
+p = o + \bigl(p_x\,x + p_y\,y + p_z\,z\bigr), \qquad
+p_l = \bigl(x \cdot (p - o),\ y \cdot (p - o),\ z \cdot (p - o)\bigr).
+\label{eq:ch14-lift}
+\end{equation}
+\code{lift} sums the offset vector first, each component a three-term sum in the order of \code{dot}, and adds it to
+the origin once. That last addition rounds once, at the size of the world coordinates. \code{project} rounds $p - o$
+once per component and takes three dot products. The vector forms use the rotation alone: the origin does not enter.
+A NaN or an infinity gives \code{NonFinite}. A coordinate beyond $2^{250}$, in the input or in the result, gives
+\code{OutsideDomain}; a result is never rounded into the domain. The result reports the length tolerance of the box of
+the input, the result and the origin, and the angle $2^{-32}$.
+
+The planar API works in the $(x, y)$ plane of a frame: a planar point $(x, y)$ at the level $z$ is the local point
+$(x, y, z)$. An orientation that the planar API calls counter-clockwise is counter-clockwise seen from $+z$ of the
+frame, looking toward its origin, and a positive rotation about $z$ turns $x$ toward $y$. \code{liftPath} and
+\code{planarPath} move whole planar paths into and out of a frame (chapter~\ref{ch:3d-paths}).
+
+\subsection{A tilted setup frame}
+
+Listing~\ref{lst:ch14-lift} makes a setup frame at $(100, 0, 50)$ whose $x$ axis points along $(1, 1, 0)$, lifts the
+local point $(10, 0, -2)$ and projects it back. Figure~\ref{fig:ch14-frame} shows the frame and the point.
+
+\begin{lstlisting}[caption={A tilted setup frame},label={lst:ch14-lift}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+// A setup frame at (100, 0, 50) whose x axis points along (1, 1, 0).
+int main()
+{
+    Result3<Frame3> f = makeFrame({100, 0, 50}, {0, 0, 1}, {1, 1, 0});
+    if (f.status != Status3::Ok) return 1;
+    const Vector3 x = f.value->xAxis();
+    std::printf("x axis    (%.17g, %.17g, %.17g)\n", x.x, x.y, x.z);
+
+    const Point3 q{10, 0, -2};
+    Result3<Point3> w = lift(*f.value, q);                  // local to world
+    if (w.status != Status3::Ok) return 1;
+    const Point3 W = *w.value;
+    std::printf("lift      (%.17g, %.17g, %.17g)\n", W.x, W.y, W.z);
+    std::printf("tolerance %.17g\n", w.tolerance.length);
+    Result3<Point3> back = project(*f.value, W);            // world to local
+    if (back.status != Status3::Ok) return 1;
+    const Point3 B = *back.value;
+    std::printf("project   (%.17g, %.17g, %.17g)\n", B.x, B.y, B.z);
+
+    // V1.1: 36 u D + 2 ulp(X) + 2^-1071, D = |q|, X the largest coordinate W.x.
+    const double u = std::ldexp(1.0, -53);
+    const double ulpX = std::ldexp(1.0, std::ilogb(W.x) - 52);
+    const double bound = 36 * u * norm(q - Point3{}) + 2 * ulpX + std::ldexp(1.0, -1071);
+    std::printf("error     %.2g of bound %.2g\n", distance(B, q), bound);
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output ch14-lift
+\begin{lstlisting}[language=console]
+x axis    (0.70710678118654757, 0.70710678118654757, 0)
+lift      (107.07106781186548, 7.0710678118654755, 48)
+tolerance 1.4901161193847656e-08
+project   (10.000000000000002, 0, -2)
+error     1.8e-15 of bound 6.9e-14
+\end{lstlisting}
+
+These values use the square root and the four operations only, which are correctly rounded on every platform, so the
+digits are the same everywhere. The $x$ axis is $(1,1,0)/\sqrt2$ rounded. The reported tolerance is $2^{-26}$: the
+half diagonal of the box of the three points, 55.2, rounds up to $M = 64$, and $64 \cdot 2^{-32} = 2^{-26}$. The round
+trip misses the local point by \num{1.8e-15}, 0.026 of the bound of V1.1.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x={(1cm,0)},y={(0.45cm,0.3cm)},z={(0,1cm)},scale=0.25,font=\sffamily\small]
+  % The fixed oblique projection, at 0.25 of full size, about the frame origin o = (100, 0, 50) of listing
+  % lst:ch14-lift (drawing coordinates are world minus o). x' = (1, 1, 0)/sqrt 2 = (0.7071, 0.7071, 0);
+  % y' = z' x x' = (-0.7071, 0.7071, 0); z' = (0, 0, 1). Axes drawn 14 long: 14 x' = (9.8995, 9.8995, 0),
+  % 14 y' = (-9.8995, 9.8995, 0). World directions x and y drawn at o, 6 long.
+  % Local point q = (10, 0, -2): 10 x' = (7.0711, 7.0711, 0); offset 10 x' - 2 z' = (7.0711, 7.0711, -2);
+  % world image o + offset = (107.0711, 7.0711, 48), as the program prints.
+  \coordinate (o) at (0,0,0);
+  \coordinate (h) at (7.0711,7.0711,0);
+  \coordinate (p) at (7.0711,7.0711,-2);
+  \draw[constr,-{Stealth[length=1.6mm]}] (o) -- (6,0,0) node[below] {$x$};
+  \draw[constr,-{Stealth[length=1.6mm]}] (o) -- (0,6,0) node[above] {$y$};
+  \draw[offsetpath,-{Stealth[length=2mm]}] (o) -- (9.8995,9.8995,0) node[right] {$x'$};
+  \draw[offsetpath,-{Stealth[length=2mm]}] (o) -- (-9.8995,9.8995,0) node[left] {$y'$};
+  \draw[offsetpath,-{Stealth[length=2mm]}] (o) -- (0,0,14) node[left] {$z' = z$};
+  \draw[constr] (o) -- (h) -- (p);
+  \draw[openpath,dashed,-{Stealth[length=2mm]}] (o) -- (p);
+  \node[vtx,fill=offsetline] at (o) {};
+  \node[below left] at (o) {$o = (100, 0, 50)$};
+  \node[vtx,fill=openline] at (p) {};
+  \node[anchor=north west,align=left,font=\sffamily\scriptsize] at ($(p)+(-1.5,0,-0.9)$)
+    {$p = (107.07, 7.07, 48)$, local $(10, 0, -2)$};
+\end{tikzpicture}
+\caption{The setup frame of listing~\ref{lst:ch14-lift} in the oblique view of the 3D chapters, about its origin
+$o = (100, 0, 50)$. Teal: the axes of the frame, $x'$ along $(1,1,0)/\sqrt2$, $y'$ along $(-1,1,0)/\sqrt2$ and
+$z' = z$. Muted arrows: the directions of the world $x$ and $y$ axes, drawn at $o$. Muted dashes: the two parts of the
+offset, 10 along $x'$ and 2 down $z'$. Amber dashes: the offset vector $p_x x' + p_y y' + p_z z'$ of the local point
+$(10, 0, -2)$, which \code{lift} sums first and adds to $o$ once, to give the world point $p$.}
+\label{fig:ch14-frame}
+\src{\file{include/camclip/geometry3.h}, listing~\ref{lst:ch14-lift}}
+\end{figure}
+
+\subsection{What lift and project guarantee}
+
+Let $D$ be the distance of the point from the frame origin, $X$ the largest coordinate size of the points involved,
+and $\mathrm{ulp}(X) = 2^{\mathrm{ilogb}(X) - 52}$. Both round trips, $\mathrm{lift}(\mathrm{project}(p))$ and
+$\mathrm{project}(\mathrm{lift}(q))$, are within $36uD + 2\,\mathrm{ulp}(X) + 2^{-1071}$ of the point (V1.1). For
+$D \le 2^{11}M$, with $M$ the half diagonal of any box of work that holds the point in both coordinate systems, this is
+at most $\tol/8$; farther away it is $\tol/16 + 36uD$. A lift is within $6uD + \mathrm{ulp}(X) + 2^{-1072}$ of the
+exact $o + Aq$ of the stored axes (V1.4), and a projection within $7uD + 2^{-1072}$ of the exact $A^{\mathsf T}(p - o)$
+(V1.5). The bounds hold for every point of the domain, subnormal coordinates included; the term in $2^{-1072}$ is the
+underflow of the products.
+
+% =====================================================================================================================
+\section{Rigid Transforms}\label{sec:ch14-transforms}
+
+A \code{RigidTransform3} is $T(p) = Rp + t$, with $R$ a rotation (orthonormal, determinant $+1$) stored row-major. A
+vector moves by $T(v) = Rv$. A default transform is the identity. \code{rotation(row, col)} and \code{translation()}
+return the stored doubles, and two transforms are equal when all twelve doubles are equal. Only these functions make
+a transform:
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<RigidTransform3> translation3(Vector3 t);
+Result3<RigidTransform3> rotation3(Vector3 axis, double angle, Point3 about = Point3());
+Result3<RigidTransform3> rigidTransform3(const double rowMajor[9], Vector3 t,
+                                         double* deviation = nullptr);
+Result3<RigidTransform3> compose(const RigidTransform3& a, const RigidTransform3& b);
+Result3<RigidTransform3> inverse(const RigidTransform3& t);
+Result3<Point3>  apply(const RigidTransform3& t, Point3 p);
+Result3<Vector3> apply(const RigidTransform3& t, Vector3 v);   // rotation only
+\end{lstlisting}
+
+\begin{description}
+  \item[\code{translation3}] $p \mapsto p + t$. \code{NonFinite} or \code{OutsideDomain} for a bad $t$.
+  \item[\code{rotation3}] Rodrigues' form with the unit axis $a$ and $1 - \cos\alpha$ taken as $2\sin^2(\alpha/2)$, so
+    a small angle loses no digits to cancellation:
+    \begin{equation}
+    R = \cos\alpha\, I + \sin\alpha\, [a]_\times + 2\sin^2(\alpha/2)\, a a^{\mathsf T}.
+    \label{eq:ch14-rodrigues}
+    \end{equation}
+    The matrix is re-orthonormalised, and the translation is $\mathit{about} - R\,\mathit{about}$. The axis can have any
+    finite nonzero size (\code{ZeroVector}, \code{NonFinite}); the angle must be finite; \code{about} and the
+    translation must be inside the domain (\code{OutsideDomain}).
+  \item[\code{rigidTransform3}] Your own matrix and translation, for example from a probing routine. The refusals, in
+    this order: \code{NonFinite}; \code{OutsideDomain} for $t$; \code{CollinearAxes} for a determinant of 0 and
+    \code{LeftHanded} for a negative one (both the exact sign on your doubles); \code{NotOrthonormal} for
+    $\max\abs{R^{\mathsf T}R - I} > 2^{-32}$, a shear or a scale. An accepted matrix is orthonormalised and used.
+  \item[\code{compose(A, B)}] $A$ after $B$: $\mathrm{compose}(A, B)(p) = A(B(p))$, the order of matrix products. The
+    product rotation is re-orthonormalised, so it does not drift along a chain; the translation $R_A t_B + t_A$ is
+    rounded and its error grows linearly with the chain (V2.3).
+  \item[\code{inverse}] $R^{\mathsf T}p - R^{\mathsf T}t$: the exact transpose, not re-orthonormalised, and a rounded
+    translation.
+  \item[\code{apply}] $Rp + t$ for a point, $Rv$ for a vector, each row in the order of \code{dot}.
+\end{description}
+
+A transform, a composed or inverse translation, or an applied point that would leave the domain is refused with
+\code{OutsideDomain}. Every transform reports the length tolerance of the box of the points that it read and wrote and
+the angle $2^{-32}$.
+
+The pointer \code{deviation} receives $\max\abs{R^{\mathsf T}R - I}$ of your matrix, also when it is refused, so your
+program can log it as it logs the radius mismatch of a planar \code{arcTo}. The value is within
+$4u + 5u\,\mathit{dev} + 2^{-1072}$ of the exact deviation (V2.5), so the test against $2^{-32}$ is exact except
+within about $4u$ of the threshold. Entries beyond $2^{500}$ are scaled by a power of two first: a deviation beyond
+the doubles is $+\infty$, and NaN means a matrix or translation that is not finite.
+
+\begin{lstlisting}
+const double m[9] = {0, -1, 0, 1, 0, 0, 0, 0, 1};    // a quarter turn about z
+double dev = -1;
+Result3<RigidTransform3> t = rigidTransform3(m, {5, 0, 0}, &dev);   // Ok, dev 0
+const double s[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1.001};  // a scale in z: not rigid
+Result3<RigidTransform3> bad = rigidTransform3(s, {}, &dev);  // dev near 0.002
+\end{lstlisting}
+
+\subsection{The transforms of a frame}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+RigidTransform3 toWorld() const noexcept;       // R = [x y z], t = origin (stored data)
+Result3<RigidTransform3> toLocal() const;
+\end{lstlisting}
+
+A frame is the transform from its local coordinates to the world. \code{toWorld} copies the stored doubles and cannot
+fail. \code{toLocal} is \code{inverse(toWorld())} bit for bit. Its translation $-R^{\mathsf T}o$ can reach
+$\sqrt3\cdot2^{250}$: a frame at $(2^{250}, 2^{250}, 2^{250})$ whose $x$ axis is $(1,1,0)/\sqrt2$ gives
+\code{OutsideDomain}. \code{apply(toWorld(), q)} is \code{lift(q)} bit for bit, and the vector forms of \code{lift}
+and \code{project} are the rotations of \code{toWorld()} and \code{toLocal()} bit for bit (V1.6). A transform of a
+path composes the transform with the path's frame and leaves the stored segments unchanged (chapter~\ref{ch:3d-paths}).
+
+\subsection{Composition order}
+
+Listing~\ref{lst:ch14-compose} composes a quarter turn about $+z$ and a translation by 10 along $x$ in both orders and
+applies each product to $(1, 0, 0)$ (figure~\ref{fig:ch14-compose}). It then takes one result back with the inverse.
+
+\begin{lstlisting}[caption={Composition order},label={lst:ch14-compose}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+static void show(const char* what, Point3 p)
+{
+    std::printf("%-10s (%.9f, %.9f, %.9f)\n", what, p.x, p.y, p.z);
+}
+
+int main()
+{
+    const double pi = 3.141592653589793;
+    Result3<RigidTransform3> R = rotation3({0, 0, 1}, pi / 2);   // a quarter turn
+    Result3<RigidTransform3> T = translation3({10, 0, 0});
+    if (R.status != Status3::Ok || T.status != Status3::Ok) return 1;
+    Result3<RigidTransform3> RT = compose(*R.value, *T.value);   // T, then R
+    Result3<RigidTransform3> TR = compose(*T.value, *R.value);   // R, then T
+    if (RT.status != Status3::Ok || TR.status != Status3::Ok) return 1;
+    const Point3 p{1, 0, 0};
+    Result3<Point3> a = apply(*RT.value, p), b = apply(*TR.value, p);
+    if (a.status != Status3::Ok || b.status != Status3::Ok) return 1;
+    show("R after T", *a.value);
+    show("T after R", *b.value);
+
+    // Back with the inverse, within V2.2: 64 u (|p| + |t|) + 2 ulp(X) + 3 2^-1072.
+    Result3<RigidTransform3> inv = inverse(*TR.value);
+    if (inv.status != Status3::Ok) return 1;
+    Result3<Point3> back = apply(*inv.value, *b.value);
+    if (back.status != Status3::Ok) return 1;
+    show("back", *back.value);
+    const double u = std::ldexp(1.0, -53);
+    const double ulpX = std::ldexp(1.0, std::ilogb(b.value->x) - 52);
+    const double t = norm(TR.value->translation());                // |p| is 1
+    const double bound = 64 * u * (1 + t) + 2 * ulpX + 3 * std::ldexp(1.0, -1072);
+    const bool within = distance(*back.value, p) <= bound;
+    std::printf("bound %.3g, within: %s\n", bound, within ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output ch14-compose
+\begin{lstlisting}[language=console]
+R after T  (0.000000000, 11.000000000, 0.000000000)
+T after R  (10.000000000, 1.000000000, 0.000000000)
+back       (1.000000000, 0.000000000, 0.000000000)
+bound 8.17e-14, within: yes
+\end{lstlisting}
+
+The rotation goes through \code{std::sin} and \code{std::cos}, whose last bits can differ between platforms, so the
+program prints nine decimals and shows the round-trip error only against its bound. The angle \code{pi / 2} is the
+double nearest to $\pi/2$: \code{apply(R, \{1, 0, 0\})} gives $x \approx \num{6.123e-17}$, not 0, and the last
+digits of that value depend on the platform's \code{std::cos}. Do not
+compare a rotated point with a decimal value for equality. Compare it within a tolerance, or decide its position with
+an exact predicate on the data that you stored.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.34,font=\sffamily\small]
+  % The XY plane of listing lst:ch14-compose, seen from +z. p = (1, 0); R = rotation3({0, 0, 1}, pi/2); T = translation
+  % by (10, 0). compose(R, T): T first, p -> (11, 0), then R turns it about the origin to (0, 11) (an arc of radius 11
+  % from 0 to 90 degrees). compose(T, R): R first, p -> (0, 1) (an arc of radius 1), then T moves it to (10, 1).
+  \draw[constr,-{Stealth[length=1.6mm]}] (-1,0) -- (13,0) node[right] {$x$};
+  \draw[constr,-{Stealth[length=1.6mm]}] (0,-1) -- (0,12.5) node[above] {$y$};
+  \draw[offsetpath,-{Stealth[length=2mm]}] (1,0) -- (11,0);
+  \draw[offsetpath,-{Stealth[length=2mm]}] (11,0) arc[start angle=0,end angle=90,radius=11];
+  \node[vtx,fill=offsetline] at (11,0) {};
+  \node[vtx,fill=offsetline] at (0,11) {};
+  \node[below] at (11,0) {$T(p) = (11, 0)$};
+  \node[right] at (0.4,11.6) {$\mathrm{compose}(R, T)(p) = (0, 11)$};
+  \draw[openpath,-{Stealth[length=2mm]}] (1,0) arc[start angle=0,end angle=90,radius=1];
+  \draw[openpath,-{Stealth[length=2mm]}] (0,1) -- (10,1);
+  \node[vtx,fill=openline] at (0,1) {};
+  \node[vtx,fill=openline] at (10,1) {};
+  \node[left,font=\sffamily\scriptsize] at (0,1.2) {$R(p)$};
+  \node[font=\sffamily\scriptsize] at (5,2.6) {$\mathrm{compose}(T, R)(p) = (10, 1)$};
+  \node[vtx] at (1,0) {};
+  \node[below] at (1,0) {$p$};
+  % the right-hand rule about +z (toward the reader): counter-clockwise in this view
+  \draw[boundary,-{Stealth[length=2mm]}] (-2.2,8.2) arc[start angle=-60,end angle=240,radius=0.9];
+  \node[circle,draw=navy,fill=navy,inner sep=0.8pt] at (-2.65,8.98) {};
+  \node[left,align=right,font=\sffamily\scriptsize] at (-3.7,8.98) {$+z$ toward you:\\positive angle};
+\end{tikzpicture}
+\caption{\code{compose(A, B)} is $A$ after $B$, on the $XY$ plane of listing~\ref{lst:ch14-compose} seen from $+z$.
+Teal: \code{compose(R, T)} moves $p = (1, 0, 0)$ by $T$ to $(11, 0, 0)$, then turns it about the origin to
+$(0, 11, 0)$. Amber: \code{compose(T, R)} turns $p$ first, to $(0, 1, 0)$, then moves it to $(10, 1, 0)$. Navy: the
+right-hand rule about $+z$, which points toward you; a positive angle turns $x$ toward $y$, counter-clockwise here.
+Muted: the world axes.}
+\label{fig:ch14-compose}
+\src{\file{include/camclip/geometry3.h}, listing~\ref{lst:ch14-compose}}
+\end{figure}
+
+\subsection{What the transforms guarantee}
+
+A composition is within $64u(\abs{p} + \abs{t_A} + \abs{t_B}) + 2\,\mathrm{ulp}(X) + 2^{-1070}$ of the two
+transforms applied in turn (V2.1), and a chain of $n$ compositions errs by at most $n$ times one step (V2.3). Every
+transform that the library makes has $\max\abs{R^{\mathsf T}R - I} \le 16u$ and $\det R > 0$, after any number of
+compositions (V2.4). \code{rotation3} is within $32u$ per entry for $\abs{\alpha} \le 8\pi$, under assumption A1 on
+\code{std::sin} and \code{std::cos} (V2.6, chapter~\ref{ch:3d-guarantees}). Table~\ref{tab:ch14-accuracy} gives the
+inverse (V2.2), the deviation (V2.5) and the distances (V2.7).
+
+% =====================================================================================================================
+\section{Exact Predicates}\label{sec:ch14-predicates}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<bool> parallel(Vector3 a, Vector3 b);
+Result3<int> handedness(Vector3 x, Vector3 y, Vector3 z);
+Result3<int> sideOf(const Plane3& plane, Point3 q);
+enum class PlaneRelation3 : std::uint8_t {
+    Crossing,             // the planes meet in a line
+    Parallel,             // distinct, normals in the same direction
+    AntiParallel,         // distinct, normals in opposite directions
+    Coincident,           // the same plane, normals in the same direction
+    CoincidentOpposite    // the same plane, normals in opposite directions
+};
+Result3<PlaneRelation3> relation(const Plane3& a, const Plane3& b);
+enum class LineRelation3 : std::uint8_t {
+    Crossing,             // the segment meets the plane in one point (an end included)
+    Missing,              // not parallel, both ends strictly on one side
+    Parallel,             // parallel to the plane and off it (a zero-length line: its one point
+                          // off the plane)
+    InPlane               // the whole segment lies in the plane
+};
+Result3<LineRelation3> relation(const Line3& line, const Plane3& plane);
+\end{lstlisting}
+
+Each predicate is the sign of a polynomial in the doubles that you gave, the points and normals as stored, never a
+rounded unit vector. The answer is exact: a point exactly on a plane is on it, and two planes are parallel only when
+their normals are.
+
+\begin{description}
+  \item[\code{parallel}] True when $a \times b = 0$ exactly. \code{ZeroVector} or \code{NonFinite} for a bad vector.
+  \item[\code{handedness}] The sign of $\det[x\ y\ z]$. A zero vector gives 0; only a NaN or an infinity is refused.
+  \item[\code{sideOf}] The sign of $n \cdot (q - p)$: 1 on the side of the normal. The difference is not rounded: the
+    sign of $n_x q_x + n_y q_y + n_z q_z - n_x p_x - n_y p_y - n_z p_z$ is taken exactly.
+  \item[\code{relation(a, b)}] Two planes cross unless $n_a \times n_b = 0$. Parallel normals point the same way when
+    $n_a \cdot n_b > 0$. The planes coincide when the point of $a$ is on $b$. All three tests are exact
+    (figure~\ref{fig:ch14-planes}).
+  \item[\code{relation(line, plane)}] \code{InPlane} when both ends are on the plane; else \code{Parallel} when
+    $n \cdot (b - a) = 0$; else \code{Crossing} when the ends are on opposite sides or one is on the plane; else
+    \code{Missing}, which is \code{Ok}: a valid answer, not a refusal.
+\end{description}
+
+\code{sideOf} and \code{relation} refuse a point that is not finite or beyond $2^{250}$, and a zero or non-finite
+normal. They report the length tolerance of the box of their points and the angle 0. \code{parallel} and
+\code{handedness} report the tolerance 0.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\scriptsize]
+  % Five panels, each a section through two planes seen edge-on in the world XZ plane, one unit = 0.9 cm.
+  % Plane a (navy): z = 1 with normal (0, 0, 1), as in listing lst:ch14-exact. Normals are drawn 0.9 cm long, so the
+  % arrows show direction only: (0, 0, 3) is drawn as long as (0, 0, 1).
+  % Crossing: b through (1, 0, 1) with normal (-1, 0, 1)/sqrt 2 (45 degrees). Parallel: b at z = 1 + one ulp with
+  % normal (0, 0, 3); the gap of one ulp is drawn as 0.5 units. AntiParallel: b at z = 0.5 with normal (0, 0, -1), the
+  % normals pointing away from each other. Coincident: b = a with normal (0, 0, 3). CoincidentOpposite: b = a with
+  % normal (0, 0, -3).
+  \foreach \px/\name in {0/Crossing,3.1/Parallel,6.2/AntiParallel,9.3/Coincident,12.4/CoincidentOpposite}{
+    \node[font=\sffamily\scriptsize\bfseries,text=navy] at (\px+1.1,-0.85) {\name};
+    \draw[boundary] (\px,0.9) -- (\px+2.2,0.9);
+    \draw[boundary,-{Stealth[length=1.6mm]}] (\px+0.5,0.9) -- (\px+0.5,1.8);
+  }
+  \draw[offsetpath] (0.4,0.4) -- (1.8,1.8);
+  \draw[offsetpath,-{Stealth[length=1.6mm]}] (1.6,1.6) -- ++(-0.636,0.636);
+  \draw[offsetpath] (3.1,1.35) -- (5.3,1.35);
+  \draw[offsetpath,-{Stealth[length=1.6mm]}] (4.8,1.35) -- (4.8,2.25);
+  \draw[offsetpath] (6.2,0.45) -- (8.4,0.45);
+  \draw[offsetpath,-{Stealth[length=1.6mm]}] (7.9,0.45) -- (7.9,-0.45);
+  \draw[offsetpath,dashed] (9.3,0.9) -- (11.5,0.9);
+  \draw[offsetpath,-{Stealth[length=1.6mm]}] (11.0,0.9) -- (11.0,1.8);
+  \draw[offsetpath,dashed] (12.4,0.9) -- (14.6,0.9);
+  \draw[offsetpath,-{Stealth[length=1.6mm]}] (14.1,0.9) -- (14.1,0.0);
+\end{tikzpicture}
+\caption{The five values of \code{PlaneRelation3}, each panel a section through two planes seen edge-on. Navy: plane
+$a$, $z = 1$, with its normal $(0, 0, 1)$. Teal: plane $b$ and its normal, dashed where $b$ lies on $a$. Crossing: $b$
+tilted by $45^\circ$. Parallel: $b$ one ulp above $a$ with the normal $(0, 0, 3)$, as in listing~\ref{lst:ch14-exact},
+the gap enlarged so that you can see it. AntiParallel: $b$ below $a$, the normals pointing away from each other.
+Coincident and CoincidentOpposite: $b$ is $a$, with its normal the same way or the opposite way. The arrows show
+directions only: a normal of any size gives the same relation.}
+\label{fig:ch14-planes}
+\src{\file{include/camclip/geometry3.h}, \file{src/geometry3/geometry3.cpp}}
+\end{figure}
+
+\subsection{How the predicates are exact}
+
+Each predicate is a sum of up to six products of two or three of your doubles, evaluated in stages as in the planar
+exact kernel (chapter~\ref{ch:numerics}). A double filter answers only when every partial product is a normal double
+in $[2^{-960}, 2^{960}]$ and the sum exceeds its error bound $(\text{factors} + \text{terms})\,u\sum\abs{p_i}$.
+Otherwise each double is written as $m\,2^e$ with $m < 2^{53}$, and the sum is formed in exact integers of at most
+\num{6600} bits, where nothing overflows or underflows. The answer never depends on the stage. The same evaluator forms
+$h_\perp$ of equation~\eqref{eq:ch14-perp} exactly before its one rounding.
+
+\begin{keyresult}
+The exact predicates decide about the doubles that you stored, not about the decimals that you wrote. A point that you
+built on a plane from doubles is on the plane, and no rounding of a unit normal can move it off.
+\end{keyresult}
+
+\subsection{Signed distance}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+Result3<double> signedDistance(const Plane3& plane, Point3 q);
+\end{lstlisting}
+
+\code{signedDistance} is a value, not a decision. It normalises the normal, rounds $q - p$ and takes the dot product.
+Its sign agrees with \code{sideOf} wherever the distance exceeds the bound of V4.5; near the plane, use \code{sideOf}.
+Its refusals are those of \code{sideOf}, and it reports the angle $2^{-32}$.
+
+\subsection{Refusals and exact decisions}
+
+Listing~\ref{lst:ch14-exact} shows two refusals of \code{makeFrame}, two decisions of \code{sideOf}, a signed distance
+that rounds to 0, a line in a plane, and two relations of planes.
+
+\begin{lstlisting}[caption={Refusals and exact decisions},label={lst:ch14-exact}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // Three axes with z reversed, and a hint along the normal: both refused.
+    Result3<Frame3> a = makeFrame({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, -1});
+    Result3<Frame3> b = makeFrame({0, 0, 0}, {0, 0, 2}, {0, 0, -5});
+    std::printf("left:      %s, %s\n", statusText(a.status), reasonText(a.reason));
+    std::printf("collinear: %s, %s\n", statusText(b.status), reasonText(b.reason));
+
+    // The plane x + y + z = 0. Its normal is not a unit vector.
+    const Plane3 p{{0, 0, 0}, {1, 1, 1}};
+    Result3<int> s1 = sideOf(p, {1, -1, 0});
+    Result3<int> s2 = sideOf(p, {0.1, 0.2, -0.3});       // the doubles
+    Result3<double> d2 = signedDistance(p, {0.1, 0.2, -0.3});
+    Result3<LineRelation3> l = relation(Line3{{1, -1, 0}, {2, 0, -2}}, p);
+    if (s1.status != Status3::Ok || s2.status != Status3::Ok) return 1;
+    if (d2.status != Status3::Ok || l.status != Status3::Ok) return 1;
+    std::printf("sideOf (1, -1, 0):        %d\n", *s1.value);
+    std::printf("sideOf (0.1, 0.2, -0.3):  %d\n", *s2.value);
+    std::printf("signed distance:          %.17g\n", *d2.value);
+    const bool inPlane = *l.value == LineRelation3::InPlane;
+    std::printf("line:                     %s\n", inPlane ? "InPlane" : "other");
+
+    // The plane z = 1, the plane one ulp above it, and the first plane reversed.
+    const Plane3 lo{{0, 0, 1}, {0, 0, 1}};
+    const Plane3 hi{{5, 7, std::nextafter(1.0, 2.0)}, {0, 0, 3}};
+    const Plane3 flip{{5, 7, 1}, {0, 0, -3}};
+    Result3<PlaneRelation3> r1 = relation(lo, hi), r2 = relation(lo, flip);
+    if (r1.status != Status3::Ok || r2.status != Status3::Ok) return 1;
+    const bool par = *r1.value == PlaneRelation3::Parallel;
+    const bool opp = *r2.value == PlaneRelation3::CoincidentOpposite;
+    std::printf("one ulp apart: %s\n", par ? "Parallel" : "other");
+    std::printf("reversed:      %s\n", opp ? "CoincidentOpposite" : "other");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output ch14-exact
+\begin{lstlisting}[language=console]
+left:      InvalidInput, left-handed axes
+collinear: InvalidInput, collinear axes
+sideOf (1, -1, 0):        0
+sideOf (0.1, 0.2, -0.3):  1
+signed distance:          0
+line:                     InPlane
+one ulp apart: Parallel
+reversed:      CoincidentOpposite
+\end{lstlisting}
+
+The decimals $0.1 + 0.2 - 0.3$ sum to 0, but the doubles nearest to them sum to $2^{-54} \approx \num{5.55e-17}$, so
+the point is on the positive side, and \code{sideOf} says so. The signed distance rounds to 0, inside its bound: a
+value can be 0 where the exact decision is not. The planes $z = 1$ and $z = 1 + 2^{-52}$ are \code{Parallel}, not
+\code{Coincident}; no tolerance merges them, and the normal $(0, 0, 3)$ needs no normalisation.
+
+\begin{caution}
+Do not replace the normal of a plane by a normalised normal when the decision must be about your data. The rounded
+$(1,1,1)/\sqrt3$ gives a different plane from $(1, 1, 1)$, and a point on one can be off the other. Give the
+predicates the normal that your program has, of any size.
+\end{caution}
+
+% =====================================================================================================================
+\section{Accuracy}\label{sec:ch14-accuracy}
+
+Table~\ref{tab:ch14-accuracy} gives the bounds of V1 to V4 and the worst cases that \tname{t_geometry3} measured, as
+fractions of the bound. $D$ is the distance from the frame origin (for a transform, $\abs{p}$), and $X$ the largest
+coordinate size of the inputs, intermediate values, results, origin or translation. Section~\ref{sec:ch18-cases}
+gives the cases and the platforms of the measurements.
+
+\begingroup\small
+\begin{longtable}{@{}P{0.07\linewidth}P{0.33\linewidth}P{0.34\linewidth}P{0.18\linewidth}@{}}
+\caption{Accuracy of the frames, transforms and primitives}\label{tab:ch14-accuracy}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound} & \textbf{Worst} \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Bound} & \textbf{Worst} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V1.1 & Round trips of \code{lift} and \code{project} & $36uD + 2\,\mathrm{ulp}(X) + 2^{-1071}$; $\tol/8$ when
+  $D \le 2^{11}M$ & 0.4275 \\
+V1.2 & Axis-aligned frames & exact & 0 inexact \\
+V1.3 & Derived axes: $A^{\mathsf T}A - I$; $z$; $x$ & $8u$ per entry; $2u$; $12u$ radians & 0.6215; 0.4140;
+  0.1748 \\
+V1.4 & \code{lift} against the exact $o + Aq$ & $6uD + \mathrm{ulp}(X) + 2^{-1072}$ & \textbf{0.8550} \\
+V1.5 & \code{project} against the exact $A^{\mathsf T}(p - o)$ & $7uD + 2^{-1072}$ & 0.5457 \\
+V1.6 & Frame transforms, frame equality & exact (bit for bit) & 0 wrong \\
+V2.1 & \code{compose(A, B)(p)} against $A(B(p))$ & $64u(\abs{p} + \abs{t_A} + \abs{t_B}) + 2\,\mathrm{ulp}(X) +
+  2^{-1070}$ & 0.2833 \\
+V2.2 & \code{inverse(T)(T(p))} against $p$ & $64u(\abs{p} + \abs{t}) + 2\,\mathrm{ulp}(X) + 3\cdot2^{-1072}$ &
+  0.5449 \\
+V2.3 & Chains of $n$ compositions & $n$ times V2.1 & \num{2.6e-5} \\
+V2.4 & Orthonormality of every transform made & $16u$ per entry & 0.3229 \\
+V2.5 & Caller matrices: decisions; deviation & exact; $4u + 5u\,\mathit{dev} + 2^{-1072}$ & 0 wrong; 0.6717 \\
+V2.6 & \code{rotation3}, $\abs{\alpha} \le 8\pi$ & $32u$ per entry, under A1 & 0.2056 \\
+V2.7 & Distances after a transform & $8u\abs{p - q} + 6u(\abs{p} + \abs{q}) + 2\,\mathrm{ulp}(X) + 2^{-1071}$ &
+  0.7015 \\
+V3 & \code{sideOf}, \code{relation}, \code{parallel}, \code{handedness}, collinear hints, zero vectors & exact & 0
+  wrong in \num{160080000} cases per check \\
+V4.1 & \code{norm} & $3u\abs{v}$; $+2^{-1075}$ below $2^{-1022}$ & 0.7186; 0.99998 \\
+V4.2, V4.3 & \code{unitVector}: length; direction & $4u$; $2u$ radians & 0.6409; 0.4142 \\
+V4.4 & \code{distance} & $4u\abs{a - b}$; $+2^{-1075}$ below $2^{-1022}$ & 0.6431; 0.9999 \\
+V4.5 & \code{signedDistance} & $11u\abs{q - p} + 2^{-1070}$ & 0.3281 \\
+V4.6 & Exact sums of products rounded once (volumes) & $2^{-53}\abs{V}$; $+2^{-1075}$ below $2^{-1022}$ & 0.99997; 0.99999 below $2^{-1022}$ \\
+\end{longtable}
+\endgroup
+\src{\file{docs/geometry3d.md} sections 5.1 and 5.7; \file{tests/unit/t\_geometry3.cpp}}
+
+The worst case of the group is check V1.4 of \tname{t_geometry3} at 0.8550 of its bound: the last rounding of a lift
+at $X = 2^{40}$ for a point about $2^{-10}$ from the frame origin. The fractions near 1 for V4.1, V4.4 and V4.6 are
+correct rounding of a result below $2^{-1022}$ or of a volume, which can reach the half unit that the bound allows.
+
+
+% =====================================================================================================================
+\section{Limits}\label{sec:ch14-limits}
+
+\begin{itemize}
+  \item \textbf{Rigid motions only.} There is no shear, reflection or nonuniform scale, and no function applies one.
+        Mirror or scale a part in your program before it becomes 3D data.
+  \item \textbf{Angles.} \code{rotation3} is bounded for $\abs{\alpha} \le 8\pi$ only. Beyond that, the reduction
+        inside \code{std::sin} and \code{std::cos} bounds nothing. Reduce a large angle first, from the whole turns
+        that your program knows.
+  \item \textbf{Platforms.} \code{rotation3} can differ between platforms in the last bits. \code{makeFrame},
+        \code{lift}, \code{project}, \code{norm}, the other transforms and the predicates use the square root and the
+        four operations only.
+  \item \textbf{Values are not decisions.} \code{dot}, \code{norm}, \code{distance} and \code{signedDistance} are
+        rounded. Use the predicates for a sign that must be right.
+  \item \textbf{Reported tolerances.} A primitive reports the length rule of the box of the points that it reads and
+        writes, in every coordinate system involved (0 for one point), and the parameter 0. The angle is $2^{-32}$
+        where a unit vector, a frame or a matrix enters (\code{makeFrame}, \code{lift}, \code{project},
+        \code{toLocal}, the transforms, \code{apply}, \code{signedDistance}, \code{unitVector}) and 0 for the exact
+        decisions and \code{bounds3}; \code{parallel} and \code{handedness} report the length 0 as well (V5.8). The
+        bounds of V1 to V4 are absolute; the reported tolerance lets your program compare them with $\tol$.
+\end{itemize}
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch14-summary}
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}\label{tab:ch14-guarantees}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.0cm}LP{5.2cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+V1 & Frames: derived axes, lift, project, round trips, frame transforms & $8u$ per entry; $36uD + 2\,\mathrm{ulp}(X) +
+  2^{-1071}$; axis-aligned exact \\
+V2 & Rigid transforms: compose, inverse, chains, orthonormality, caller matrices, rotations, distances &
+  $64u(\abs{p} + \sum\abs{t})$; $16u$ per entry; $32u$ under A1 \\
+V3 & Exact predicates on your doubles & exact \\
+V4 & \code{norm}, \code{unitVector}, \code{distance}, \code{signedDistance}, exact sums & $2u$ to $11u$; correct
+  rounding \\
+V5 & An invalid request has no value; the same bits on every run and in eight threads; exact power-of-two scaling;
+  the tolerances computed and reported by the rule & exact \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/geometry3d.md} section 5.1}
+\end{table}
+
+A frame is made once from your doubles and stored; equal frames are equal bit for bit. \code{lift} sums the offset
+first and adds the origin once, and vectors only rotate. \code{compose(A, B)} is $A$ after $B$, and rotations stay
+orthonormal within $16u$ after any number of compositions. The predicates decide about your doubles, exactly, for a
+normal of any size. Chapter~\ref{ch:3d-paths} puts paths in frames, chapter~\ref{ch:3d-solids} solids, and
+chapter~\ref{ch:3d-guarantees} lists every 3D guarantee.

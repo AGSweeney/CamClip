@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "release",
+      "displayName": "Release (Ninja)",
+      "description": "Optimised build of the library, the tests and the tools, in build/release",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (Ninja)",
+      "description": "Debug build in build/debug; the tests run some ten times slower, so their timeout is raised",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CAMCLIP_TEST_TIMEOUT": "10800"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "release", "configurePreset": "release" },
+    { "name": "debug", "configurePreset": "debug" }
+  ],
+  "testPresets": [
+    {
+      "name": "release",
+      "description": "The default suite without the longest tests (the F8 chunks of the noding gate and the offset benchmark)",
+      "configurePreset": "release",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "name": "t_noding_long_f8|bench_offset" } },
+      "execution": { "jobs": 4 }
+    },
+    {
+      "name": "debug",
+      "description": "The default suite of the Debug build, without the longest tests",
+      "configurePreset": "debug",
+      "output": { "outputOnFailure": true },
+      "filter": { "exclude": { "name": "t_noding_long_f8|bench_offset" } },
+      "execution": { "jobs": 4 }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+# Captured cases that are known to need a retry (the policy of the tests).
+#
+# A random case that returns attempt > 0, a fan tie, a doubtful face or a rejected edge is
+# written to tests/data/cases/ as a .ccl file. It is then either fixed, or entered here with
+# its cause. The rate of such cases must stay under 1 in 100,000 and each of them must still
+# hold the property checks.
+#
+# One line per case:   <file name in tests/data/cases>   <cause>

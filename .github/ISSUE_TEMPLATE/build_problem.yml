@@ -1,0 +1,53 @@
+name: Build or platform problem
+description: CamClip does not configure, build, install or pass its tests on your platform.
+title: "[build] "
+labels: ["build"]
+body:
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Operating system and CPU, e.g. Windows x86-64, Ubuntu 24.04 arm64, macOS arm64.
+    validations:
+      required: true
+  - type: input
+    id: compiler
+    attributes:
+      label: Compiler and version
+      description: e.g. GCC 14.2 (MinGW-w64), Clang 18, Apple clang 16, MSVC 19.40.
+    validations:
+      required: true
+  - type: input
+    id: cmake
+    attributes:
+      label: CMake version and generator
+      description: e.g. CMake 3.30, Ninja; Visual Studio 17 2022.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CamClip version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: Commands
+      description: The exact configure, build and test commands, with every -D option.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The first error, with some lines before it. For a failing test, the output of `ctest --output-on-failure -R <test>`.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Optional data present (Clipper2 oracle, sample drawings), a loaded or slow machine, other notes.

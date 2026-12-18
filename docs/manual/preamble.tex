@@ -1,0 +1,237 @@
+% CamClip Programming and Theory Manual (CC-PM-100): shared preamble.
+% The look follows the embedded-motion paper (EM-TP-100) and the QuickEIP Programming and Implementation Manual
+% (QE-PIM-200): the same type, colors, headings, running heads, notices and listings.
+% Build: docs/manual/build.ps1 (Tectonic).
+\documentclass[11pt,twoside,openany]{book}
+
+\usepackage[letterpaper,inner=1.15in,outer=1in,top=1in,bottom=1.05in,
+            headheight=14pt,headsep=0.3in]{geometry}
+
+% ---- fonts (XeTeX through Tectonic) ---------------------------------------
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{fontspec}
+\usepackage{unicode-math}
+\setmainfont{texgyrepagella}[
+  Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+  ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures=TeX]
+\setsansfont{texgyreheros}[
+  Extension=.otf, UprightFont=*-regular, BoldFont=*-bold,
+  ItalicFont=*-italic, BoldItalicFont=*-bolditalic, Ligatures=TeX]
+\setmonofont{DejaVuSansMono}[
+  Extension=.ttf, UprightFont=*, BoldFont=*-Bold,
+  ItalicFont=*-Oblique, BoldItalicFont=*-BoldOblique, Scale=0.84]
+\setmathfont{texgyrepagella-math.otf}
+
+\usepackage{microtype}
+\setlength{\emergencystretch}{3em}
+% Pages end where their text ends: a figure or table that moves to the next page leaves no stretched gaps.
+\raggedbottom
+
+% ---- color ----------------------------------------------------------------
+\usepackage{xcolor}
+\definecolor{navy}{HTML}{1B2F4B}
+\definecolor{steel}{HTML}{3D5A80}
+\definecolor{teal}{HTML}{2A9D8F}
+\definecolor{amber}{HTML}{C77700}
+\definecolor{signal}{HTML}{B3261E}
+\definecolor{noteblue}{HTML}{1F6FB2}
+\definecolor{codebg}{HTML}{F5F7FA}
+\definecolor{rulegray}{HTML}{C9D1DB}
+% Names the chapters use for charts and diagrams.
+\colorlet{brand}{steel}
+\colorlet{rule}{rulegray}
+\definecolor{muted}{HTML}{5D6670}
+\definecolor{soft}{HTML}{EEF2F7}
+\definecolor{warnsoft}{HTML}{FBEFE3}
+\colorlet{warnline}{amber}
+% Curve colors kept from the paper, for plots of measured data.
+\definecolor{cS}{HTML}{0A86B8}
+\definecolor{cV}{HTML}{2E9E57}
+\definecolor{cA}{HTML}{D4891A}
+\definecolor{cJ}{HTML}{8A4FC7}
+
+% ---- tables and lists -----------------------------------------------------
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage[shortlabels]{enumitem}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\renewcommand{\arraystretch}{1.18}
+\setlength{\tabcolsep}{5pt}
+\setlist{itemsep=2pt,topsep=4pt}
+\setlist[enumerate,1]{label=\arabic*.,leftmargin=*}
+
+% ---- captions: Chicago style, label then period ---------------------------
+\usepackage[font={small},labelfont={bf,sf},labelsep=period,
+            justification=raggedright,singlelinecheck=false]{caption}
+\captionsetup[table]{position=top,skip=4pt}
+\captionsetup[figure]{position=bottom,skip=6pt}
+
+% ---- headings -------------------------------------------------------------
+\usepackage{etoolbox}
+\usepackage{titlesec}
+\titleformat{\part}[display]
+  {\centering\sffamily\bfseries\color{navy}}
+  {\Large\mdseries\scshape\color{steel}\partname\ \thepart}
+  {10pt}
+  {\Huge}
+  [\vspace{6pt}{\color{teal}\titlerule[1.2pt]}]
+\titleformat{\chapter}[display]
+  {\sffamily\bfseries\color{navy}}
+  {\normalsize\mdseries\scshape\color{steel}\chaptertitlename\ \thechapter}
+  {4pt}
+  {\Huge\raggedright}
+  [\vspace{4pt}{\color{teal}\titlerule[1.2pt]}]
+\titlespacing*{\chapter}{0pt}{-10pt}{26pt}
+\titleformat{\section}{\sffamily\Large\bfseries\color{navy}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\sffamily\large\bfseries\color{steel}}{\thesubsection}{0.7em}{}
+\titleformat{\subsubsection}{\sffamily\normalsize\bfseries\color{steel}}{}{0em}{}
+\titlespacing*{\section}{0pt}{16pt}{6pt}
+\titlespacing*{\subsection}{0pt}{12pt}{4pt}
+\titlespacing*{\subsubsection}{0pt}{10pt}{3pt}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{1}
+
+% ---- running heads --------------------------------------------------------
+\usepackage{fancyhdr}
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{{\color{rulegray}\hrule height\headrulewidth width\headwidth}}
+\fancyhead[LE]{\sffamily\small\color{steel}\leftmark}
+\fancyhead[RO]{\sffamily\small\color{steel}\rightmark}
+\fancyfoot[LE,RO]{\sffamily\small\thepage}
+% The document's short title in the footer: each document sets \docfooter after it inputs this preamble.
+\providecommand{\docfooter}{}
+\fancyfoot[RE,LO]{\sffamily\scriptsize\color{steel}\docfooter}
+\renewcommand{\chaptermark}[1]{\markboth{\ifnum\value{chapter}>0 \thechapter.\ \fi #1}{}}
+\renewcommand{\sectionmark}[1]{\markright{\thesection\ \ #1}}
+\fancypagestyle{plain}{\fancyhf{}\renewcommand{\headrulewidth}{0pt}%
+  \renewcommand{\headrule}{}\fancyfoot[LE,RO]{\sffamily\small\thepage}}
+
+% A left-hand page that is blank because the next chapter starts on a right-hand page says so, as in a technical
+% manual. It has its page number and no running head.
+\makeatletter
+\renewcommand{\cleardoublepage}{\clearpage\if@twoside\ifodd\c@page\else
+  \thispagestyle{plain}\null\vfill
+  \begin{center}\sffamily\small\color{steel}This page is intentionally left blank.\end{center}
+  \vfill\newpage\if@twocolumn\hbox{}\newpage\fi\fi\fi}
+% The back of a part's title page, the same way: titlesec writes that page with a bare \null, so put the note there.
+\newcommand{\ecw@blanknote}{\null\vfill
+  \begin{center}\sffamily\small\color{steel}This page is intentionally left blank.\end{center}\vfill}
+\patchcmd{\ttl@page@ii}{\null}{\ecw@blanknote}{}{\PackageWarning{ecw}{The note on the back of a part page is missing}}
+\makeatother
+
+% ---- figures: TikZ and pgfplots -------------------------------------------
+\usepackage{graphicx}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,shapes.geometric,shapes.misc,calc,fit,backgrounds,decorations.pathreplacing}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepgfplotslibrary{groupplots,fillbetween}
+\usepackage{pgfplotstable}
+\pgfplotsset{
+  ecw/.style={
+    width=\linewidth, height=5.2cm, axis lines=left, grid=major,
+    grid style={rule,line width=0.3pt}, tick label style={font=\footnotesize\sffamily},
+    label style={font=\small\sffamily}, legend style={font=\footnotesize\sffamily,draw=rule,fill=white,fill opacity=0.9,text opacity=1},
+    every axis plot/.append style={line width=1.1pt}, axis line style={muted}, tick style={muted},
+    enlarge x limits=false, enlarge y limits={rel=0.1}, scaled ticks=false, tick label style={/pgf/number format/fixed}},
+  sCurve/.style={color=cS}, vCurve/.style={color=cV}, aCurve/.style={color=cA}, jCurve/.style={color=cJ},
+}
+
+% ---- notices (ASD-STE100: warning, caution, note) -------------------------
+\usepackage[most]{tcolorbox}
+\newtcolorbox{warning}{enhanced,breakable,colback=signal!5,colframe=signal,
+  boxrule=0.8pt,arc=1.5pt,left=8pt,right=8pt,top=4pt,bottom=4pt,
+  fonttitle=\sffamily\bfseries,coltitle=white,
+  title={\raisebox{-1pt}{\large$\triangle$}\ \ WARNING}}
+\newtcolorbox{caution}{enhanced,breakable,colback=amber!6,colframe=amber,
+  boxrule=0.8pt,arc=1.5pt,left=8pt,right=8pt,top=4pt,bottom=4pt,
+  fonttitle=\sffamily\bfseries,coltitle=white,title={CAUTION}}
+\newcommand{\notelabel}{\textsf{\textbf{\color{noteblue}NOTE:}}\ }
+\newtcolorbox{note}{enhanced,breakable,colback=noteblue!5,colframe=noteblue!80,
+  boxrule=0pt,leftrule=3pt,arc=0pt,left=8pt,right=8pt,top=4pt,bottom=4pt,
+  fontupper=\small,before upper={\notelabel}}
+% A key result of a chapter.
+\newtcolorbox{keyresult}{enhanced,colback=white,colframe=teal,boxrule=0.6pt,arc=1.5pt,
+  left=8pt,right=8pt,top=5pt,bottom=5pt}
+
+% ---- code listings (as in the QuickEIP manual) ----------------------------
+\definecolor{commentgreen}{HTML}{4E7A55}
+\definecolor{stringred}{HTML}{9A3324}
+\usepackage{listings}
+\lstdefinestyle{qe}{
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{navy}\bfseries,
+  commentstyle=\color{commentgreen}\itshape,
+  stringstyle=\color{stringred},
+  backgroundcolor=\color{codebg},
+  frame=leftline, framerule=2.5pt, rulecolor=\color{teal},
+  xleftmargin=10pt, framexleftmargin=6pt, framesep=4pt,
+  aboveskip=8pt, belowskip=8pt,
+  columns=fullflexible, keepspaces=true, showstringspaces=false,
+  breaklines=true, breakatwhitespace=true,
+  upquote=true, tabsize=4,
+}
+\lstset{style=qe,language=C++}
+\lstdefinelanguage{shell}{morecomment=[l]{\#},sensitive=true}
+\lstdefinelanguage{console}{sensitive=true}
+
+% Procedure: a titled, numbered task (ASD-STE100 procedural writing).
+\newtcolorbox{procedure}[1]{enhanced,breakable,colback=white,colframe=steel,
+  boxrule=0.6pt,arc=1.5pt,left=6pt,right=8pt,top=4pt,bottom=4pt,
+  fonttitle=\sffamily\bfseries\small,colbacktitle=steel!12,coltitle=navy,
+  title={Procedure: #1}}
+\newcommand{\hex}[1]{\texttt{0x#1}}
+
+% ---- inline helpers -------------------------------------------------------
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\file}[1]{\texttt{#1}}
+\newcommand{\term}[1]{\textit{#1}}
+\newcommand{\menu}[1]{\textsf{#1}}
+\newcommand{\dd}{\mathrm{d}}
+\newcommand{\vecn}[1]{\symbf{#1}}
+
+\usepackage{siunitx}
+\sisetup{group-separator={,},group-minimum-digits=4}
+\numberwithin{equation}{chapter}
+\numberwithin{figure}{chapter}
+\numberwithin{table}{chapter}
+
+% ---- CamClip additions: geometry figures, long tables, planned parts -----
+% Extra TikZ libraries for the geometry figures: named intersections, angle marks, hatched bands, arrows on paths.
+\usetikzlibrary{intersections,angles,quotes,patterns,decorations.markings,through}
+\usepackage{longtable}
+% Colors of the geometry figures. Use the same names in every chapter.
+\colorlet{regionfill}{steel!14}   % the inside of a region
+\colorlet{regionline}{navy}       % a boundary of the input
+\colorlet{offsetline}{teal}       % an offset or a result curve
+\colorlet{bandfill}{teal!14}      % the band between a boundary and its offset (never closer than d)
+\colorlet{openline}{amber}        % an open path (a tool move)
+\colorlet{construct}{muted}       % construction lines: radii, normals, chords
+\tikzset{
+  region/.style={draw=regionline,fill=regionfill,line width=0.9pt,line join=round},
+  boundary/.style={draw=regionline,line width=0.9pt,line join=round},
+  offsetpath/.style={draw=offsetline,line width=1.1pt,line join=round},
+  openpath/.style={draw=openline,line width=1.1pt,line cap=round},
+  constr/.style={draw=construct,line width=0.5pt,dashed},
+  dim/.style={draw=construct,line width=0.5pt,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}},
+  vtx/.style={circle,fill=regionline,inner sep=0pt,minimum size=3.2pt},
+  dirmark/.style={postaction={decorate},decoration={markings,
+    mark=at position #1 with {\arrow{Stealth[length=2mm]}}}},
+  dirmark/.default=0.5,
+}
+
+% ---- links last -----------------------------------------------------------
+\usepackage{xurl}
+\usepackage[hidelinks,bookmarksnumbered,bookmarksopen,bookmarksopenlevel=1,bookmarksdepth=3,pdfusetitle]{hyperref}
+\hypersetup{pdfauthor={Adam G Sweeney},pdfdisplaydoctitle}
+% Each document sets its pdftitle, pdfsubject and pdfkeywords with \hypersetup after it inputs this preamble.
+
+% A key on the keyboard (the user manual).
+\newcommand{\kbd}[1]{\mbox{\fboxsep=1.2pt\fcolorbox{rulegray}{codebg}{\sffamily\footnotesize\strut #1}}}
+\usepackage{bookmark}

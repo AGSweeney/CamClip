@@ -1,0 +1,234 @@
+% CamClip: Arc-Native Geometry for CAM. Programming and Theory Manual.
+% Copyright (c) 2026 Adam G Sweeney. Text written to ASD-STE100 and edited
+% to The Chicago Manual of Style, 18th edition.
+%
+% Build: docs/manual/build.ps1 (Tectonic, XeTeX engine).
+\input{preamble}
+
+\renewcommand{\docfooter}{CamClip: Programming and Theory Manual}
+\hypersetup{pdftitle={CamClip: Arc-Native Geometry for CAM},
+  pdfsubject={Programming and Theory Manual for the CamClip geometry library},
+  pdfkeywords={CAM, computational geometry, arcs, bulge, booleans, offsets, sweeps, clipping, arrangement,
+    Clipper2, 3D paths, helices, layered solids, stock removal}}
+
+\newcommand{\docnumber}{CC-PM-100}
+\newcommand{\docrevision}{Draft}
+\newcommand{\swversion}{CamClip 1.1.0}
+\newcommand{\docdate}{December 2026}
+
+
+% Symbols that occur in many chapters.
+\newcommand{\tol}{\varepsilon}                   % the tolerance eps of Options and Report
+\newcommand{\bulge}{b}                           % the bulge of a vertex, b = tan(sweep/4)
+\newcommand{\sweepang}{\theta}                   % the sweep angle of an arc
+\newcommand{\offd}{d}                            % an offset distance
+\newcommand{\wind}{w}                            % a winding number
+\DeclareMathOperator{\sgn}{sgn}
+\DeclareMathOperator{\dist}{dist}
+\DeclareMathOperator{\area}{area}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\vect}[1]{\mathbf{#1}}
+\newcommand{\src}[1]{\par\smallskip\noindent{\footnotesize\sffamily\color{muted}\raggedright Source: #1\par}}
+
+% A test program name, robust in captions and the lists (underscores allowed).
+\NewDocumentCommand{\tname}{m}{\texttt{\detokenize{#1}}}
+
+\begin{document}
+
+% =========================================================================
+% Cover / title page
+% =========================================================================
+\frontmatter
+\pagestyle{empty}
+\pdfbookmark[0]{Cover}{cover}
+\begin{titlepage}
+\begin{tikzpicture}[remember picture,overlay]
+  \fill[navy] (current page.north west) rectangle ([yshift=-15.2cm]current page.north east);
+  \fill[teal] ([yshift=-15.2cm]current page.north west) rectangle ([yshift=-15.55cm]current page.north east);
+  \fill[steel!10] ([yshift=-15.55cm]current page.north west) rectangle (current page.south east);
+
+  % Offset motif. The outline: a 5 x 2.5 rectangle whose top edge is an arc of radius R = 3.5 through (5, 2.5) and
+  % (0, 2.5), centre (2.5, 2.5 - sqrt 6), from 44.415 to 135.585 degrees. Its round offset at d = 0.7: each line
+  % moves out by d, the arc becomes the concentric arc of radius R + d, and each convex vertex gets an arc join of
+  % radius d centred on the vertex, between the two outward normals. The band between the two curves holds the
+  % points within d of the outline: the offset is never closer than d.
+  \begin{scope}[shift={([xshift=13.3cm,yshift=-13.0cm]current page.north west)},scale=0.9]
+    \def\R{3.5}\def\d{0.7}\def\a{44.415}\def\b{135.585}
+    \coordinate (O) at (2.5,0.0505);
+    \fill[teal!45!navy,even odd rule]
+      (0,-\d) -- (5,-\d) arc[start angle=270,end angle=360,radius=\d]
+      -- (5+\d,2.5) arc[start angle=0,end angle=\a,radius=\d]
+      arc[start angle=\a,end angle=\b,radius=\R+\d]
+      arc[start angle=\b,end angle=180,radius=\d]
+      -- (-\d,0) arc[start angle=180,end angle=270,radius=\d] -- cycle
+      (0,0) -- (5,0) -- (5,2.5) arc[start angle=\a,end angle=\b,radius=\R] -- cycle;
+    % the radii of the arc joins at the upper corners, and one radius of the arc
+    \draw[white!45!navy,line width=0.5pt,dashed] (5,2.5) -- ++(0:\d) (5,2.5) -- ++(\a:\d);
+    \draw[white!45!navy,line width=0.5pt,dashed] (0,2.5) -- ++(\b:\d) (0,2.5) -- ++(180:\d);
+    \draw[white!45!navy,line width=0.5pt,dashed] (O) -- ++(90:\R);
+    \draw[white,line width=1.4pt,line join=round]
+      (0,0) -- (5,0) -- (5,2.5) arc[start angle=\a,end angle=\b,radius=\R] -- cycle;
+    \draw[teal!70!white,line width=1.6pt,line join=round]
+      (0,-\d) -- (5,-\d) arc[start angle=270,end angle=360,radius=\d]
+      -- (5+\d,2.5) arc[start angle=0,end angle=\a,radius=\d]
+      arc[start angle=\a,end angle=\b,radius=\R+\d]
+      arc[start angle=\b,end angle=180,radius=\d]
+      -- (-\d,0) arc[start angle=180,end angle=270,radius=\d] -- cycle;
+    \foreach \p in {(0,0),(5,0),(5,2.5),(0,2.5)}{ \fill[white] \p circle (2pt); }
+    \fill[white!60!navy] (O) circle (1.5pt);
+    \draw[white!70!navy,line width=0.8pt,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (3.6,0) -- (3.6,-\d);
+    \node[white!70!navy,font=\sffamily\scriptsize,anchor=west] at (3.65,-0.36) {$d$};
+    \draw[white!70!navy,line width=0.6pt,-{Stealth[length=1.4mm]}] (-1.0,1.25) -- (-0.35,1.25);
+    \node[white!70!navy,font=\sffamily\scriptsize,anchor=east,align=right] at (-1.0,1.25)
+      {band: never\\closer than $d$};
+  \end{scope}
+
+  \node[anchor=north west,text=teal!70!white,font=\sffamily\bfseries\large]
+    at ([xshift=2.2cm,yshift=-2.4cm]current page.north west)
+    {ARC-NATIVE GEOMETRY FOR CAM};
+  \node[anchor=north west,text=white,font=\sffamily\bfseries\fontsize{40}{44}\selectfont,align=left]
+    at ([xshift=2.1cm,yshift=-3.2cm]current page.north west) {CamClip};
+  \node[anchor=north west,text=white,font=\sffamily\fontsize{21}{26}\selectfont,align=left]
+    at ([xshift=2.2cm,yshift=-5.3cm]current page.north west)
+    {Arc-Native Geometry for CAM:\\Programming and Theory Manual};
+  \node[anchor=north west,text=white!80!steel,font=\sffamily\normalsize,align=left,text width=10cm]
+    at ([xshift=2.2cm,yshift=-7.7cm]current page.north west)
+    {Booleans, offsets, sweeps, and clipping on lines and true arcs, 3D paths of arcs and helices, and layered
+     stock, with one tolerance, a status on each result, and the tests behind each guarantee};
+  \node[anchor=south west,text=white,font=\sffamily\small]
+    at ([xshift=2.2cm,yshift=-14.8cm]current page.north west)
+    {\swversion\quad\textbar\quad \docnumber, \docrevision};
+
+  \node[anchor=north west,font=\sffamily\small\color{steel},align=left]
+    at ([xshift=2.2cm,yshift=-17.2cm]current page.north west) {AUTHOR AND DEVELOPER};
+  \node[anchor=north west,font=\sffamily\bfseries\fontsize{24}{28}\selectfont\color{navy},align=left]
+    at ([xshift=2.2cm,yshift=-17.9cm]current page.north west) {Adam G Sweeney};
+
+  \draw[rulegray,line width=0.6pt]
+    ([xshift=2.2cm,yshift=-21.2cm]current page.north west) -- ([xshift=-2.2cm,yshift=-21.2cm]current page.north east);
+  \node[anchor=north west,font=\sffamily\footnotesize\color{steel},align=left,text width=8.5cm]
+    at ([xshift=2.2cm,yshift=-21.6cm]current page.north west)
+    {Written in ASD-STE100 Simplified Technical English.\\
+     Edited to \textit{The Chicago Manual of Style}, 18th edition.};
+  \node[anchor=north east,font=\sffamily\footnotesize\color{steel},align=right]
+    at ([xshift=-2.2cm,yshift=-21.6cm]current page.north east)
+    {\docdate\\MIT License};
+\end{tikzpicture}
+\end{titlepage}
+
+% =========================================================================
+% Copyright page (verso)
+% =========================================================================
+\newpage
+\thispagestyle{empty}
+\vspace*{\fill}
+{\small\raggedright
+\textbf{CamClip: Arc-Native Geometry for CAM. Programming and Theory Manual}\\
+Document \docnumber, \docrevision, \docdate\\
+For \swversion
+
+\bigskip
+Copyright \textcopyright\ 2026 Adam G Sweeney.
+
+\medskip
+The CamClip software and this manual are released under the MIT License. The full license text is in the file
+\file{LICENSE} at the root of the source repository. The software and the manual are supplied ``as is,'' without
+warranty of any kind.
+
+\medskip
+Clipper2 is a library by Angus Johnson. ASD-STE100\textsuperscript{\textregistered} is a trademark of ASD (AeroSpace,
+Security and Defence Industries Association of Europe). All other product names are trademarks of their respective
+owners. Their use in this document identifies products and does not imply endorsement.
+
+\medskip
+This manual describes the library as it is. Its limits and open items are in section~\ref{sec:ch01-open}.
+
+\medskip
+\textbf{Editorial conventions.} This document uses ASD-STE100 Simplified Technical English for its text and
+\textit{The Chicago Manual of Style}, 18th edition, for its apparatus: capitalization of titles, punctuation, numbers,
+captions, and notes.
+
+}
+\vspace*{1cm}
+
+\clearpage
+\pagestyle{fancy}
+\pdfbookmark[0]{Contents}{toc}
+\tableofcontents
+\clearpage
+\phantomsection\addcontentsline{toc}{chapter}{Figures}
+\listoffigures
+\phantomsection\addcontentsline{toc}{chapter}{Tables}
+\listoftables
+
+% =========================================================================
+% Preface
+% =========================================================================
+\chapter{About This Manual}\label{ch:preface}
+
+\section*{Audience}
+
+This manual is for programmers who use CamClip in a CAM program. It is also for programmers who maintain CamClip. You
+must know C++17 and plane geometry. You do not have to know the theory of arrangements: chapter~\ref{ch:arrangement}
+gives it. For Part~IV you must also know vectors and frames in space.
+
+\section*{Status}
+
+Every function of the interface of version~1 is built, and the interface is frozen. The 3D geometry is in headers
+of its own, which a program includes only when it needs them (Part~IV); the planar interface does not depend on
+them. The 3D geometry has its own guarantees, V1 to V28; each has a test that measures it, and no check is over its
+bound (chapter~\ref{ch:3d-guarantees}). Every test of the default suite passes (chapter~\ref{ch:platforms} gives the tests that each platform ran), and the guarantee report has 0 violated guarantee lines. Some guarantee lines and timings
+of this manual come from the optional sample drawings (bird1, bird2, Breakme), which are not distributed with CamClip;
+section~\ref{sec:ch11-suite} tells you what a clean clone runs.
+The cost budgets of G8 on dense input are not all met. The speed targets are reported, not enforced,
+and most are not met: bird1 at 3~mm takes about 347~ms against the requirement of 300~ms.
+Section~\ref{sec:ch01-open} gives the measured times and each open item, with its evidence.
+
+\section*{How to read this manual}
+
+Part~I tells you how to use CamClip. Read chapters~\ref{ch:intro} to~\ref{ch:tolerance} first. Then read the chapter
+for the operation that you need. If your program uses Clipper2 now, read chapter~\ref{ch:migration}.
+
+Part~II tells you how CamClip gets its results. Part~III tells you which guarantees CamClip gives and how the tests
+check each guarantee.
+
+Part~IV tells you how to use the 3D geometry. Read chapter~\ref{ch:3d-overview} first. Then read
+chapters~\ref{ch:3d-frames} to~\ref{ch:3d-cuts} in order, because each one uses the types of the chapter before it.
+Chapter~\ref{ch:3d-guarantees} gives the guarantees, the limits and the measured speed.
+
+The appendices give the API reference and a glossary.
+
+Code examples use the names and signatures of the public headers in \file{include/camclip}. A ``Source'' line under a
+table or a figure gives the file that holds the value.
+
+\mainmatter
+\part{Using CamClip}
+\input{chapters/ch01-introduction}
+\input{chapters/ch02-building}
+\input{chapters/ch03-data}
+\input{chapters/ch04-tolerance}
+\input{chapters/ch05-measure-query}
+\input{chapters/ch06-clip}
+\input{chapters/ch07-booleans-offsets}
+\input{chapters/ch08-migration}
+
+\part{How CamClip Works}
+\input{chapters/ch09-arrangement}
+\input{chapters/ch10-numerics}
+\input{chapters/platforms}
+
+\part{Verification}
+\input{chapters/ch11-verification}
+
+\part{3D Geometry for Tool Paths and Stock}
+\input{chapters/ch13-3d-overview}
+\input{chapters/ch14-3d-frames}
+\input{chapters/ch15-3d-paths}
+\input{chapters/ch16-3d-solids}
+\input{chapters/ch17-3d-cuts}
+\input{chapters/ch18-3d-guarantees}
+
+\input{chapters/appendices}
+
+\end{document}

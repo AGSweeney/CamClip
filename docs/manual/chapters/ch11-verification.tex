@@ -1,0 +1,1355 @@
+% CamClip manual, chapter 11: the guarantees and the checks behind them.
+% Sources: tests/support/check.h; the default arguments of each test (parseArgs in tests/*/*.cpp and
+% CMakeLists.txt); docs/guarantees.md, the guarantee report of the default suite.
+
+% Test and file names with underscores, set in type.
+\ProvideDocumentCommand{\tname}{m}{\texttt{\detokenize{#1}}}
+
+\chapter{Guarantees and How They Are Checked}\label{ch:verification}
+
+CamClip states its accuracy as numbers. Each number is a bound of table~\ref{tab:ch11-g} or of the internal budget,
+and each bound has a numbered check in the test suite. This chapter tells you how the checks work, gives the list of
+guarantees, the tests that measure them, and the worst case that each main check measures in the default suite. The
+worst case of every check is in \file{docs/guarantees.md}, with 0 violated (section~\ref{sec:ch11-report}).
+
+Read this chapter if you must know how far you can trust a result. Read it also before you change the library: a
+change is not complete until its checks print their worst cases inside their bounds.
+
+\section{The Method}\label{sec:ch11-method}
+
+\subsection{A guarantee is a check that prints its worst case}\label{sec:ch11-printed}
+
+A guarantee counts only when a numbered check measures it. The harness is
+\file{tests/support/check.h}. It has these forms:
+
+\begin{itemize}
+  \item \code{CHECK(cond)} counts one check and prints the expression if it fails.
+  \item \code{CHECK\_NEAR(a, b, tol)} checks $\abs{a - b} \le \mathit{tol}$. A NaN on either side fails.
+  \item \code{GUARANTEE(id, measured, bound)} checks $\mathit{measured} \le \mathit{bound}$ and keeps the worst case
+    for that \code{id}.
+  \item \code{GUARANTEE\_AT\_LEAST(id, measured, bound)} checks $\mathit{measured} \ge \mathit{bound}$. Use it for a
+    rule of the form ``never closer than''.
+  \item \code{SKIP(text)} records that a part of the test could not run, and why.
+\end{itemize}
+
+At the end of a run, the harness prints one line for each guarantee: the bound, the worst case, the fraction of the
+bound that the worst case uses, and the number of cases. Then it prints \code{N checks, M failures}. The executable
+returns a value that is not zero if a check failed. It also fails if it made no check and recorded no skip, so an
+empty test cannot pass.
+
+Listing~\ref{lst:ch11-report} shows the form of these lines.
+
+\begin{lstlisting}[language=console,basicstyle=\ttfamily\footnotesize,caption={The form of the guarantee lines},
+  label={lst:ch11-report}]
+GUARANTEE <id and name>  bound <= <bound>, worst <value>, <fraction> of the bound, <n> cases
+GUARANTEE <id and name>  bound >= <bound>, worst <value>, <fraction> of the bound, <n> cases
+GUARANTEE <id and name>  bound <= 0, worst 0, exact, <n> cases
+GUARANTEE <id and name>  bound <= <bound>, worst <value>, VIOLATED (<k> of <n> cases), <n> cases
+<checks> checks, <failures> failures
+\end{lstlisting}
+
+\subsection{Which case is the worst}\label{sec:ch11-worst}
+
+Bounds are multiples of $\tol$, and $\tol$ changes from case to case. So the harness does not keep the largest
+measured value. It keeps the case that is nearest to its own bound, in this order:
+
+\begin{enumerate}
+  \item A violation is worse than any case that holds. Of two violations, the larger is worse. A NaN is the worst
+    of all.
+  \item Of two cases that hold, the case that uses the larger fraction of its bound is worse.
+  \item With a bound of 0 there is no fraction. A case exactly at the bound is the worst. After it, the case with the
+    smallest margin $\abs{\mathit{measured} - \mathit{bound}}$ is worse.
+  \item Equal fractions are decided by the smaller margin.
+\end{enumerate}
+
+The fraction is 1 at the bound and falls as the case moves away from it, for bounds and values of either sign:
+
+\begin{equation}\label{eq:ch11-fraction}
+  f =
+  \begin{cases}
+    \mathit{measured} / \mathit{bound}, & \text{``at most'', } \mathit{bound} > 0,\\
+    \mathit{bound} / \mathit{measured}, & \text{``at least'', } \mathit{bound} > 0.
+  \end{cases}
+\end{equation}
+
+The two forms for a negative bound are the mirror images of these. This manual uses equation~\eqref{eq:ch11-fraction}
+for every ``fraction of the bound'' that it gives. The order matters for a margin check of the form ``distance minus
+$\abs{\delta} \ge 0$'': a harness that kept the first case at a bound of 0 would never print the real worst case.
+\tname{t_check} tests the order with negative bounds, mixed bounds, ties and NaN, and plants violations to show
+that the harness reports them.
+
+\subsection{Five kinds of evidence}\label{sec:ch11-evidence}
+
+The checks get their cases from five sources. Each source finds a different kind of error.
+
+\paragraph{Fixed cases.} The degenerate catalogue holds the cases that break geometry code: every kind of contact of
+table~\ref{tab:ch09-contacts}, tangent circles inside and outside, three mutually tangent
+curves, a D shape, a lens, a hole that touches its outer loop, identical operands, pencils of up to 1,000 lines
+through one point and through points $\tol/4$, $\tol$ and $4\tol$ apart, flat arcs of radius \num{1e4} and sagitta
+\num{1e-3}, arcs at $R_{\max}/2$, $R_{\max}$ and $2R_{\max}$, and arcs in centre form whose two radii differ by
+\num{1e-6}. Each fixed case runs in 8 orientations and at the 21 scales $2^{-10}$ to $2^{10}$.
+
+\paragraph{Random families with seeds.} Every test executable takes two arguments, \code{[seed] [count]}. The same
+seed gives the same cases. The meaning of \code{count} is set by each test: for example, cases in each random
+family for \tname{t_contacts}, and random sets for \tname{t_noding}. Table~\ref{tab:ch11-defaults} gives the
+arguments that the default suite uses.
+
+\paragraph{Oracles that share no code with the library.} \file{tests/support/oracle.cpp} computes reference values
+in \code{long double} by other methods: winding number by ray casting, distance by brute force, area and length by
+closed forms, contacts by all pairs. The library code is not called. The exact oracles of the noding decide each
+predicate in integers, with no code of the kernel.
+
+\paragraph{Differential tests against Clipper2.} The files in \file{tests/diff} compare CamClip with Clipper2~2.0.1.
+Clipper2 is an oracle only. It is linked into these files and into no other file. The configure step and every build
+run \file{cmake/NoClipper.cmake}, which stops the build if \file{include} or \file{src} names the oracle. Clipper2
+works on polygons on a grid, so a direct comparison is not exact. The tests use brackets instead
+(figure~\ref{fig:ch11-bracket}): an exact region $A$ with arcs is flattened twice, to an inner polygon $A^-$ and an
+outer polygon $A^+$, at a chord tolerance $e$. The result of CamClip must lie between the Clipper2 results for the
+inner and the outer polygons, with a slack that comes from the Clipper2 grid $g$.
+
+\paragraph{Independent verification.} A verifier who did not write the code builds the tree fresh, runs the suite,
+and writes probes. A probe is a small program, outside the repository, that attacks a stated guarantee with cases
+the suite does not hold: other scales, other positions, other degenerate shapes, some with \code{\_\_float128}
+oracles. Section~\ref{sec:ch11-independent} gives what the probes cover.
+
+\paragraph{Regression tests that fail without the fix.} Each defect that a probe finds gets a numbered check. The
+check is run against the library without the fix and must fail there; with the fix it passes. A check that passes
+on both shows missing coverage, not a fix, and its header says so.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.0]
+  % A disc of radius r = 2 flattened two ways with 8 chords. Inner polygon: vertices on the circle at k*45 deg.
+  % Outer polygon: edges tangent to the circle at k*45 deg, vertices at 22.5 + k*45 deg, radius r / cos(22.5 deg)
+  % = 2.1648. The exact disc lies between the two polygons.
+  \def\r{2}
+  \pgfmathsetmacro{\R}{\r/cos(22.5)}
+  \fill[bandfill] (22.5:\R) \foreach \k in {1,...,7}{ -- (22.5+\k*45:\R) } -- cycle;
+  \fill[white] (0:\r) \foreach \k in {1,...,7}{ -- (\k*45:\r) } -- cycle;
+  \draw[offsetline,line width=0.9pt] (22.5:\R) \foreach \k in {1,...,7}{ -- (22.5+\k*45:\R) } -- cycle;
+  \draw[openline,line width=0.9pt] (0:\r) \foreach \k in {1,...,7}{ -- (\k*45:\r) } -- cycle;
+  \draw[boundary] (0,0) circle (\r);
+  \foreach \k in {0,...,7}{ \node[vtx] at (\k*45:\r) {}; }
+  \draw[constr] (0,0) -- (22.5:\R);
+  \draw[constr] (0,0) -- (0:\r);
+  \fill[construct] (0,0) circle (1.2pt);
+  \node[font=\footnotesize\sffamily,text=regionline,anchor=west] at (2.75,1.2) {$A$: the exact region};
+  \draw[construct,line width=0.4pt] (2.73,1.2) -- (1.75,0.97);
+  \node[font=\footnotesize\sffamily,text=openline!80!black,anchor=west] at (2.75,0.3) {$A^-$: vertices on the arc};
+  \draw[construct,line width=0.4pt] (2.73,0.3) -- (1.85,0.38);
+  \node[font=\footnotesize\sffamily,text=offsetline!80!black,anchor=west] at (2.75,-0.6)
+    {$A^+$: edges tangent to the arc};
+  \draw[construct,line width=0.4pt] (2.73,-0.6) -- (2.0,-0.45);
+  \node[font=\footnotesize\sffamily,text=muted,anchor=west] at (2.75,-1.5) {the bracket: $A^- \subseteq A \subseteq A^+$};
+  \draw[construct,line width=0.4pt] (2.73,-1.5) -- (1.69,-0.97);
+\end{tikzpicture}
+\caption{The bracket of a differential test. The convex arcs of $A$ are flattened with chords inside the arc for the
+inner polygon $A^-$ and with chords tangent to the arc for the outer polygon $A^+$; a concave arc takes the other
+mode. The exact result of CamClip must lie between the Clipper2 results for $A^-$ and $A^+$.}
+\label{fig:ch11-bracket}
+\src{\file{tests/diff}.}
+\end{figure}
+
+\subsection{The default suite}\label{sec:ch11-suite}
+
+The default suite is every test that CTest runs without a configuration. The documented run leaves out the timing
+test \tname{bench_offset} (or \tname{bench_offset_standin}), which runs alone:
+
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset"
+\end{lstlisting}
+
+The tests that the run contains depend on the optional data of the build (section~\ref{sec:ch02-tests}):
+\begin{itemize}
+\item On a clean clone, with no optional data, the run has 72 tests. The seven small DXF fixtures are in the
+  repository (\file{tests/data/dxf}), so the tests that read them always run.
+\item With Clipper2 (\code{CAMCLIP\_FETCH\_CLIPPER2=ON}, or \code{CAMCLIP\_CLIPPER2\_DIR} set to a prepared copy),
+  the build adds the differential tests: the \tname{d_*} tests of table~\ref{tab:ch11-defaults} and
+  \tname{d_fuzz_h2}.
+\item With \code{CAMCLIP\_SAMPLE\_DIR} set to a folder of the sample drawings (bird1, bird2 and Breakme, which are
+  not distributed with CamClip), the tests that read the drawings check them instead of skipping those checks, and
+  \tname{bench_targets} and \tname{bench_offset} replace the stand-in tests \tname{bench_targets_standin} and
+  \tname{bench_offset_standin}, which time the generated stand-in outline.
+\end{itemize}
+Every test of the run passes. Table~\ref{tab:ch11-defaults} lists the tests of a run with Clipper2 and the sample
+drawings, 85 tests, with the arguments of the suite, the number of checks and of guarantee lines that each prints in
+the run of the report, and its subject. Twenty of them
+print no guarantee line: the harness test \tname{t_check}, the build checks \tname{t_headers}, \tname{t_readme},
+\tname{config_install}, \tname{config_noclipper}, \tname{config_subdirectory_config} and \tname{config_long_label},
+the case runner \tname{ccl_cases}, the timing test \tname{bench_targets}, the benchmark smoke run
+\tname{t_workload} (section~\ref{sec:ch11-bench}), the 3D benchmark smoke run \tname{t_bench3d}, the 3D examples
+\tname{example_helix_split} and \tname{example_stock3d}, the six listing tests \tname{t_manual3d_overview} to
+\tname{t_manual3d_guarantees} of Part~IV, and \tname{t_shared_end}, which prints its counts of
+disagreements (section~\ref{sec:ch11-tangent}). Every test has a timeout of 900~s (\num{10800}~s
+in a Debug build, which runs some ten times slower). The tests with timing budgets, \tname{t_boxtree},
+\tname{t_clip}, \tname{t_query} and \tname{t_region_cost}, run alone (\code{RUN\_SERIAL}).
+
+{\small
+\begin{longtable}{@{}P{0.25\linewidth}P{0.17\linewidth}P{0.12\linewidth}P{0.06\linewidth}P{0.28\linewidth}@{}}
+\caption{The tests of the default suite}\label{tab:ch11-defaults}\\
+\toprule
+\textbf{Test} & \textbf{Arguments} & \textbf{Checks} & \textbf{Lines} & \textbf{Subject} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{Test} & \textbf{Arguments} & \textbf{Checks} & \textbf{Lines} & \textbf{Subject} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{5}{@{}l}{\textit{Harness, oracles and formats}} \\
+\tname{t_check} & --- & --- & --- & the harness, with planted violations \\
+\tname{t_tolerance} & \num[group-separator={}]{20261129} \num{100000} & \num{1282580} & 18 & automatic $\tol$ and its floor \\
+\tname{t_oracle} & \num[group-separator={}]{20261129} \num{20000} & \num{1543598} & 13 & the reference functions \\
+\tname{t_gen} & \num[group-separator={}]{20261129} \num{2000} & \num{412303} & 26 & the case generators \\
+\tname{t_ccl} & \num[group-separator={}]{20261129} \num{200000} & \num{246762} & 5 & the \file{.ccl} format \\
+\tname{t_dxfmin} & 1 0 & 228 & 17 & the DXF reader of the tests \\
+\tname{d_oracle} & \num[group-separator={}]{20261129} \num{5000} & \num{10065} & 7 & the Clipper2 wiring \\
+\tname{ccl_cases} & the nine cases & --- & --- & the cases of \file{tests/data/cases} \\
+\multicolumn{5}{@{}l}{\textit{Geometry, measures and queries}} \\
+\tname{t_path} & \num[group-separator={}]{20261129} \num{20000} & \num{1834936} & 28 & builders, \code{arcTo}, \code{arcOf} (G2) \\
+\tname{t_geom} & \num[group-separator={}]{20261129} \num{20000} & \num{4693402} & 40 & $\mathit{sd}$, arc terms, primitive distances \\
+\tname{t_measure} & \num[group-separator={}]{20261129} \num{20000} & \num{1076636} & 50 & \code{area}, \code{length}, \code{bounds}, splits (G11) \\
+\tname{t_region} & \num[group-separator={}]{20261129} \num{2000} & \num{26757} & 20 & \code{Region} assembly \\
+\tname{t_extremes} & \num[group-separator={}]{20261129} \num{200000} & \num{755129} & 57 & the ends of the double range \\
+\tname{t_far} & 3 6 & \num{60484} & 23 & work far from the origin \\
+\tname{t_domain} & \num[group-separator={}]{20261130} 12 & \num{56026} & 45 & the input domain \\
+\tname{d_measure} & \num[group-separator={}]{20261129} \num{4000} & \num{186307} & 6 & area against Clipper2 \\
+\tname{t_contacts} & 2 \num{25000} & \num{1492681} & 18 & the contact kernel \\
+\tname{d_contacts} & 3 \num{3000} & \num{8153} & 4 & contacts against Clipper2 \\
+\tname{t_boxtree} & 3 1 & 234 & 8 & the box tree; timing B3.8 \\
+\tname{t_boxtree_forms} & \num[group-separator={}]{20261129} \num{2000} & \num{111897} & 1 & the template forms of the box tree \\
+\tname{t_query} & 22 1 & \num{41760} & 49 & point and path queries, \code{nest} (G10) \\
+\tname{d_locate} & 33 1 & 3 & 2 & \code{locate} against Clipper2 \\
+\tname{t_clip} & 1 300 & \num{6604380} & 120 & open paths against a region (G3, P20) \\
+\tname{d_clip} & 44 1 & \num{2639} & 3 & the clip against Clipper2 \\
+\multicolumn{5}{@{}l}{\textit{Noding}} \\
+\tname{t_exact_kernel} & \num[group-separator={}]{20261130} \num{18182} & \num{2985303} & 98 & the exact kernel (G1) \\
+\tname{t_construct} & 5 200 short & \num{1000116} & 10 & weld, classes, struts, crossings (G2) \\
+\tname{t_cells} & 5 10 short & \num{270953} & 18 & weights, cells, walks (G3, G4w) \\
+\tname{t_noding} & 5 1 short & \num{6695} & 24 & planarity and the contract K1 to K12 (G4) \\
+\tname{t_moves} & 5 1 short & \num{21572} & 26 & the moves (G6) \\
+\tname{t_shared_end} & 5 \num{60000} & --- & --- & the shortcuts for tangent chains of arcs \\
+\tname{t_cell_shortcuts} & --- (5 12) & \num{1966} & 3 & the shortcuts of the cell walks and of X7 change no arrangement \\
+\multicolumn{5}{@{}l}{\textit{Regions and booleans}} \\
+\tname{t_label} & 6 20 short & \num{162737} & 32 & faces, labels, extraction (L1 to L10) \\
+\tname{p_region} & 6 300 & \num{7977} & 25 & properties of \code{makeRegion} (P4, P7, P27, G14) \\
+\tname{d_region} & 6 40 & \num{75690} & 7 & \code{makeRegion} against Clipper2 \\
+\tname{t_region_cost} & 5 10 & \num{1251} & 2 & cost on \textit{bird1}; the speed-ups change nothing \\
+\tname{t_boolean}, \tname{_2} to \tname{_4} & 7 200, part $k$/4 & \num{30062} & 53 & the booleans (B1 to B23) \\
+\tname{p_boolean} & 7 600 & \num{11387} & 22 & properties of the booleans (P1 to P9) and the policy \\
+\tname{d_boolean} & 7 30 & \num{225484} & 4 & the booleans against Clipper2 \\
+\tname{t_clip_ref} & 7 120 & \num{17937} & 14 & the arrangement half of P20 (P20.8 to P20.11) \\
+\multicolumn{5}{@{}l}{\textit{Offsets and sweeps}} \\
+\tname{t_offset}, \tname{_2} to \tname{_4} & 8 6, part $k$/4 & \num{168254} & 100 & the offsets (O1 to O22) \\
+\tname{p_offset} & 8 400 & \num{362219} & 23 & properties of the offsets (P9, P11, P12, P16 to P18, P4) \\
+\tname{d_offset} & 8 100 & \num{3089} & 14 & the offsets against Clipper2 \\
+\tname{r_offset_accuracy} & --- & \num{3785} & 6 & each closed contour of each drawing, outside and inside \\
+\tname{t_openoffset} & 9 12 & \num{5104} & 41 & \code{offsetOpen} and \code{offsetSide} (OO1 to OO13) \\
+\tname{p_openoffset} & 9 60 & \num{1433} & 25 & properties of the open offsets \\
+\tname{p_openoffset_h4} & 91 2000 long 864/2000 & 16 & 9 & an open path with an arc above the radius cap \\
+\tname{d_open} & 9 24 & 672 & 4 & the open offsets against Clipper2 \\
+\tname{t_sweep} & 10 2 & \num{6512} & 14 & the sweeps (SW1 to SW8) \\
+\tname{p_sweep} & 10 48 & 531 & 8 & properties of the sweeps (P21) \\
+\tname{p_sweep_h4} & 10 1 case 1803 & 17 & 8 & a disc along an open path with a round join written as a line \\
+\tname{d_sweep} & 10 16 & 384 & 3 & the sweeps against Clipper2 \\
+\multicolumn{5}{@{}l}{\textit{Polylines}} \\
+\tname{t_polyline} & \num[group-separator={}]{20261129} \num{6000} & \num{156786} & 33 & \code{flatten}, \code{fitArcs},
+  \code{simplify}, \code{tidy} \\
+\tname{d_simplify} & 11 200 & \num{5088} & 2 & \code{simplify} against Clipper2 \\
+\multicolumn{5}{@{}l}{\textit{The whole library}} \\
+\tname{d_fuzz} & 12 \num{3300} & \num{15894} & 104 & every public function, 22 groups \\
+\tname{d_fuzz_h2} & 12 0 cases \ldots & \num{2045} & 28 & 136 named cases of seed 12 \\
+\tname{t_fallback} & --- & 11 & 4 & forced \code{Fallback} results (G16) \\
+\tname{t_threads} & 5 200 & 150 & 19 & threads that use CamClip and end; the floating-point environment \\
+\tname{bench_targets} & 3 0 targets & --- & --- & the workloads W1 to W8; fails on a wrong result only \\
+\tname{t_workload} & \code{-{}-quick} & --- & --- & the public benchmark workload, one run of each at small sizes; fails on a wrong result only \\
+\tname{t_headers} & --- & --- & --- & each public header compiles alone \\
+\tname{t_readme} & --- & --- & --- & the C++ blocks of \file{README.md} compile and run \\
+\tname{config_install} & --- & --- & --- & a consumer of the installed package \\
+\tname{config_subdirectory_}\allowbreak\tname{config} & --- & --- & --- & a consumer through \code{add\_subdirectory}, configured only \\
+\tname{config_noclipper} & --- & --- & --- & a planted mention of the oracle stops the configure step \\
+\tname{config_long_label} & --- & --- & --- & the long tests are found by their label and run only in the configuration
+  \code{Long} \\
+\multicolumn{5}{@{}l}{\textit{3D geometry (chapter~\ref{ch:3d-overview})}} \\
+\tname{t_geometry3} & --- & \num{308828} & 51 & frames, transforms, exact predicates, norms and volumes (V1 to V5) \\
+\tname{t_path3} & --- & \num{16702140} & 92 & lines, arcs and helices (V6 to V14) \\
+\tname{t_layered} & --- & \num{14195} & 29 & layered prismatic solids (V15 to V19, V26, V27) \\
+\tname{t_sweep3} & --- & \num{26588} & 40 & cutter sweeps and cuts (V20 to V23) \\
+\tname{r_release3} & --- & \num{1635} & 24 & the release fixtures and the random invariants of cuts (V24, V25, V28) \\
+\tname{t_bench3d} & \code{-{}-quick} & --- & --- & the 3D benchmark at small sizes; fails on a wrong result only \\
+\tname{example_helix_split} & --- & --- & --- & the example \file{examples/helix\_split} \\
+\tname{example_stock3d} & --- & --- & --- & the example \file{examples/stock3d}: moves replayed and cut \\
+\tname{t_manual3d_overview} & --- & 64 & --- & the listings of chapter~\ref{ch:3d-overview} compile, run and print
+  what the chapter shows \\
+\tname{t_manual3d_frames} & --- & 94 & --- & the same for chapter~\ref{ch:3d-frames} \\
+\tname{t_manual3d_paths} & --- & 86 & --- & the same for chapter~\ref{ch:3d-paths} \\
+\tname{t_manual3d_solids} & --- & 64 & --- & the same for chapter~\ref{ch:3d-solids} \\
+\tname{t_manual3d_cuts} & --- & 83 & --- & the same for chapter~\ref{ch:3d-cuts} \\
+\tname{t_manual3d_guarantees} & --- & 21 & --- & the same for chapter~\ref{ch:3d-guarantees} \\
+\end{longtable}
+}
+\src{the \code{parseArgs} call in each file of \file{tests/unit}, \file{tests/property}, \file{tests/replay} and
+\file{tests/diff}; \file{CMakeLists.txt}; \file{docs/guarantees.md}.}
+
+The noding tests run in the default suite with the arguments \code{short}: the regressions and the catalogue
+without its largest cases, and a few random cases of each seed. Their whole gates run in the long suite
+(section~\ref{sec:ch11-long}). \tname{t_boolean} and \tname{t_offset} run in four parts each, so that each part
+stays well under the timeout on a loaded host; together the parts run every section of \code{t\_boolean 7 200} and
+\code{t\_offset 8 6} once.
+
+\begin{procedure}{Run the suite and read the guarantee lines}
+\begin{enumerate}
+  \item Configure and build the tree as chapter~\ref{ch:building} tells you.
+  \item Run the default suite with the command above. To run the default suite and the long suite together, give
+    the configuration \code{Long}:
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -C Long --output-on-failure
+\end{lstlisting}
+  \item To see the guarantee lines of every test, run \code{ctest} with \code{-V}.
+  \item To run one test with another seed and count, start its executable from \file{build/bin}:
+\begin{lstlisting}[language=shell]
+build/bin/t_noding 7 2000
+\end{lstlisting}
+  \item Read the line \code{N checks, M failures}. Make sure that \code{M} is 0.
+  \item For each guarantee line, compare the worst case with the bound. Record the seed and the count with the
+    result.
+\end{enumerate}
+\end{procedure}
+
+\begin{caution}
+The timing check B3.8 of \tname{t_boxtree} measures wall-clock time. Its measure is the sum over chunks of the fastest
+run of each chunk, which no load can make smaller than the cost on a quiet machine. CTest runs the timed tests alone.
+A load that keeps every hardware thread busy for the whole run can still make B3.8 fail: with 32 CPU-bound processes
+on a 32-thread machine, one of its six measures reaches 1.06 of its budget. Do not run other work on the machine
+while you accept a timing result. The timing gates are on only in a MinGW Release build without
+\code{CAMCLIP\_PARANOID}; the Debug and paranoid builds print the times against the budgets and do not fail on them.
+\end{caution}
+
+\subsection{The failure policy}\label{sec:ch11-policy}
+
+This policy applies to the arrangement and to the operations that use it.
+
+\begin{itemize}
+  \item The degenerate catalogue must end with \code{Status::Ok},
+    \code{attempt == 0}, \code{fanTies == 0}, \code{doubtfulFaces == 0} and \code{rejectedEdges == 0}.
+  \item Noding never returns \code{Status::Fallback} (section~\ref{sec:ch09-rules}). Random campaigns of the
+    operations must never return it either. A case with \code{attempt > 0}, a fan tie, a
+    doubtful face or a rejected edge is written to \file{tests/data/cases} as a \file{.ccl} file. It is then fixed,
+    or entered in \file{tests/data/known\_retries.txt} with its cause. The rate of such cases must stay under 1 in
+    \num{100000}, and each such case must still pass the property checks.
+  \item All tests run with \code{OffsetCheck::Exact}. The paranoid configuration runs the suite again with both
+    labellers compared, the noding contract K1 to K12 checked by the exact oracles after each noding, and each face
+    label confirmed by a ray sum.
+\end{itemize}
+
+\file{known\_retries.txt} holds its header and no case. The files 003 to 007 of \file{tests/data/cases} are five
+operations from a random campaign that hold the policy as regression cases; each carries
+\code{expect status ok attempt 0 fanTies 0}, and \tname{ccl_cases} runs them.
+
+The fuzz driver \tname{d_fuzz} applies this policy to each operation that has a status
+(section~\ref{sec:ch11-fuzz}). Check Z0.1 counts the \code{Fallback} results, and check Z0.2 counts the
+\code{InvalidInput} results on valid input. Check Z0.3 writes each result that is not \code{Ok} at attempt~0, or
+that has a fan tie, a doubtful face or a rejected edge, as a \file{.ccl} case for the runner
+\file{tests/ccl/op\_fuzz.cpp}, and counts it. In the default suite all three are 0.
+
+\section{The Guarantees}\label{sec:ch11-guarantees}
+
+Table~\ref{tab:ch11-g} gives the guarantees G1 to G16. Each guarantee holds for input inside the input domain
+(section~\ref{sec:ch04-domain}). The column ``Checked by'' names the tests and checks that measure it.
+Chapter~\ref{ch:tolerance} tells you how $\tol$ is set; chapter~\ref{ch:numerics} tells you where each bound comes
+from.
+
+\begin{longtable}{@{}P{0.06\linewidth}P{0.4\linewidth}P{0.22\linewidth}P{0.24\linewidth}@{}}
+\caption{The guarantees of CamClip}\label{tab:ch11-g}\\
+\toprule
+\textbf{\#} & \textbf{Guarantee} & \textbf{Bound} & \textbf{Checked by} \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{\#} & \textbf{Guarantee} & \textbf{Bound} & \textbf{Checked by} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+G1 & Every result loop is closed: consecutive segments share one stored point. & exact & \tname{p_region} P4;
+  booleans: \tname{p_boolean} P4 \\
+G2 & Both ends of an output arc are at the same distance from its centre (\code{arcOf}). &
+  $2\,\mathrm{ulp}(r) + 4\,\mathrm{ulp}$ of the largest coordinate & \tname{t_path}; open offsets: each arc of each
+  result in \tname{t_openoffset} and \tname{p_openoffset} \\
+G3 & Each point of a result boundary or piece end lies within the bound of an input curve it comes from. A point
+  farther than the bound from every input curve is inside the result if and only if the operation says so. &
+  $4\tol$ & \code{clipOpen}: \tname{t_clip}. \code{makeRegion}: \tname{t_label} L5 and L7, \tname{d_region}.
+  Booleans: \tname{p_boolean} P3, \tname{t_boolean}, \tname{d_boolean}. \code{sweep}: \tname{t_sweep},
+  \tname{p_sweep}, \tname{d_sweep} \\
+G4 & Offset with \code{safeSide}: no point of the result boundary is closer to the input boundary than the distance
+  asked. & $\ge \abs{\delta}$ & P9 in \tname{t_offset}, \tname{p_offset} and \tname{r_offset_accuracy}; open
+  offsets: P9 and S1 in \tname{t_openoffset} and \tname{p_openoffset} \\
+G5 & Offset with \code{safeSide}: no point of the result boundary is farther from the input boundary than the bound.
+  & $\abs{\delta} + 6\tol$ & as G4 \\
+G6 & Offset as sets: a grown result contains the exact $\mathrm{grow}(R, \abs{\delta})$ and lies inside
+  $\mathrm{grow}(R, \abs{\delta} + 6\tol)$ up to holes under the sliver size; a shrunk result lies inside the exact
+  $\mathrm{shrink}(R, \abs{\delta})$ and contains $\mathrm{shrink}(R, \abs{\delta} + 6\tol)$ up to loops under the
+  sliver size. The sliver size: a hole of that grown set, or a loop of that shrunk set, in which no disc of radius
+  $2\tol$ fits; such a hole may be filled and such a loop missing. & as stated; $\pm 3\tol$ without
+  \code{safeSide} & as sets at the centres of holes, islands and pinches: \tname{t_offset} O19 and O20,
+  \tname{p_offset}, \tname{d_offset}, \code{bench}; P9 and P12; open offsets: P9, S1 and P12 \\
+G7 & The offset of an arc is an arc on the same centre; a join is an arc about the source vertex. & $1.5\tol$ &
+  \tname{t_offset} O1, \tname{p_offset} P17; open offsets: each arc and each line of each result in
+  \tname{t_openoffset} and \tname{p_openoffset} \\
+G8 & An offset that must be empty is empty. & exact & \tname{t_offset} O2 (P10) \\
+G9 & Identities that the bias shifts: repeated shrinks, open and close, the slot width that passes a tool. &
+  $8\tol$; slot above $2\abs{\delta} + 8\tol$ & \tname{t_offset} O3 and O6, \tname{p_offset} P16 \\
+G10 & \code{locate} with $\mathit{tol} \ge \tol$: \code{OnBoundary} if and only if the distance to the boundary is at
+  most $\mathit{tol}$; otherwise the exact winding answer. & rounding of one distance, under $\tol/16$ &
+  \tname{t_query} \\
+G11 & \code{area}, \code{length} and \code{bounds} of a path. & area: $\num{1e-13}(\abs{A} + S) + 2^{-1075}$, with
+  $A$ the exact area and $S$ the sum of the sizes of the arc terms; exact rounding for a loop of segments;
+  length: \num{1e-13} relative; bounds: 8 ulp of the largest box coordinate & \tname{t_measure} \\
+G12 & No result loop has $\abs{\area} \le \tol \cdot \mathrm{length}$ unless a loop lies inside it; nothing larger is
+  removed, except that an offset may fill a hole under the sliver size of G6 (up to $1.5\tol$ in
+  $\abs{\area}/\mathrm{length}$). & exact & \tname{p_region} P4 and the sliver regressions; booleans:
+  \tname{p_boolean} P4 \\
+G13 & \code{flatten}: chords within \code{chordTol} of the arc, on the side asked. \code{fitArcs}, \code{simplify},
+  \code{tidy}: within the tolerance of the caller. & as given, plus 4 ulp of the coordinates for \code{flatten} &
+  \tname{t_polyline} G13, P24, P25, T1; \tname{d_simplify} DS1 \\
+G14 & Determinism: the same input gives the same output bit for bit. Scaling by a power of two that keeps the input
+  inside the domain scales the output exactly. & exact & \tname{t_contacts} K11, \tname{t_query} Q3.7,
+  \tname{t_clip} C4.3, \tname{t_construct} N2.8; over the domain \tname{t_domain} D3; \code{makeRegion}:
+  \tname{p_region} P27 and G14, scales $2^{-200}$ to $2^{200}$; booleans: \tname{p_boolean} P5, scaling by $2^{17}$;
+  offsets: \tname{t_offset} O1 to O4 and O10, scales $2^{-10}$ to $2^{10}$; open offsets: \tname{t_openoffset}
+  OO10, scales $2^{-3}$ and $2^{5}$; sweeps: \tname{t_sweep} SW8 \\
+G15 & An input point that is a vertex of the result keeps its coordinates; an untouched input segment keeps its
+  bulge. & bit for bit & \tname{p_region} P7; booleans: \tname{p_boolean} P7 \\
+G16 & A result with \code{Ok} or \code{Repaired} holds G1 to G15 in the $\tol$ reported. A \code{Fallback} result holds
+  G1, G2 and G12 only. & --- & \tname{t_label} L8 (P19); booleans: \tname{t_boolean} B6; G1, G2 and G12 of each
+  forced \code{Fallback}: \tname{t_fallback} G16.1 to G16.4 \\
+\end{longtable}
+
+\begin{note}
+One limit applies to all guarantees. Where two curves cross at a small angle $\varphi$, the position of the
+crossing along the curves is known only to $\tol/\sin\varphi$, and near tangency to $\sqrt{2r\tol}$. The crossing
+point still satisfies G3. No guarantee depends on the position along the curves.
+\end{note}
+
+\subsection{The budget inside one operation}\label{sec:ch11-budget}
+
+The guarantees for callers rest on a budget of internal bounds (section~\ref{sec:ch04-budget}). Most of them are
+checked directly by the tests of the contact kernel and of the noding. Table~\ref{tab:ch11-budget} gives the budget
+and the check that measures each line.
+
+\begin{table}[htbp]
+\centering
+\caption{The internal budget and its checks}\label{tab:ch11-budget}
+\small
+\begin{tabularx}{\linewidth}{@{}L P{0.17\linewidth}P{0.3\linewidth}@{}}
+\toprule
+\textbf{Source of error} & \textbf{Bound} & \textbf{Check} \\
+\midrule
+A crossing, rounded and welded to its vertex (P1) & $\tol/2 + \tol/45$ & N2.1 (\tname{t_construct}) \\
+A point of $P^*$, from the owner of its cell (Lemma C) & $0.523\tol$ & N3.1 (\tname{t_cells}) \\
+An end vertex of an edge, from its joint on the piece & $\rho = 11\tol/16$ & G4.7 (\tname{t_noding}) \\
+A vertex, from a drawing that does not end at it (K6) & $\ge \tol/4 - \tol \cdot 2^{-48}$ & G4.6b
+  (\tname{t_noding}) \\
+An edge that an owner rides on, from its input segment & $4\tol$ & G6.3 (\tname{t_moves}) \\
+An output edge, from its reference segment (Lemma O) & $1.5\tol$ & L7 (\tname{t_label}) \\
+Contact residual & $\tol/8$ & K1 (\tname{t_contacts}) \\
+Output check of an offset (C8): the closest curve of a result edge below $\offd$ & $\tfrac52\tol$ with
+  \code{safeSide}, $\tfrac32\tol$ without; $\tfrac{13}{16}\tol$ more on a line & C8 in each offset; P9
+  (\tname{t_offset}, \tname{p_offset}) \\
+Construction of a raw offset end point & $\tol/16$ & no separate check \\
+Evaluation of $\mathit{sd}$ and of the contact formulas under the radius cap & $\tol/16$ & Q1.1 (\tname{t_geom}),
+  K4 (\tname{t_contacts}) \\
+Placement of a calculated point in the coordinates, far from the origin & within $\tol/16$ & F3.0, F3.9
+  (\tname{t_far}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{The property checks}\label{sec:ch11-properties}
+
+The property checks P1 to P27 are numbered checks that report their worst cases.
+Table~\ref{tab:ch11-p} gives the subject of each and the tests that run it.
+
+\begin{table}[htbp]
+\centering
+\caption{The property checks and their tests}\label{tab:ch11-p}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.12\linewidth}L P{0.3\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Subject} & \textbf{Tests} \\
+\midrule
+P1, P2 & Area identities and set identities of the four booleans & \tname{p_boolean} \\
+P3 & Membership of points beside each edge (G3) & \tname{p_boolean} \\
+P4 & Structure of each result: closed, simple, orientation, nesting, start vertex & \tname{p_region},
+  \tname{p_boolean}, \tname{t_boolean}, the offset tests \\
+P5 & Metamorphic: translate, rotate, mirror, scale, start vertex, split segment, shuffle & \tname{p_boolean} \\
+P6 & The noding contract K1 to K12 by the exact oracles; tree pairs equal all pairs & \tname{t_construct} to
+  \tname{t_moves}, \tname{p_boolean} \\
+P7 & Bit-exact pass-through of untouched input (G15) & \tname{p_region}, \tname{p_boolean} \\
+P8 & The two labellers select the same edge sides & \tname{t_label} L4, \tname{p_boolean} \\
+P9 to P19 & Offsets: distance, emptiness, completeness, reference, closed forms, slots, kinks, morphology, tags,
+  report, fallbacks & \tname{t_offset}, \tname{p_offset}; miter and square joins and open paths:
+  \tname{t_openoffset}, \tname{p_openoffset}, \tname{d_open}, \tname{d_offset} \\
+P20 & \code{clipOpen}: partition, middles, sides, Locator forms, \code{boundsInWindow} & \tname{t_clip}; the
+  arrangement half (P20.8 to P20.11): \tname{t_clip_ref} \\
+P21 & \code{sweep} against a sampled definition & \tname{t_sweep}, \tname{p_sweep} \\
+P22 & \code{locate} at sub-unit distances & \tname{t_query} \\
+P23 & \code{flatten} counts and sagitta against the formulas, three modes & \tname{t_polyline} \\
+P24, P25 & \code{fitArcs} and \code{simplify} & \tname{t_polyline}, \tname{d_simplify} \\
+P26 & \code{nest} against brute force; its cost & \tname{t_query} \\
+P27 & Determinism: the corpus run twice gives identical bytes & \tname{t_clip} for \code{clipOpen};
+  \tname{p_region} for the arrangement \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit}, \file{tests/property}.}
+\end{table}
+
+In \tname{p_boolean}, the name P9 is a check of its own: one case in 16 runs again far from the origin. It is not
+the P9 of the offsets in table~\ref{tab:ch11-p}.
+
+\section{The Guarantee Report}\label{sec:ch11-report}
+
+The program \file{tools/guarantee\_report.cpp} reads the log that CTest writes for a run,
+\file{Testing/Temporary/LastTest.log} in the build directory. It writes each guarantee line, grouped by test, to
+\file{docs/guarantees.md}, with the line \code{N checks, M failures} of each test. It leaves out \tname{t_check}, which plants violations to
+test the harness. It returns a failure if the log cannot be read, if the log holds no guarantee line, or if a
+guarantee is violated; it writes the report in each case. To make the report again:
+
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset"
+build/bin/guarantee_report build/Testing/Temporary/LastTest.log \
+    docs/guarantees.md "Release, MinGW g++ 13"
+\end{lstlisting}
+
+The report in the repository comes from one run of the default suite in Release with MinGW g++~13, with Clipper2 and
+the sample drawings. Its header gives the number of guarantee lines and of tests, and 0 are violated. The long tests
+are not part of it. A run without the optional data gives fewer lines: the differential tests are not built, and the
+lines of the sample drawings are skipped.
+Table~\ref{tab:ch11-worst} gives the main checks of each module from it, with the fraction of the bound by
+equation~\eqref{eq:ch11-fraction}. Table~\ref{tab:ch07-bool-results} gives the checks of the booleans, and
+table~\ref{tab:ch09-gates} the check counts of the noding gates.
+
+{\small
+\begin{longtable}{@{}P{0.1\linewidth}P{0.4\linewidth}P{0.15\linewidth}P{0.15\linewidth}P{0.08\linewidth}@{}}
+\caption{Main checks of the guarantee report}\label{tab:ch11-worst}\\
+\toprule
+\textbf{Check} & \textbf{Measures} & \textbf{Bound} & \textbf{Worst} & \textbf{Fraction} \\
+\midrule
+\endfirsthead
+\multicolumn{5}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{Check} & \textbf{Measures} & \textbf{Bound} & \textbf{Worst} & \textbf{Fraction} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{5}{@{}l}{\textit{Harness and oracles}} \\
+T0.8 & Two roundings at $X$ against $\tol/16$, with the term $32\,\mathrm{ulp}(X)$ (\tname{t_tolerance}) & 1 &
+  0.7071 & 0.71 \\
+O0.1 & Winding number of the oracle (\tname{t_oracle}) & 0 & 0 of \num{540000} & exact \\
+O0.4 & Reference area of flat-arc D shapes, relative & \num{2.8e-17} & \num{1.46e-18} & 0.05 \\
+C0.1 & Doubles that do not read back bit for bit in \file{.ccl} (\tname{t_ccl}) & 0 & 0 of \num{200026} & exact \\
+X0.1 & A square through Clipper2 and back (\tname{d_oracle}) & 0 & 0 of \num{5001} & exact \\
+\multicolumn{5}{@{}l}{\textit{Geometry and measures}} \\
+G2 & Arc ends from the centre, chord middle at the origin (\tname{t_path}) & $2\,\mathrm{ulp}(r)$ &
+  $0.725\,\mathrm{ulp}(r)$ & 0.36 \\
+G2 & The same, anywhere (\num{474320} arcs) & $2\,\mathrm{ulp}(r) + 4\,\mathrm{ulp}(xy)$ & --- & 0.66 \\
+G11 & Area of a circle in pieces, relative (\tname{t_measure}) & \num{1e-13} & \num{2.35e-14} & 0.23 \\
+G11 & Bounds, lens width $2r - d$, in ulp & 8 & 1.50 & 0.19 \\
+G13 & \code{flatten} centred, arc to chord (\tname{t_polyline}) & 6 & 6 & 1.00 \\
+Q1.1 & $\mathit{sd}$ against \code{long double}, radius up to $R_{\max}$ (\tname{t_geom}) & $\tol/16$ &
+  $0.0002 \cdot \tol/16$ & 0.0002 \\
+M2.10 & Pieces of an arc near a full turn stay on its circle & $2r\,\mathrm{ulp}/\mathrm{chord}$ & --- & 0.51 \\
+X10.1 & Gap of a near-full arc and a segment (\tname{t_extremes}) & $\tol/16$ & $\num{2.4e-6}\,\tol$ & $<10^{-4}$ \\
+D1.1 & Area against Clipper2 \code{Area} of the flattening (\tname{d_measure}) & perimeter $\cdot\, e$ & --- &
+  0.67 \\
+D1.2 & Exact bracket of the inside and outside flattenings & margin $\ge -8$ ulp & margin 0 (\num{16000} loops) &
+  --- \\
+\multicolumn{5}{@{}l}{\textit{Contacts}} \\
+K1 & Crossing residual against the exact curves (\tname{t_contacts}) & $\tol/8$ & --- & 0.031 \\
+K2 & Touch residual & $g/2 + \tol/8$ & --- & 0.80 \\
+K3 & Structure against the \code{long double} reference & 0 & 0 of \num{231962} & exact \\
+K4 & Crossing position $\abs{p - x}\sin(\varphi/2)$ & $\tol/16$ & --- & 0.037 \\
+K5, K7 & End contact distance; overlap deviation & $\tol + \tol/16$ & --- & 0.94 \\
+K11x & Power-of-two scaling, $2^{-960}$ to $2^{1000}$ & 0 bits & 0 of \num{35028} & exact \\
+K13 & An interior point apart from the known points & at least the bound & --- & 0.93 \\
+\multicolumn{5}{@{}l}{\textit{Queries and the clip}} \\
+G10 & Distance used by \code{locate}, against the oracle (\tname{t_query}) & $\tol/16$ & $\num{5.9e-7}\,\tol$ &
+  $<10^{-5}$ \\
+Q3.8 & G10 after translation by $2^{12}$ to $2^{40}$ & $\tol/16$ & $\num{3.3e-7}\,\tol$ & $<10^{-5}$ \\
+P26 & Cost: time for $2n$ against $n$ loops of \code{nest} & ratio 6 & 3.97 & 0.66 \\
+Q3.11c & \code{nest} of ten times more identical circles: time ratio & 40 & 19.0 & 0.48 \\
+B3.8 & \num{100000} nearest queries on \file{bird1.dxf} (\tname{t_boxtree}) & 200~ms & 93.6~ms & 0.47 \\
+B3.8 & \num{100000} \code{anyCloser} queries; build & 53.6~ms; 2.00~ms & 23.7~ms; 0.36~ms & 0.44; 0.18 \\
+G3 & Cut point; point of a \code{Boundary} piece, to the region boundary (\tname{t_clip}) & $4\tol$ & $1.1\tol$;
+  $1.06\tol$ & 0.28 \\
+P20.1 & Piece point off its source path & $\tol/16$ & $\num{2.0e-6}\,\tol$ & $<10^{-4}$ \\
+C4.6 & Lead test on \file{bird1.dxf}, per lead & \SI{20}{\micro\second} & \SI{7.37}{\micro\second} & 0.37 \\
+D4.1 & Inside and outside length against the Clipper2 bracket (\tname{d_clip}) & the slack & 0.068 of it & 0.068 \\
+\multicolumn{5}{@{}l}{\textit{Noding}} \\
+N2.1 & A point of $P^*$ to its vertex (P1) (\tname{t_construct}) & $47\tol/90$ & $0.5\tol$ & 0.96 \\
+N2.6c & Crossing strut: $\abs{\vecn{E} - \vecn{p}} - \dist(\vecn{p}, S)$ & $\tol/4$ & $0.125\tol$ & 0.50 \\
+N3.1 & A point of $P^*$ to the owner of its cell (Lemma C) (\tname{t_cells}) & $0.523\tol$ & $0.5\tol$ & 0.96 \\
+G4.6b & A vertex to a drawing that does not end at it (K6) (\tname{t_noding}) & $\ge \tol/4$ & $0.321\tol$ & 0.78 \\
+G4.7 & An end vertex to its joint & $11\tol/16$ & $0.6875\tol$ & 1.00 \\
+G4.9b & R1: vertex separation & $\ge 0.5\tol$ & $0.5037\tol$ & 0.99 \\
+G6.13 & Labels beyond $4\tol$ against the winding numbers of the input (\tname{t_moves}) & 0 & 0 & exact \\
+\multicolumn{5}{@{}l}{\textit{Regions}} \\
+L5 & Points whose face label differs from the winding of the input (\tname{t_label}) & 0 & 0 of \num{41430} & exact \\
+L6 & Pairs of output segments that meet other than at a stored vertex of both, exact & 0 & 0 & exact \\
+L7 & An output part from its reference curve, sampled & $1.5\tol$ & $1.461\tol$ & 0.97 \\
+DR2 & Area against Clipper2, in units of $L(e + \tfrac32\tol + 2g)$ (\tname{d_region}) & 1 & 0.196 & 0.20 \\
+\multicolumn{5}{@{}l}{\textit{Offsets}} \\
+G5 & With \code{safeSide}: the farthest boundary point above $\abs{\delta}$ (\tname{t_offset} P9) & $6\tol$ &
+  $4.05\tol$ & 0.68 \\
+G4 & With \code{safeSide}: the nearest boundary point above $\abs{\delta}$ (\tname{p_offset} P9) & $\ge 0$ &
+  $3.13\tol$ & --- \\
+G6 & As sets, grown and shrunk, with \code{safeSide}: point beyond $\abs{\delta}$ (\tname{t_offset}) &
+  $6\tol$ & $5.56\tol$ & 0.93 \\
+G7 & Join segment from the circle about its vertex (\tname{p_offset} P17) & $1.5\tol$ & $0.871\tol$ & 0.58 \\
+G9 & Repeated shrinks against one shrink, xor over $\tol$ times the perimeter (\tname{t_offset} O6, P16) & 8 &
+  4.23 & 0.53 \\
+P12 & Xor with the reference offset & 8 & 0 & 0 \\
+G5 & Open offsets with \code{safeSide} (\tname{t_openoffset} P9) & $6\tol$ & $4.125\tol$ & 0.69 \\
+G7 & A line of \code{offsetOpen} from the set its tag names & $1.5\tol$ & $1.489\tol$ & 0.99 \\
+G5 & The drawings, outside and inside (\tname{r_offset_accuracy} RA1) & $6\tol$ & $4.125\tol$ & 0.69 \\
+\multicolumn{5}{@{}l}{\textit{Sweeps and polylines}} \\
+G3 & Sweep boundary from the exact sweep (\tname{t_sweep}) & $4\tol$ & $0.040\tol$ & 0.010 \\
+DSW2 & Sweep area against Clipper2, in units of the slack (\tname{d_sweep}) & 1 & 0.051 & 0.051 \\
+P25.1 & \code{simplify}: each input point within \code{tol} of the result & \code{tol} & 0.999998 & 1.00 \\
+P24.4 & \code{fitArcs}: each input point within \code{tol} of the result & \code{tol} & 0.99992 & 1.00 \\
+T1 & \code{tidy}: each input point within $\mathit{minLength} + \mathit{minSagitta}$ & the bound & 0.938 & 0.94 \\
+DS1 & \code{simplify} against Clipper2 (\tname{d_simplify}) & \code{tol} & 0.999999 & 1.00 \\
+\multicolumn{5}{@{}l}{\textit{The whole library}} \\
+Z2.2 & Boolean boundary (\tname{d_fuzz}) & $4\tol$ & $1.28\tol$ & 0.32 \\
+Z2.4 & Boolean area against the tube bound & 1 & 0.270 & 0.27 \\
+Z7.2 & Miter and square corners against the corner bound & 1 & 0.983 & 0.98 \\
+Z17.3 & Distance and nearest & $\tol/16$ & $\num{2.0e-6}\,\tol$ & $<10^{-4}$ \\
+Z20.1 & \code{flatten} distance over \code{chordTol} & 1 & 0.9993 & 1.00 \\
+Z20.9 & \code{simplify} of a region, band over $\mathit{tol} + 4\tol$ & 1 & 0.664 & 0.66 \\
+G16.3 & Smallest $\abs{\area} / (\tol \cdot \mathrm{length})$ of a forced \code{Fallback} (\tname{t_fallback}) &
+  $\ge 1$ & \num{4.1e6} & --- \\
+\end{longtable}
+}
+\src{\file{docs/guarantees.md}. Where the worst value has no unit of its own, the fraction is given alone.}
+
+\begin{keyresult}
+No check of the default suite is over its bound. The checks at a fraction of 1 are rules that the code meets at
+their edge by construction, not near misses: the chord count of \code{flatten} is the smallest that meets the
+tolerance (G13), a joint lies on the disc of radius $\rho$ about its vertex where the piece leaves the cell (G4.7),
+and \code{simplify}, \code{fitArcs} and \code{flatten} use their tolerance up to its last digit. The catalogue holds
+points at exactly these distances.
+\end{keyresult}
+
+\section{The Tests by Module}\label{sec:ch11-tests-module}
+
+This section says what the tests of each module check and where the details are. The values are those of the
+guarantee report.
+
+\subsection{Geometry, measures, queries and the clip}\label{sec:ch11-kernel}
+
+\tname{t_tolerance} checks the automatic $\tol$: a power of two, exact under scaling, independent of position up to
+$2^{16}M$ from the origin, the rule $\tol = \max(M \cdot 2^{-32}, 32\,\mathrm{ulp}(X))$, and the floor $\tol/16$.
+\tname{t_path}, \tname{t_geom} and \tname{t_measure} check the builders, the arc terms and the measures against the
+oracle and against closed forms: circles, sectors, disc segments, lenses, slots, crescents and loops far from the
+origin. \tname{t_extremes}, \tname{t_far} and \tname{t_domain} run the same functions at the ends of the double
+range, far from the origin, and at the edge of the input domain: inside the domain each result scales by $2^k$ bit for
+bit (D3), and beyond it each input is refused.
+
+\tname{t_contacts} runs 8 random families of \num{25000} cases and 60 fixed cases in 8 orientations and 21 scales. It
+makes \num{235104} pairs; a decision within its rounding margin is uncertain, its structure is not compared, and every
+other check runs on it. \tname{t_query} checks \code{locate}, \code{windingNumber}, \code{nearest},
+\code{distance}, the \code{Locator} forms and \code{nest} against brute force, at $2^{-260}$ to $2^{260}$ and after
+translation by $2^{12}$ to $2^{40}$. \tname{t_clip} checks \code{clipOpen}, \code{sides} and the level intervals on
+\num{8557} cases: each cut point and each sample of a \code{Boundary} piece within $4\tol$ of the boundary (sampled
+at $u/8$ and at $2^{-k}$ and $1 - 2^{-k}$ for $k$ from 4 to 24), the partition of each path, and arcs above the
+radius cap. \tname{t_clip_ref} checks the clip against the arrangement (P20.8 to P20.11), including
+\code{boundsInWindow} against an exact box of the closed $R \cap W$. The differential tests \tname{d_measure},
+\tname{d_contacts}, \tname{d_locate} and \tname{d_clip} check the same functions against Clipper2 within the bracket.
+
+\subsection{Noding}\label{sec:ch11-noding}
+
+\tname{t_exact_kernel} checks each filter stage of the exact kernel alone against the integer oracle, on random and
+degenerate predicates of each family X1 to X11. \tname{t_construct}, \tname{t_cells}, \tname{t_noding} and
+\tname{t_moves} check the weld, the struts and crossings, the cells and walks, the contract K1 to K12, and the
+moves, each against exact oracles that share no code with the kernel. Chapter~\ref{ch:arrangement} gives the
+method; section~\ref{sec:ch09-tests} and table~\ref{tab:ch09-gates} give the checks and their counts. G6.13 samples
+labels both uniformly and near the input: a wrong move changes labels only within a few $\tol$ of the input, so
+uniform samples alone do not see it. G6.13b runs a mutated arrangement and passes only if the samples near the input
+find its wrong labels.
+
+\subsection{Regions}\label{sec:ch11-region}
+
+\tname{t_label} checks the faces, the labels and the extraction, L1 to L10:
+\begin{itemize}
+  \item L1 to L4: the checks C2 to C4, fan ties, and the second labeller.
+  \item L5: points farther than $4\tol$ from the input whose membership differs from the winding of the input, and
+    points of winding $w$ where no face has the label $w$.
+  \item L6: C5, and pairs of output segments that meet other than at a stored vertex of both, decided exactly.
+  \item L7: output parts outside $N(S, 3/2)$, exact; and the distance of each output part from its reference curve,
+    sampled at 17 points.
+  \item L8: the safe result of each failure (P19).
+  \item L10: the region of each \code{makeRegion} of the catalogue, not only its status.
+\end{itemize}
+\tname{p_region} checks P4 on the touching catalogue in 8 orientations, 3 fill rules, turned and mirrored, on
+kissing circles through a stored point and on closed pencils; P7 (G15); P27 and G14; and the sliver regressions of
+G12 at the widths $1.9\tol$ and $1.95\tol$. Its tree check computes the boxes of the loops itself, not from the stored
+boxes. \tname{d_region} compares memberships, areas, ring and hole counts and the nesting with Clipper2
+\code{PolyTreeD}. \tname{t_region_cost} measures \code{node} (R1, budget 30~ms) and \code{makeRegion} (R2,
+budget 100~ms) on \textit{bird1}: 20.6 and 39.7~ms (Intel Core i9-14900T). Table~\ref{tab:ch07-mr-results} gives the measured results and
+section~\ref{sec:ch09-tests6} what each test measures.
+
+\subsection{Booleans}\label{sec:ch11-boolean}
+
+\tname{t_boolean} checks the four booleans and the boolean of paths on the catalogue and on families of contacts
+(B1 to B23). B16 turns its families of circles tangent at one point by random angles, because the 8 exact orientations
+do not reach every case. \tname{p_boolean} checks P1 to P9 on 600 random cases under the failure policy: area and
+set identities, membership beside each edge, the structure of each result, the metamorphic relations, the noding
+contract, pass-through and the two labellers. P2 is checked also by membership. P5 measures set differences with
+the library's own \code{exclusiveOr}, so a fault that the xor shares is not seen by P5. \tname{d_boolean} checks
+memberships and areas against Clipper2 within the bracket. \tname{ccl_cases} runs the six boolean cases of
+\file{tests/data/cases}. Table~\ref{tab:ch07-bool-results} gives the measured results, and
+section~\ref{sec:ch07-bool-limits} the limits.
+
+\subsection{Offsets and sweeps}\label{sec:ch11-offset}
+
+\tname{t_offset} checks the offsets of regions, O1 to O22, in 8 orientations at 3 scales: the closed forms of
+circles, slots and rounded rectangles (O1), empty results (O2), slot widths (O3), the tags (O5), the identities of
+G9 (O6), miter and square joins (O11, O22), and the sets of G6 at the centres of holes, islands and pinches (O19,
+O20). The checks of G4 and G5 are boundary distances. A lost loop leaves no boundary, so a lost hole would pass them;
+O19 and O20 test the sets for that reason. \tname{p_offset} checks P9, P11, P12, P16 to P18 and P4 on 400 random
+cases under the failure policy; P18 runs \code{OffsetCheck::Samples} and \code{OffsetCheck::Exact} and requires the
+same results. \tname{d_offset} compares with Clipper2 within the bracket, and \tname{r_offset_accuracy} offsets each
+closed contour of each sample drawing outward and inward by 0.005~mm and checks G4, G5 and G7 at each.
+
+\tname{t_openoffset} checks \code{offsetOpen} and \code{offsetSide}, OO1 to OO13: the disc of a point, the band
+against $\mathrm{offset}(R, w)$ minus $\mathrm{offset}(R, -w)$ (OO4, OO12), retraced paths, joins, the steps S1 to
+S6 of \code{offsetSide}, determinism and scaling (OO10), and the cost of a pencil (OO11, under 10~s; measured
+1.27~s). OO5 checks that S3 asks for the samples of the true offset, so that S3 cannot be true by construction.
+\tname{p_openoffset} and \tname{d_open} check the same properties on random paths and against Clipper2;
+\tname{p_openoffset_h4} runs an open path with an arc above the radius cap, whose joins about the vertices of the
+chords are written as lines.
+
+\tname{t_sweep} checks the sweeps, SW1 to SW8: closed-form areas of stadiums, sectors and rectangles, the boundary
+against the exact sweep, the circle shortcut against the patches, the safe result, determinism and scaling.
+\tname{p_sweep} checks P21 on 48 random cases, \tname{p_sweep_h4} a disc along an open path with a round join
+written as a line, and \tname{d_sweep} the sweeps against Clipper2. Chapter~\ref{ch:booleans} gives the measured
+results and the limits of each operation.
+
+\subsection{Polylines}\label{sec:ch11-polyline}
+
+\tname{t_polyline} checks \code{flatten} in its three modes against the formulas of P23 and the bound of G13, and
+\code{fitArcs}, \code{simplify} and \code{tidy} (P24, P25, T1) on 300 cases of each family, each result against the
+input in both directions. \tname{d_simplify} compares \code{simplify} with Clipper2 \code{SimplifyPaths}. The worst
+cases use the tolerance of the caller to its last digit (table~\ref{tab:ch11-worst}).
+Section~\ref{sec:ch07-polyline-limits} gives the limits.
+
+\subsection{The fuzz driver}\label{sec:ch11-fuzz}
+
+\tname{d_fuzz} calls each public function in 22 groups, Z1 to Z22. Case $k$ runs group Z$n$ with
+$n = (k \bmod 22) + 1$, with the random stream \code{Rng::fork(k)}. A failure line names its case, and the arguments
+\code{range}, \code{group} and \code{cases} run any case alone. The input is random and adversarial but realistic,
+at 1~mm to 1~m: stars with arcs, loops with holes, pockets with islands, circles, slots, D shapes, closed lathe
+sections, open paths that cross themselves, lathe profiles and zig-zags, with repeated vertices, collinear splits,
+rotated starts and reversed loops. The second operand is the first again, shifted by a small distance, touching,
+scaled inside, or kissing.
+
+Each result is checked against an independent reference: the oracles of \file{tests/support}, and Clipper2 2.0.1 on
+flattened geometry for the areas of the booleans and of \code{makeRegion}, within the tube bound $2wL + \pi w^2 N$
+with $w = \text{chord} + 2g + 4\tol$. The failure policy applies to each operation with a status (Z0.1 to Z0.3).
+Group Z22 checks the functions that the other groups do not reach: \code{Locator(const Paths\&)},
+\code{pathsWithin}, \code{isCircle}, \code{isConvex}, \code{longestSegment}, the tree functions of \code{Region},
+\code{Path::arcTo}, \code{inDomain}, \code{tolerance} and \code{minTolerance}, each against brute force, a closed
+form or the formula of \file{options.h}. Check Z2.5 compares \code{unite}, \code{intersect}, \code{subtract} and
+\code{exclusiveOr} with \code{boolean(op)} bit for bit. Z13.1 compares \code{Locator::clipOpen} with \code{clipOpen}
+piece for piece; Z14.4 samples the whole level line; Z17.4 and Z17.5 bound \code{distance(path, path)} from below and
+from above. The bound of Z7 for a corner is $\max(\mathit{miterLimit}, \sqrt{2})\abs{\delta} + 10\tol$: a miter
+beyond its limit is squared, and the square corner reaches $\sqrt{2}\abs{\delta}$. The driver keeps a NaN as the
+worst case of a check.
+
+The default suite runs \code{d\_fuzz 12 3300}, 150 cases of each group: \num{15894} checks, 0 failures, 0 retries,
+0 \code{Fallback} and 0 \code{InvalidInput} on valid input. \tname{d_fuzz_h2} runs 136 named cases of seed 12 of
+groups Z7, Z12 and Z22 that hold paths of one point, corner booleans at their own $\tol$, and dropped pieces of
+chorded arcs. The fuzz run of one million cases is the long test \tname{d_fuzz_long} in 8 parts
+(section~\ref{sec:ch11-long}).
+
+These are the limits of the driver:
+\begin{itemize}
+  \item It stays inside 1~mm to 1~m and realistic shapes. Extreme scales ($2^{-30}$, $2^{200}$), coordinates near
+    $2^{250}$, and near-tangent pencils of many arcs are not in it.
+  \item Z10 checks \code{sourceCoverage} only on the form and order of its intervals, not each interval against a
+    brute-force distance. Z13 checks the clip at the middles of the pieces, not each cut point against the exact
+    crossing.
+  \item The arguments \code{long k/n} count the cases in a 32-bit \code{long} on Windows, so \code{k * count}
+    overflows past $2^{31}$.
+\end{itemize}
+
+\subsection{Forced fallbacks}\label{sec:ch11-fallback}
+
+The P19 checks (B6, L8, O8, SW6) examine which safe result an operation gives. \tname{t_fallback} checks that the
+safe result holds G1, G2 and G12 (G16). It forces the \code{Fallback} of each operation that has one, with the test
+hooks of the drivers: the four booleans of regions, the boolean of paths, \code{unite} of a list at two depths of
+failure, \code{makeRegion}, \code{offset} (grow and shrink, three joins), \code{offsetOpen} and \code{sweep}. The
+input is a pocket with three islands and arcs, a plate with a square hole, a lathe profile, a zig-zag with an arc,
+and an 80~degree insert along a path with an arc. It gets 34 \code{Fallback} results with 43 loops: G16.1 (closed
+and finite) 0 faults, G16.2 (arc end radii) 0.118 of the bound, G16.3 (smallest $\abs{\area} / (\tol \cdot
+\mathrm{length})$) \num{4.1e6}, and G16.4 (operations without the forced \code{Fallback}) 0.
+
+\subsection{Threads}\label{sec:ch11-threads}
+
+No \code{thread\_local} of the library has a destructor. Each per-thread object is reached by
+\code{perThread<T>()} (\file{src/core/threadstate.h}): a function-local \code{thread\_local T*}, set to zero, with
+no destructor. On the first use on a thread the object is made with \code{new T()} and put on the list of the
+thread. The head of the list is the value of one key of the thread library for the process:
+\code{pthread\_key\_create}, or \code{FlsAlloc} on Windows with no \file{pthread.h}. When the thread ends, the thread
+library calls the destructor of the key with the head of the list, and the destructor destroys the objects in the
+reverse order of their registration. The destructor reads no \code{thread\_local}, the objects only free memory, and
+the destructor sets no key value. So the order of the exit steps of the toolchain does not matter. This matters on
+MinGW-w64 with GCC~13, which emulates thread-local storage and frees it before the destructors of
+\code{thread\_local} objects run. winpthreads runs the key destructors also for threads that it did not make, so
+threads of \code{CreateThread} and \code{\_beginthreadex} free their objects too.
+
+The error bounds of the library take rounding to nearest, gradual underflow and, on the x87, a 64-bit mantissa as
+given. A thread made by \code{CreateThread}, \code{\_beginthreadex}, \code{QThread} or the Windows thread pool starts
+with the x87 precision at 53 bits, and a program built with \code{-ffast-math} sets flush to zero. So the guard
+\code{detail::ExtendedPrecision} (\file{src/core/fpenv.h}) comes first in each of the 64 public functions that can
+reach the computations. It reads the control registers, sets only those that differ, and sets those of the caller
+again when the call returns or throws. Section~\ref{sec:platforms-env} gives the registers on each platform. The guard
+leaves the exception masks and flags alone. Stage~1 of the kernel counts its entries below 64 bits
+(\code{xKernelLowPrecision}), as a check that no path misses the guard.
+
+\tname{t_threads} (147 checks, 0 failures) has seven parts:
+\begin{itemize}
+  \item T0 checks the results of the main thread against geometry that the test computes itself: the area of the
+    first region exact to $160\tol$, and the outward offset at $4\tol$ above $\offd$ at each of 80 vertices and arc
+    middles.
+  \item T1 scans \file{src}: each \code{thread\_local} is a pointer or a scalar.
+  \item T2 runs 200 threads one after another, each with the same work as the main thread: \code{makeRegion},
+    \code{offset} out and in, \code{offsetOpen}, \code{offsetSide}, the booleans, \code{sweep}, \code{nest}, the
+    distance between paths, \code{clipInside}, \code{sides}, \code{intersectionArea}, \code{levelIntervalsY},
+    \code{simplify} of a region and the queries of \code{Locator}. Each result is the same word for word as that of
+    the main thread, and the ended threads leave 0 objects and 0 bytes.
+  \item T3 runs 500 threads, 8 at a time, with the same checks.
+  \item T4 runs 100 threads of \code{std::thread} that set the precision to 53 bits before the work: 0 results
+    differ, the control word of the caller is unchanged, and stage~1 has 0 entries below 64 bits.
+  \item T5 (Windows) runs 100 threads of \code{CreateThread} and 100 of \code{\_beginthreadex} at the precision they
+    start with: 0 results differ, 0 objects and 0 bytes left.
+  \item T6 runs the work of the main thread with flush to zero and denormals are zero set (MXCSR on x86-64, FPCR on
+    64-bit ARM), with each rounding mode other than to nearest, and with both: 0 results differ in 20 runs, and the
+    environment of the caller is the same after every call.
+\end{itemize}
+
+These are the limits:
+\begin{itemize}
+  \item The guard does not change the exception masks. A caller that unmasks floating-point exceptions gets a trap
+    inside a call. With a compiler other than GCC and Clang the guard sets only the rounding mode, and a flush-to-zero
+    mode is not detected.
+  \item After the key destructor has freed the objects of a thread, the \code{thread\_local} pointer of the thread
+    still holds their address. A CamClip call later on the same thread, for example from a key destructor of a
+    later round, is not supported, and nothing detects it.
+  \item The fibre-local route (\code{-DCAMCLIP\_THREAD\_EXIT\_FLS}, used only where \file{pthread.h} is missing) ties
+    the data to a fibre and the pointer to the thread. With \code{ConvertThreadToFiber} and fibre switches, objects
+    can be freed while they are reachable, or leak. No test builds this route.
+  \item A DLL unloaded while a thread that used CamClip runs does not free the objects of that thread. CamClip
+    builds a static library. The main thread does not free its objects at the end of the process.
+  \item The functions without the guard (the path builders, the transforms, the accessors of \code{Region},
+    \code{flatten}, \code{fitArcs}, \code{tidy}, \code{simplify} of a path and a few others) do not reach the long
+    double code, by reading of the code. The counter of T4 finds a missed path only in the functions that T4 calls.
+  \item Linux (glibc, musl) is not tested. The guard needs GNU inline assembly on x86 and does nothing on other
+    targets.
+\end{itemize}
+
+\subsection{Tangent chains of arcs}\label{sec:ch11-tangent}
+
+Two shortcuts make the regions of tangent chains of arcs fast. The first decides that two arc pieces with a common
+stored end meet only there (section~\ref{sec:ch09-sharedend}). The second decides a part of the raw offset curve that
+is far shorter than the limit with one cover query (section~\ref{sec:ch07-offsetsteps}, step~2).
+
+The first has a proof that it never says ``apart'' when the two closed pieces have another common point. It uses the
+angle between a tangent and a chord, and states each fact that it uses: what a piece is, the error of the long
+double centre and radius within the slack of the circle, the bound of half the sweep, and the rounding of the angle.
+The margin of $10^{-9}$ in the code is not used by the proof, which needs $4 \cdot 10^{-15}$. For a radius below
+about $2^{-511}$ or above $2^{511}$ the products of the directions are not normal doubles, so the shortcut abstains
+outside $[2^{-480}, 2^{480}]$; no piece of the domain has such a radius. The second has a proof that when the cover
+query finds no source segment, no leaf of the halving is covered, so the decision is the same. The roundings of the
+halving and of the distances use at most $0.455\,\tol$ of the margin $\tol/2$: a factor of 1.1 where $\tol$ is at its
+floor of 32 units in the last place of the coordinates, and far more elsewhere.
+
+The first shortcut has a second bound for two arcs, by the second common point of their circles
+(section~\ref{sec:ch09-sharedend}). Two distinct circles through the common end $A$ meet again only at the mirror
+image $W$ of $A$ in the line through their centres, at the distance $2d$ from $A$, where $d$ is the distance of $A$
+from that line. A piece that reaches $W$ sees it from $A$ at the angle $\arcsin(d/r)$ from its tangent, so each half
+sweep can be replaced by the smaller of the two. The proof bounds $d$ with the centres moved by their slack and
+covers the roundings of long double with the factors $1 \pm 2^{-40}$. Where the circles are tangent ($d = 0$) and
+the pieces leave $A$ apart, the pair is decided for any sweeps.
+
+\tname{t_shared_end} (default suite: \code{t\_shared\_end 5 60000}, about 10~s on one core) compares the first
+shortcut with the exact kernel (X1, X7, X5) on whole segments (S1), on pieces cut as the noding cuts a class (S2),
+and on the pieces of \code{node} for tangent chains of arcs and their offsets (S3). The pairs have radii from
+$2^{-40}$ to $2^{40}$ and some outside $2^{\pm 480}$, sweeps from $2^{-40}$ to a half turn, opposite, equal and
+nearly equal tangents, lenses, and pairs on the bound. It also runs the halving on each part that the cover query
+decides (E2), on the offsets of the chains and of random loops, some far from the origin where $\tol$ is at its floor.
+Table~\ref{tab:ch11-la} gives the counts. The column ``Second bound'' counts the pairs that only the bound by the
+second common point decides, ``Exact: end only'' the pairs that the exact kernel finds to have no other common
+point, and ``Wrong'' the disagreements with the kernel.
+
+\begin{table}[htbp]
+\centering
+\caption{\tname{t_shared_end 5 60000}}\label{tab:ch11-la}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Family} & \textbf{Pairs} & \textbf{Decided} & \textbf{Second bound} & \textbf{Exact: end only} &
+  \textbf{Wrong} \\
+\midrule
+S1 whole segments & \num{73264} & \num{39903} & \num{6899} & \num{58357} & 0 \\
+S2 pieces of a class & \num{62412} & \num{36595} & \num{2904} & \num{54197} & 0 \\
+S3 pieces of \code{node} & \num{8029} & \num{8029} & 0 & \num{8029} & 0 \\
+E2 cover query (180 offsets) & \num{6114} & \num{5706} & --- & --- & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+These are the limits: the bound of the second proof is an argument by hand, with a small margin where $\tol$ is at
+its floor, and E2 does not put a short part within $\tol$ of the limit. S2 cuts the pieces of a class of one
+segment; classes of more segments are tested only through \code{node}. A long double of 53 bits is in the proofs;
+the build with Apple Clang on macOS ARM64 (chapter~\ref{ch:platforms}) has one, and passes \tname{t_shared_end}
+in the default suite and \tname{t_shared_end_long}.
+
+\subsection{Shortcuts of the cell walks}\label{sec:ch11-cellshortcuts}
+
+The shortcuts of the cell walks, of the weights and of X7 (section~\ref{sec:ch09-cellshortcuts}) each give the exact
+answer or abstain, so \code{node} must give the same arrangement with them on and off. \tname{t_cell_shortcuts}
+(default suite: no arguments, which are seed 5 and 12 cases of each family and seed; about 30~s on one core) runs \code{node} twice on each case, with
+every shortcut on and with every shortcut off, in two workspaces, and compares:
+\begin{itemize}
+  \item S1: the status, the kernel errors and the walk defects;
+  \item S2: the vertices (points, classes, origins and weight indices), the walks (each visit and the references of
+    its ends), the sub-edges (ends, curve, piece, owners, \code{dw}, flags, references and key), every field of every
+    owner and of its tag, and the rotation system, field by field;
+  \item S3: \code{xArcRootIndex}, the test of an arc piece's root at an approximate end, on random x-monotone
+    arcs, many of them near half a turn, whose ends are moved by up to their stated error (to a quarter of
+    the radius) in the worst directions: \num{20000} arcs, both ends of each (\num{40000} tries). Every index that
+    it gives is checked against the exact geometry.
+\end{itemize}
+The cases are those of the noding gates (the catalogue without its large cases, and the random families F0 to F9 of
+the five seeds) and four families of its own: soups of lines and arcs, nearly concentric rings crossed by lines,
+pencils, and offsets of one path by multiples of $\tol$, each also translated by $2^{20}$ to $2^{40}$. The test also
+requires each shortcut to answer at least once. Table~\ref{tab:ch11-cs} gives the counts of the default run.
+
+\begin{table}[htbp]
+\centering
+\caption{\tname{t_cell_shortcuts}, seed 5, 12 cases of each family (653 cases)}\label{tab:ch11-cs}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Measure} & \textbf{Count} \\
+\midrule
+S1 and S2: differences, shortcuts on against off & 0 \\
+S3: tries decided, and wrong & \num{12449} of \num{40000}, 0 wrong \\
+Orders of runs decided by the vertices' coordinates & \num{336102} of \num{427934} (78.5\,\%) \\
+Orders of the grouping taken from the sort & \num{599131} of \num{599131} (100\,\%) \\
+Pieces walked by the fast path of two cells & \num{3317} of \num{15027} \\
+(piece, vertex) pairs given by the run of a line in a clear cell & \num{25075} of \num{112689} (22.3\,\%) \\
+Decisions of X7 through its stages, shortcuts on and off & \num{3294088} and \num{4433077} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\tname{t_exact_kernel} N1.21 compares X7 with and without its identities on the meets, extremes and feet of a
+piece: with the identities, the exact stage decides 704 of the comparisons of N1.21a (\num{2876} without them) and
+none of N1.21b (\num{2233} without them), with 0 wrong answers against the exact oracle and 0 answers that differ.
+N1.21c gives mirrored bisectors that miss the curve: in \num{6000} comparisons the answer and the count of kernel
+errors are the same with the identities on and off. Doubles one ulp off each extreme are compared with the ends and
+the meets in \num{48000} comparisons, with 0 differences. The long tests \tname{t_cell_shortcuts_long}, in four
+parts, run \num{1500} cases of each family and seed and every orientation of the catalogue.
+
+\subsection{Timing and packaging}\label{sec:ch11-bench}
+
+\code{bench 3 0 targets} (the test \tname{bench_targets}) measures the 3~mm rows of the offsets of the drawings and
+the workloads W1 to W8 on realistic parts. W1 sweeps an 80~degree insert with a nose radius of 0.4~mm, as 8 lines and
+arcs and as a polygon of 60 edges, along a line move and a 90~degree arc move. W2 subtracts the swept area from a
+lathe stock of 200 segments. W3 intersects it with a finished part: the line move gouges the part by
+4.27~mm\textsuperscript{2}, and the arc move clears it by 0.1~mm with the boxes overlapping. W4 is a back-plot frame
+of 8 cuts. W5 is a pocket ladder, \code{offsetRings(pocket, 1.5, 1.0, 40)}. W6 is \code{poolOffsets} of a sheet of 8
+parts. W7 tests 500 leads with \code{avoids} through a \code{Locator}. W8 cuts \textit{bird1} as a pocket in rings of
+1.5~mm until it is empty (29 rings). The test runs alone and fails only on a wrong result, including boxes of the
+swept area and the part that do not meet or a plunge that does not gouge. It reports each time against its target,
+the requirement and the baseline, and reports a time more than 25\,\% above the baseline without failing.
+Table~\ref{tab:ch01-times} gives the times. \tname{bench_offset} (\code{bench 1 30}) offsets the sample drawings at
+each distance and checks G14, P9 and G6 as sets; without the sample directory the build registers
+\tname{bench_offset_standin} instead, which runs the stand-in drawing.
+
+\tname{t_readme} compiles and runs the 12 C++ blocks of \file{README.md} (77 checks), and fails if the lines of a
+block are not in the test. \tname{config_install} builds a consumer of the installed package, and
+\tname{config_subdirectory_config} configures a consumer through \code{add\_subdirectory} with no build type of its
+own, which CamClip must leave alone. \tname{config_noclipper} plants a mention of the oracle and checks that the
+configure step stops (15 checks).
+
+\subsection{The public benchmark workload}\label{sec:ch11-workload}
+
+\code{bench\_workload} (\file{tools/bench\_workload.cpp}) times a workload whose inputs are all generated from a
+seed (\file{tests/support/workload.h}), so that its table can be reproduced from a clean clone on any host. It needs
+neither the sample drawings nor Clipper2, and it uses only the public API. Its workloads are:
+\begin{itemize}
+  \item \textbf{sweep move}: a round tool (a disc of radius 3) and a polygonal insert of 16 lines along one line move
+    (2 and 50~mm) and one arc move (radius 5: 20 and 270~degrees; radius 50: 5 and 180~degrees);
+  \item \textbf{sweep path}: the round tool along toolpaths of 10, 100 and \num{1000} moves, the insert along 10 and
+    100, each contour-parallel, zigzag and trochoidal (lines and arcs);
+  \item \textbf{stock-swept}: \code{subtract(stock, swept)}; \textbf{unite moves}: \code{unite} of the sweeps of
+    the single moves; \textbf{intersectArea} and \textbf{overlaps}: \code{intersectionArea} and \code{overlaps} of
+    the swept area with a part; \textbf{backplot}: the stock cut by the sweep of each move in turn;
+  \item \textbf{drawing}: a dense drawing of many small arcs (\num{2000} and \num{16000} outline vertices and about 80
+    holes): \code{makeRegion}, and its outside and inside offsets at 3~mm;
+  \item \textbf{joins}: the offsets at $\pm 3$~mm of the drawing of \num{2000} vertices and of a polygon of 500 sharp
+    corners with round, miter and square joins;
+  \item \textbf{ladder}: \code{offsetRings} of a pocket with three islands, and of the drawing;
+  \item \textbf{pencil}: \code{makeRegion} of a closed pencil of $n$ lines that meet within $\tol$ (50 and 200).
+\end{itemize}
+\code{-{}-full} adds the toolpaths of \num{10000} moves, the insert along \num{1000}, \code{unite} of \num{1000} moves
+and the closed pencil of \num{1000} lines, which take many hours on one core. Each workload runs $k$ times (default
+5); a run under 20~ms is repeated inside its timing until it lasts 20~ms, and the time of one call is reported. The
+program prints one row for each workload: the median and the minimum in ms, the segments in and out, the status, and a
+digest of the result (FNV-1a of the bits of every output point, bulge and closed flag, every field of every tag and
+every field of every \code{Report}). Two builds that give the same digest on one host gave the same result, bit for
+bit; the digests of two hosts can differ. It never fails on time. It fails on a wrong result: a status other than
+\code{Ok} or \code{Repaired}, or an area check outside the timed runs (closed forms for the round tool along a line
+and an arc and for the insert along a line, within $8\tol$ times the perimeter; the identity
+$\area(\mathit{stock} - W) = \area(\mathit{stock}) - \code{intersectionArea}(\mathit{stock}, W)$; the union of the
+sweeps of the moves against the sweep of the path; and the order of the joins and of the rings of a ladder).
+
+\begin{procedure}{Run the public benchmark}
+\begin{enumerate}
+  \item Build in Release (chapter~\ref{ch:building}). The program is \file{build/bin/bench\_workload}.
+  \item Run it directly, alone on a quiet computer:
+\begin{lstlisting}[language=shell]
+build/bin/bench_workload --k 5 --csv current.csv
+\end{lstlisting}
+    The options are \code{-{}-k N}, \code{-{}-max-seconds S} (default 60 for each workload), \code{-{}-only a,b} (the
+    workloads whose name contains one of the strings), \code{-{}-moves 10,100}, \code{-{}-quick} (a smoke run of
+    about 5~s), \code{-{}-full} and \code{-{}-csv FILE}. Each row is also printed as a line
+    \code{BENCHCSV,build,workload,size,runs,median,min,segs in,segs out,status,digest}.
+  \item Or run it through CTest. The tests with the label \code{bench} run only in the configuration \code{Bench}:
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -C Bench -R "^bench_workload$" -V
+\end{lstlisting}
+    \tname{bench_workload_full} runs it with \code{-{}-full}. The default suite runs only \tname{t_workload}, the
+    smoke run.
+  \item To compare two builds on one host, configure with \code{CAMCLIP\_BENCH\_REF\_DIR} set to another CamClip
+    source tree (its \file{src} and \file{include}). The build then makes that tree into a second library and the
+    same program against it, \tname{bench_workload_ref}, whose rows name the build \code{ref}.
+    \tname{bench_workload_ab} runs ref, current, ref, current with the arguments of the environment variable
+    \code{CAMCLIP\_BENCH\_ARGS}, else of the first line of \file{abref/bench\_args.txt} in the source tree, else
+    \code{-{}-k 3}. Without \code{CAMCLIP\_BENCH\_REF\_DIR}, a tree in \file{abref/main} is taken when it is there:
+\begin{lstlisting}[language=shell]
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCAMCLIP_BENCH_REF_DIR=../other-tree
+ctest --test-dir build -C Bench -R bench_workload_ab -V > ab.log
+python3 tools/bench_compare.py ab.log
+\end{lstlisting}
+  \item \file{tools/bench\_compare.py} compares the two builds of one log (\code{ref} as A, \code{current} as B), or
+    two CSV files or logs (\code{-{}-a} and \code{-{}-b} pick the build names; \code{-{}-sort ratio}). For each row it
+    prints the medians and minima of A and B, B/A of each, and \code{same} or \code{DIFFERS} for the digest; at the
+    end the geometric mean of B/A and the number of rows whose result or status differs.
+\end{enumerate}
+\end{procedure}
+
+Table~\ref{tab:ch11-workload} gives a run of the default workload on an Intel Xeon W-2255 (Linux, GCC~15, Release),
+the host alone: the median and the minimum of two rounds of $k = 3$ runs. Every status is \code{Ok}, with 0 wrong
+results. The size is the number of moves of a toolpath, the outline vertices of a drawing, the segments of the
+drawing for the joins, the rings of a ladder, and the lines of a pencil. The two rows of the trochoidal path of 10
+moves for \code{intersectionArea} and \code{overlaps} time the early exit for operands whose boxes do not meet: that
+sweep does not reach the part.
+
+{\small
+\begin{longtable}{@{}P{0.5\linewidth}P{0.12\linewidth}P{0.13\linewidth}P{0.13\linewidth}@{}}
+\caption{The public benchmark workload, in ms (Intel Xeon W-2255, GCC~15, Release)}\label{tab:ch11-workload}\\
+\toprule
+\textbf{Workload} & \textbf{Size} & \textbf{Median} & \textbf{Min} \\
+\midrule
+\endfirsthead
+\multicolumn{4}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{Workload} & \textbf{Size} & \textbf{Median} & \textbf{Min} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+sweep move round line 2~mm & 1 & 0.179 & 0.177 \\
+sweep move round line 50~mm & 1 & 0.168 & 0.167 \\
+sweep move round arc R5 20\textdegree & 1 & 0.187 & 0.187 \\
+sweep move round arc R5 270\textdegree & 1 & 0.454 & 0.453 \\
+sweep move round arc R50 5\textdegree & 1 & 0.176 & 0.176 \\
+sweep move round arc R50 180\textdegree & 1 & 0.291 & 0.290 \\
+sweep move insert line 2~mm & 1 & 0.211 & 0.210 \\
+sweep move insert line 50~mm & 1 & 0.251 & 0.251 \\
+sweep move insert arc R5 20\textdegree & 1 & 1.66 & 1.65 \\
+sweep move insert arc R5 270\textdegree & 1 & 13.5 & 13.5 \\
+sweep move insert arc R50 5\textdegree & 1 & 0.583 & 0.581 \\
+sweep move insert arc R50 180\textdegree & 1 & 8.60 & 8.60 \\
+sweep path round contour & 10 & 3.12 & 3.12 \\
+sweep path round contour & 100 & 18.7 & 18.7 \\
+sweep path round contour & 1\,000 & 785 & 785 \\
+sweep path round zigzag & 10 & 4.00 & 4.00 \\
+sweep path round zigzag & 100 & 34.3 & 34.3 \\
+sweep path round zigzag & 1\,000 & \num{1528} & \num{1526} \\
+sweep path round trochoidal & 10 & 8.74 & 8.73 \\
+sweep path round trochoidal & 100 & 219 & 219 \\
+sweep path round trochoidal & 1\,000 & \num{1801} & \num{1801} \\
+sweep path insert contour & 10 & 17.0 & 17.0 \\
+sweep path insert contour & 100 & 275 & 275 \\
+sweep path insert zigzag & 10 & 32.1 & 32.1 \\
+sweep path insert zigzag & 100 & 375 & 374 \\
+sweep path insert trochoidal & 10 & 224 & 224 \\
+sweep path insert trochoidal & 100 & \num{4184} & \num{4181} \\
+stock-swept contour & 10 & 1.73 & 1.73 \\
+unite moves contour & 10 & 13.4 & 13.4 \\
+\code{intersectionArea} contour & 10 & 5.54 & 5.54 \\
+\code{overlaps} contour & 10 & 5.54 & 5.54 \\
+backplot contour & 10 & 32.1 & 32.1 \\
+stock-swept contour & 100 & 1.74 & 1.74 \\
+unite moves contour & 100 & 267 & 266 \\
+\code{intersectionArea} contour & 100 & 4.72 & 4.71 \\
+\code{overlaps} contour & 100 & 4.72 & 4.71 \\
+backplot contour & 100 & 259 & 259 \\
+stock-swept contour & 1\,000 & 2.03 & 2.02 \\
+\code{intersectionArea} contour & 1\,000 & 4.13 & 4.13 \\
+\code{overlaps} contour & 1\,000 & 4.13 & 4.13 \\
+stock-swept zigzag & 10 & 1.52 & 1.52 \\
+unite moves zigzag & 10 & 13.0 & 12.9 \\
+\code{intersectionArea} zigzag & 10 & 2.67 & 2.67 \\
+\code{overlaps} zigzag & 10 & 2.67 & 2.67 \\
+backplot zigzag & 10 & 29.9 & 29.8 \\
+stock-swept zigzag & 100 & 2.67 & 2.66 \\
+unite moves zigzag & 100 & 252 & 252 \\
+\code{intersectionArea} zigzag & 100 & 5.51 & 5.51 \\
+\code{overlaps} zigzag & 100 & 5.51 & 5.51 \\
+backplot zigzag & 100 & 409 & 409 \\
+stock-swept zigzag & 1\,000 & 3.93 & 3.93 \\
+\code{intersectionArea} zigzag & 1\,000 & 5.65 & 5.65 \\
+\code{overlaps} zigzag & 1\,000 & 5.65 & 5.64 \\
+stock-swept trochoidal & 10 & 1.47 & 1.47 \\
+unite moves trochoidal & 10 & 36.2 & 36.2 \\
+\code{intersectionArea} trochoidal & 10 & 0.0021 & 0.0020 \\
+\code{overlaps} trochoidal & 10 & 0.0021 & 0.0021 \\
+backplot trochoidal & 10 & 37.2 & 37.1 \\
+stock-swept trochoidal & 100 & 2.53 & 2.52 \\
+unite moves trochoidal & 100 & 645 & 645 \\
+\code{intersectionArea} trochoidal & 100 & 3.78 & 3.78 \\
+\code{overlaps} trochoidal & 100 & 3.78 & 3.77 \\
+backplot trochoidal & 100 & 422 & 422 \\
+stock-swept trochoidal & 1\,000 & 10.2 & 10.2 \\
+\code{intersectionArea} trochoidal & 1\,000 & 17.6 & 17.6 \\
+\code{overlaps} trochoidal & 1\,000 & 17.6 & 17.6 \\
+drawing \code{makeRegion} & 2\,000 & 38.3 & 38.2 \\
+drawing offset $+3$ & 2\,000 & 438 & 437 \\
+drawing offset $-3$ & 2\,000 & 479 & 478 \\
+drawing \code{makeRegion} & 16\,000 & 147 & 140 \\
+drawing offset $+3$ & 16\,000 & \num{15820} & \num{15799} \\
+drawing offset $-3$ & 16\,000 & \num{15228} & \num{15221} \\
+joins drawing round $+3$ & 2\,486 & 438 & 438 \\
+joins drawing miter $+3$ & 2\,486 & 669 & 669 \\
+joins drawing square $+3$ & 2\,486 & 787 & 787 \\
+joins drawing round $-3$ & 2\,486 & 478 & 477 \\
+joins drawing miter $-3$ & 2\,486 & 753 & 752 \\
+joins drawing square $-3$ & 2\,486 & 864 & 862 \\
+joins polygon round $+3$ & 500 & 54.6 & 54.6 \\
+joins polygon miter $+3$ & 500 & 112 & 112 \\
+joins polygon square $+3$ & 500 & 114 & 114 \\
+joins polygon round $-3$ & 500 & 38.6 & 38.6 \\
+joins polygon miter $-3$ & 500 & 91.8 & 91.7 \\
+joins polygon square $-3$ & 500 & 93.3 & 93.2 \\
+ladder pocket & 14 & 44.0 & 44.0 \\
+ladder drawing & 13 & \num{10785} & \num{10782} \\
+pencil closed & 50 & 346 & 346 \\
+pencil closed & 200 & \num{9189} & \num{9187} \\
+\end{longtable}
+}
+\src{\file{tools/bench\_workload.cpp}, \file{tests/support/workload.cpp}; \tname{bench_workload_ab}.}
+
+The closed pencil of \num{1000} lines (\code{-{}-full}) is in table~\ref{tab:ch01-times}. The drawing of the workload
+is harder than the sample drawings: its many features below 3~mm make an offset of the drawing of \num{16000}
+vertices take about 16~s, against about 0.3~s for \code{makeRegion} and both offsets of bird1.
+
+\section{The Long Suite}\label{sec:ch11-long}
+
+The long tests carry the label \code{long} and run only in the configuration \code{Long}; without it CTest lists
+them as disabled, and the default suite stays short (\tname{config_long_label} checks this). They run the whole
+gates of the noding and the large campaigns of the operations, as separate parts that \code{ctest -j} runs side by
+side:
+
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -C Long -L long -j4
+\end{lstlisting}
+
+Table~\ref{tab:ch11-long} lists the 555 long tests of a build with Clipper2 and the sample drawings by family.
+
+{\small
+\begin{longtable}{@{}P{0.32\linewidth}P{0.08\linewidth}P{0.52\linewidth}@{}}
+\caption{The long suite}\label{tab:ch11-long}\\
+\toprule
+\textbf{Tests} & \textbf{Parts} & \textbf{What each runs} \\
+\midrule
+\endfirsthead
+\multicolumn{3}{@{}l}{\small\sffamily\color{steel}Table~\thetable, continued}\\
+\toprule
+\textbf{Tests} & \textbf{Parts} & \textbf{What each runs} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\tname{t_noding_long_f8_}\ldots & 400 & \num{40000} F8 cases of each of the seeds 5, 2027, \num{31337}, 77 and 123, in
+  chunks of at most 500 (gate G4) \\
+\tname{t_noding_long_pencil}\ldots & 23 & the pencils of up to \num{1000} lines \\
+\tname{t_noding_long_large}\ldots & 15 & the other large catalogue cases \\
+\tname{t_noding_long}, \tname{t_noding_long_catalogue} & 1 each & the regressions and the catalogue with every
+  comparison in every orientation; the named F8 cases \\
+\tname{t_exact_kernel_long_X1} to \tname{_X11} & 11 & \num{1000000} random and \num{100000} degenerate predicates of
+  one family (gate G1) \\
+\tname{t_construct_long} & 8 & the large cases and \num{10000} random cases of each seed (gate G2) \\
+\tname{t_cells_long} & 8 & every orientation with the oracle, \num{2000} random cases of each seed (G3, G4w) \\
+\tname{t_moves_long} & 4 & every copy reversed and with a rotated start in 8 orientations, at every scale and far
+  from the origin (gate G6) \\
+\tname{t_label_long} & 4 & every orientation, the large cases and the pencils, 200 random cases of each family
+  with 768 points a case \\
+\tname{t_shared_end_long} & 1 & \num{2000000} pairs of each family and \num{1000} larger chains \\
+\tname{t_cell_shortcuts_long} & 4 & \num{1500} cases of each family and seed, every orientation of the catalogue,
+  shortcuts on against off (S1, S2), and S3 on \num{200000} arcs in the first part \\
+\tname{t_boolean_long} & 1 & \tname{t_boolean} at every scale $2^k$, $k = -10$ to 10 \\
+\tname{t_boolean_long_b16}, \tname{_b21}, \tname{_b22} & 4, 2, 2 & seed sweeps of the families of tangent circles \\
+\tname{p_boolean_long} & 8 & \num{100000} random cases under the failure policy \\
+\tname{t_offset_long} & 4 & \tname{t_offset 8 120 long} \\
+\tname{p_offset_long} & 4 & \num{10000} random cases under the failure policy \\
+\tname{d_offset_long} & 1 & \tname{d_offset 8 2000} \\
+\tname{p_openoffset_long} & 4 & \num{10000} random cases \\
+\tname{d_open_long} & 1 & \num{1000} cases of each family \\
+\tname{p_sweep_long} & 4 & \num{4000} random cases \\
+\tname{d_sweep_long} & 1 & 500 cases of each family \\
+\tname{t_polyline_long} & 1 & \num{20000} cases of each family, the drawings at three tolerances and both offsets \\
+\tname{d_simplify_long} & 1 & \num{10000} cases of each family \\
+\tname{d_fuzz_long} & 8 & the fuzz run of \num{1000000} cases of seed 12 \\
+\tname{config_subdirectory} & 1 & builds a consumer through \code{add\_subdirectory} \\
+\tname{t_geometry3_long}, \tname{_1} to \tname{_7} & 8 & \num{1000000} random cases of each section (V1 to V5) \\
+\tname{t_path3_long}, \tname{_1} to \tname{_7} & 8 & 50 times the cases of the default run (V6 to V14) \\
+\tname{t_layered_long}, \tname{_1} to \tname{_3} & 4 & \num{10000} random cases of each random section (V15 to V19,
+  V26, V27) \\
+\tname{t_sweep3_long}, \tname{_1} to \tname{_3} & 4 & \num{10000} random cases, \num{100000} each of the centreline
+  sections (V20 to V23) \\
+\tname{r_release3_long}, \tname{_1} to \tname{_3} & 4 & \num{2000} random cases of each random section (V24, V25,
+  V28) \\
+\end{longtable}
+}
+\src{\file{CMakeLists.txt}.}
+
+Every long test except the 400 parts of \tname{t_noding_long_f8} passes without the sample drawings, so the checks
+of the drawings skip. The 155 other long tests and the default suite run with
+\code{ctest -C Long -E "t\_noding\_long\_f8|bench\_"}, split by name across three platforms: Linux x86-64 glibc
+GCC~15.3, Linux x86-64 glibc GCC~11.4 and Alpine Linux x86-64 musl GCC~13.2. Every test passes,
+\tname{d_fuzz_long} (the fuzz run of one million cases) among them. On macOS ARM64 (Apple Clang~21, a long double of
+53 bits) the default suite and the long tests of the sweeps, the booleans and the fuzz run pass
+(\tname{p_sweep_long}, \tname{d_sweep_long}, \tname{t_boolean_long} with its parts for tangent circles,
+\tname{p_boolean_long} and \tname{d_fuzz_long}), and so do \tname{t_cell_shortcuts_long},
+\tname{t_shared_end_long} and the long parts of the 3D tests. Some times, each run beside other tests:
+\tname{t_polyline_long} \num{1178}~s and \tname{t_shared_end_long} 603~s on an AMD EPYC 4124P;
+\tname{d_simplify_long} 458~s and a part of \tname{p_sweep_long} 240~s on an Intel Xeon W-2255;
+\tname{t_exact_kernel_long_X10} \num{3914}~s on an Intel Xeon E5-2690~v2 (\num{9517644} checks; \num{1466}~s alone on
+one core of an Intel Core i9-14900T); a part of \tname{d_fuzz_long} \num{1010} to \num{1901}~s. The F8 gate
+(400 parts, \num{200000} cases) is not part of these runs; its evidence is the default suite,
+\tname{t_cell_shortcuts}, which compares every arrangement with the shortcuts on and off, and the guarantee report. A long test has a timeout of 2 to 48 hours.
+
+\section{Independent Checks}\label{sec:ch11-independent}
+
+The probes of the verifiers live outside the repository. They attack the stated guarantees with cases that the suite
+does not hold, and each defect that a probe finds becomes a numbered check of the suite that fails without its fix.
+The probes cover these kinds of case:
+\begin{itemize}
+  \item scales across the input domain and just beyond it, and positions far from the origin;
+  \item self-crossing loops with bulges from \num{1e-12} to \num{1e12} at scales $2^{-40}$ to $2^{40}$, against a
+    brute-force winding number;
+  \item tangent and near-tangent circles at random turns, radii and seeds;
+  \item offsets measured against a brute-force exact distance to the filled shape, with \code{\_\_float128} oracles;
+  \item threads: hundreds of threads one after another and in parallel, \code{std::async}, a worker pool, thousands
+    of thread lifetimes with the private bytes watched, and threads that start at 53 bits;
+  \item fuzz runs at other seeds and counts than those of the suite.
+\end{itemize}
+
+\section{What the Input Families Cover}\label{sec:ch11-families}
+
+Each family below is a kind of input that breaks geometry code. Each states the fact, how the library meets it, and
+which checks of the suite run it.
+
+\subsection{Scale extremes}\label{sec:ch11-scale}
+
+A product or a square of coordinates overflows above about $2^{511}$ and underflows below about $2^{-511}$. A formula
+that is correct at scale 1 then gives a wrong answer, not only an inexact one. The library compares distances in
+units of $\tol$, or scales a problem by a power of two into a fixed range first; both keep results bit for bit
+unchanged inside the normal range. Every decision of the noding is the exact sign of a homogeneous polynomial, which
+no scale changes. Each guarantee is stated inside the input domain (section~\ref{sec:ch04-domain}), and input outside
+it is refused. The checks run over the whole domain and just beyond it: \tname{t_domain} D1 to D4, Q3.7 from
+$2^{-260}$ to $2^{260}$, \tname{t_region} F1 from $2^{-255}$ to $2^{247}$, and K11x from $2^{-960}$ to $2^{1000}$.
+
+\subsection{Far from the origin}\label{sec:ch11-far}
+
+The automatic $\tol$ comes from the size of the work, not from its position. A small part far from the origin has a
+$\tol$ that is close to the spacing of the doubles at its coordinates, and a computation in absolute coordinates loses
+the digits that $\tol$ needs. So each operation computes in the local frame of the segment, the pair or the operation,
+and keeps the original coordinates of input points. Beyond about $2^{20} M$ from the origin no frame helps, because
+the doubles themselves are farther apart than $M \cdot 2^{-32}$; the tolerance then takes the term
+$32\,\mathrm{ulp}(X)$ (section~\ref{sec:ch04-grid}). Q3.8 and Q3.10 test translated inputs, and \tname{t_far} and the
+clip check C4.14 test drawings moved $2^{20}$ to $2^{40}$ times their size.
+
+\subsection{Self-crossing loops}\label{sec:ch11-selfcross}
+
+A loop that crosses itself can have a small $\abs{\area}$, because its lobes of opposite sign cancel, and still have a
+winding number that is not zero about a point of a larger loop. An order by $\abs{\area}$ does not give containment
+for such loops. So \code{nest} relates every pair of loops whose boxes meet, in both directions, with a cache for
+identical loops. P26 checks it against brute force and limits the time for $2n$ against $n$ loops to a ratio of 6;
+Q3.9 holds the fixed cases. The rule behind it: no short cut from a measure (area, box size) to a topological
+answer, unless the measure is monotone for every input that the header accepts.
+
+\subsection{Tied parameters}\label{sec:ch11-ties}
+
+Several vertices can project to the same parameter on one piece. The order of such a group must come from the
+geometry; an order by vertex id is arbitrary and can make the walks cross. A rule that orders each piece on its own
+cannot make the union of the walks planar, so the order comes from a structure that all pieces share: a piece visits
+the vertices whose cells its curve meets, in the order in which it enters the cells. That order is decided exactly
+(X7), and the weights of the cells remove the ties of a crossing on the bisector of two vertices
+(section~\ref{sec:ch09-cells}). The tests run every order of a tied group.
+
+\subsection{Arcs near a full turn and flat arcs}\label{sec:ch11-arcs}
+
+Two forms of an arc lose digits at the ends of their range. $\tan(t \arctan b)$ magnifies the rounding of its argument
+near $\pi/2$, that is, for a piece of an arc near a full turn. $r^2(\theta - \sin\theta)/2$ cancels for a flat arc. So
+the library takes the bulge of a piece from its own stored chord and the radius of the arc, not from the fraction
+alone, evaluates arc terms by series or complements where the closed form cancels, and splits an arc over half a turn
+at the apex of its stored ends, before any rounding moves the ends. M2.10, Q3.11a, X10.1 and C4.9 check these cases.
+
+\subsection{Weak checks}\label{sec:ch11-tests}
+
+A weak check hides a real defect, so the suite holds these rules:
+\begin{itemize}
+  \item A check is two-sided where a one-sided check passes an empty answer: Z13.1, Z14.4, Z17.4 and Z17.5 bound
+    their results from both sides.
+  \item Samples of a piece include points near its ends ($2^{-k}$ and $1 - 2^{-k}$), where a defect of a
+    \code{Boundary} piece shows first.
+  \item Labels are sampled near the input, where a wrong move shows (G6.13b), not only uniformly.
+  \item Families with tangencies run at random turns, not only in the 8 exact orientations (B16).
+  \item A set guarantee is checked as a set (O19, O20), since a lost loop leaves no boundary to measure.
+  \item A timing measure is the sum of the fastest run of each chunk, which no load can lower.
+  \item A test hook that turns off part of a change shows that the rest does what it says, but it is not a regression
+    test; the B20 check with a hook fails only on a library changed by hand (section~\ref{sec:ch09-open7}).
+\end{itemize}
+Two checks stay weaker than their names: P5 measures set differences with the library's own \code{exclusiveOr}, and
+P20.8 does not check the alternation of sides.
+
+\begin{keyresult}
+A stated guarantee is a hypothesis until a check outside the suite attacks it. Every check of the default suite holds
+its bound: the guarantee report has 0 violated lines. The limits that remain are stated where they apply:
+section~\ref{sec:ch01-open} lists them, and the sections of chapters~\ref{ch:booleans} and~\ref{ch:arrangement} give
+their measurements.
+\end{keyresult}
+
+% End of chapter 11.

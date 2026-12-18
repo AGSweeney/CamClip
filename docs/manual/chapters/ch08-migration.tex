@@ -1,0 +1,502 @@
+\chapter{Moving from Clipper2}\label{ch:migration}
+
+This chapter tells how to replace the Clipper2 calls of a CAM program with CamClip calls. It gives the rules that
+change for the caller, the conversion of the program's own types, a call map from each Clipper2 call (and the code
+that a program writes around it) to its CamClip call, and two worked examples: a milled pocket with islands and a
+lathe roughing region.
+
+\begin{note}
+CamClip makes a non-empty \code{Region} only through \code{makeRegion}, which on dense input is over the cost
+budgets. Every correctness check of the default suite passes. These points matter when you replace Clipper2 calls:
+for three or more circles tangent at one point with radii a few $\tol$ apart, attempt~0 is proven only for part of
+the family, so read the status of each result (section~\ref{sec:ch07-bool-limits}); use the default \code{safeSide}
+for tool paths; miter and square joins are several times slower than round joins; one sweep move takes about 0.6 to
+29~ms; and most timing targets are not met. Section~\ref{sec:ch01-open} gives each open item with its evidence.
+\end{note}
+
+% =====================================================================================================================
+\section{What Changes for the Caller}\label{sec:ch08-rules}
+
+Clipper2 works on polygons on an integer grid. A program that uses it therefore flattens its arcs, thins dense
+rings, adds error margins, fixes orientation, and filters rings without area. CamClip works on lines and true arcs in
+doubles, with one tolerance $\tol$ per operation. Table~\ref{tab:ch08-rules} gives the work that goes away.
+
+\begin{table}[htbp]
+\caption{Work that the caller does for Clipper2 and does not do for CamClip}\label{tab:ch08-rules}
+\begin{tabularx}{\linewidth}{@{}P{5.2cm}L@{}}
+\toprule
+\textbf{With Clipper2} & \textbf{With CamClip} \\
+\midrule
+A \code{precision} argument (decimal places of the grid) on each call, typically 4 or 5 & No precision argument.
+  The tolerance is automatic: for example, $2.4\times10^{-7}$~mm for work up to 1024~mm and $1.5\times10^{-8}$~mm for
+  a lathe half-section up to 64~mm. \\
+An \code{arc\_tolerance} on each offset & No arc tolerance on any boolean, offset, or sweep. A round join is one
+  exact arc about the vertex. \\
+Flatten each arc to chords before the call & Give the lines and arcs. Use \code{flatten} only for display. \\
+Thin dense rings before an offset & Not needed. The offset is near linear on dense outlines. \\
+An error margin added to the offset distance, for the chords, the thinning, the joins, a refit to arcs and the grid
+  & Not needed. With \code{safeSide}, the result is never closer than $\abs{\delta}$ and at most $\abs{\delta} +
+  6\tol$ farther (G4, G5). \\
+Make each ring counterclockwise: \code{Area(ring) < 0}, then reverse & \code{makeRegion} takes any orientation. \\
+Drop rings without area: \code{Area(ring) < tol*tol} & Not needed: no result loop has $\abs{\area} \le
+  \tol\cdot\text{length}$ (G12). \\
+Filter the inverted remnants of a shrink, or shrink by offsetting the rings as closed lines and subtracting the band
+  & Not needed: an offset that must be empty is empty (G8). \\
+Refit the result to arcs & Not needed: the offset of an arc is an arc on the same center (G7). \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip; chapter~\ref{ch:tolerance}}
+\end{table}
+
+\begin{warning}
+Do not keep the Clipper2 margins when you change to CamClip. If you add a margin to the \code{delta} of
+\code{offset}, the tool path moves farther from the wall than necessary. CamClip already makes the result never
+closer than $\abs{\delta}$. The one allowance that stays is the G-code rounding step of the program.
+\end{warning}
+
+These rules change too:
+\begin{itemize}
+  \item \textbf{Regions, not ring lists.} Clipper2 returns a \code{PathsD} with no tree. CamClip returns a
+    \code{Region}: loops in pre-order, each with its parent, depth, exact bounds, and exact signed area. Outer
+    loops are counterclockwise and holes clockwise, as Clipper2 gives them.
+  \item \textbf{Start vertex.} A result loop starts at its smallest vertex, lexicographically by $(x, y)$. A circle
+    starts at its leftmost point. To start elsewhere, call \code{rotateStart}.
+  \item \textbf{Status.} Each result stores the status of the operation that made it. A fallback result is safe to
+    use unread (table~\ref{tab:ch07-fallback}). If you must know, read \code{region.status()}.
+  \item \textbf{Point location in doubles.} Clipper2 2.0.1 \code{PointInPolygon} with \code{PointD} truncates the
+    coordinate differences to integers in \code{CrossProductSign}. CamClip \code{locate} works in doubles everywhere
+    in the input domain, with an explicit \code{tol} for ``on the boundary,'' and it answers for the whole region,
+    not for one ring.
+  \item \textbf{Exact fit.} A slot passes a tool of radius $\abs{\delta}$ only if it is wider than $2\abs{\delta} +
+    8\tol$ (G9).
+\end{itemize}
+
+% =====================================================================================================================
+\section{Converting the Types}\label{sec:ch08-types}
+
+A program keeps its own types. Convert at the boundary of the geometry code. Table~\ref{tab:ch08-types} gives the
+usual conversions.
+
+\begin{table}[htbp]
+\caption{Program types and their CamClip equivalents}\label{tab:ch08-types}
+\begin{tabularx}{\linewidth}{@{}P{5.4cm}L@{}}
+\toprule
+\textbf{Program type} & \textbf{CamClip} \\
+\midrule
+A path of lines and arcs, each arc stored as its end, its center and its direction & \code{Path::lineTo(end)},
+  \code{Path::arcTo(end, center, cw)}; back with \code{arcOf} \\
+The same with ids of the source element on each segment & the same, with the ids in \code{Tag::path},
+  \code{Tag::seg} or \code{Tag::user} \\
+A \code{PathsD} used as a region, or a list of rings & \code{Region} \\
+A \code{PathD} built by hand from \code{PointD} & \code{makeRegion(polyline(points, true))} \\
+A lathe window \code{rect(zmin, zmax, rmin, rmax)} & \code{makeRegion(rect(zmin, rmin, zmax, rmax))} \\
+A fixed-decimal encoding of coordinates in the program's files & Stays in the program. \code{arcTo} keeps the end
+  point and reports the radius mismatch. \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/types.h}
+\end{table}
+
+\begin{caution}
+CamClip \code{rect} takes \code{(xmin, ymin, xmax, ymax)}. A lathe program often orders a window as
+\code{(zmin, zmax, rmin, rmax)}. With $x = z$ and $y = r$, the CamClip call is \code{rect(zmin, rmin, zmax, rmax)}.
+\end{caution}
+
+\subsection{A Path of Lines and Arcs}
+
+Take a program path that starts at \code{start}, with each primitive ending at \code{end}, and a closed loop that ends
+at its start. \code{Path::close()} drops the repeated closing point. The functions below are program code, not CamClip
+functions. They use only the CamClip names of \file{types.h}.
+
+\begin{lstlisting}
+#include "camclip/camclip.h"
+
+struct Prim   { bool arc; app::Point end, center; bool cw; };
+struct Path2D { app::Point start; std::vector<Prim> prims; };
+
+camclip::Path toCamClip(const Path2D& p, bool closed)
+{
+    camclip::Path out;
+    out.moveTo({p.start.x, p.start.y});
+    for (const Prim& q : p.prims) {
+        const camclip::Point e{q.end.x, q.end.y};
+        if (q.arc)
+            out.arcTo(e, {q.center.x, q.center.y}, q.cw);
+        else
+            out.lineTo(e);
+    }
+    if (closed)
+        out.close();
+    return out;
+}
+
+Path2D fromCamClip(const camclip::Path& p)   // closed loops end at start
+{
+    Path2D out;
+    out.start = {p.v[0].p.x, p.v[0].p.y};
+    for (std::size_t s = 0; s < p.segmentCount(); ++s) {
+        const camclip::Point e = p.end(s);
+        camclip::ArcInfo a;
+        if (camclip::arcOf(p, s, a))
+            out.prims.push_back({true, {e.x, e.y}, {a.centre.x, a.centre.y}, a.sweep < 0});
+        else
+            out.prims.push_back({false, {e.x, e.y}, {}, false});
+    }
+    return out;
+}
+\end{lstlisting}
+
+\code{ArcInfo::sweep} is signed: counterclockwise is positive. Thus \code{a.sweep < 0} is the \code{cw} flag.
+\code{arcOf} gives the center form of one segment; both ends are at the same distance from the center to the last
+place of the coordinates (G2).
+
+\subsection{A Lathe Profile}
+
+A lathe program works in the half-section with $x = z$ and $y = r$. The \code{cw} flag of a segment in that frame
+goes to \code{arcTo} without change. The tag keeps the ids of the source element of each segment, so that a note of
+the planner can name it.
+
+\begin{lstlisting}
+struct Segment { bool arc; Vec a, b; Circle c; bool cw; int element, joint; };
+
+camclip::Path toCamClip(const std::vector<Segment>& segs, bool closed)
+{
+    camclip::Path out;
+    if (segs.empty())
+        return out;
+    out.moveTo({segs[0].a.z, segs[0].a.r});
+    for (const Segment& s : segs) {
+        camclip::Tag t;
+        t.path = s.joint;
+        t.seg  = s.element;
+        if (s.arc)
+            out.arcTo({s.b.z, s.b.r}, {s.c.c.z, s.c.c.r}, s.cw, t);
+        else
+            out.lineTo({s.b.z, s.b.r}, t);
+    }
+    if (closed)
+        out.close();
+    return out;
+}
+\end{lstlisting}
+
+\begin{note}
+\code{sourceCoverage} needs \code{Tag::seg} to index the segments of the source path. If you need coverage, make the
+source with \code{stamped(path, pathId)} and keep the element number in \code{Tag::user}. The library copies
+\code{path}, \code{seg}, and \code{user} to each derived piece and never changes them.
+\end{note}
+
+% =====================================================================================================================
+\section{The Call Map}\label{sec:ch08-map}
+
+Table~\ref{tab:ch08-map} gives each Clipper2 call that a CAM program makes, with the work on Clipper2 data that goes
+with it, and its CamClip replacement.
+
+\begingroup
+\footnotesize
+\setlength{\LTpre}{6pt}\setlength{\LTpost}{6pt}
+\begin{longtable}{@{}P{6.2cm}P{7.6cm}@{}}
+\caption{Clipper2 calls and their replacements}\label{tab:ch08-map}\\
+\toprule
+\textbf{Clipper2} & \textbf{CamClip, and what changes for the caller} \\
+\midrule
+\endfirsthead
+\multicolumn{2}{@{}l}{\footnotesize\itshape Table~\ref{tab:ch08-map}, continued}\\
+\toprule
+\textbf{Clipper2} & \textbf{CamClip, and what changes for the caller} \\
+\midrule
+\endhead
+\midrule
+\multicolumn{2}{r@{}}{\footnotesize\itshape Continued on next page}\\
+\endfoot
+\bottomrule
+\endlastfoot
+\code{InflatePaths} round, \code{EndType::Polygon}, of a flattened, thinned and reoriented contour, with a margin
+  added to \code{delta} & \code{offset(makeRegion(stamped(contour, k)), $\pm$d)}. No flattening, no thinning, no
+  margin, no arc tolerance, no refit. \\
+A special case that offsets a circle as a circle & Not needed. A circle offsets to a circle; \code{isCircle}
+  recognizes the result. \\
+A cache of \code{InflatePaths} results & \code{offset}; the cache can go. \\
+\code{InflatePaths} with a negative \code{delta}, then a test that keeps a shrunk loop only if sample points lie
+  \code{delta - tol} from the contour; or the rings offset as closed lines (\code{EndType::Joined}) and subtracted &
+  \code{offset(region, -d)}: an over-shrink is empty (G8). \\
+\code{InflatePaths} with \code{EndType::Round} on an open path & \code{offsetOpen(path, d)}. \\
+\code{InflatePaths(-dWall)}, then each ring \code{InflatePaths(-step)} from the ring before &
+  \code{offsetRings(region, dWall, step)}. Each ring is computed from the region, so the error does not grow ring by
+  ring. \\
+\code{Union}, \code{Difference}, \code{Intersect} with \code{FillRule::NonZero} and a precision & \code{unite},
+  \code{subtract}, \code{intersect}; \code{unite(std::vector<Region>)} for many operands. No precision. Shared edges
+  need no special case. \\
+Drop rings with $\abs{\code{Area}} < \code{tol}^2$ after a call & Not needed (G12); \code{dropSmall} if a larger
+  limit is wanted. \\
+\code{Area} for the emptiness and the orientation of an outline & \code{makeRegion}; then \code{Region::empty()},
+  \code{Region::area()}, \code{isCounterClockwise}, \code{orientedCounterClockwise}. \\
+\code{Area(paths)} of a region & \code{Region::area()}: net of holes, exact with arcs. \\
+The ring of largest $\abs{\code{Area}}$; rings skipped by the sign of their area & \code{Contour::area},
+  \code{Region::outerContours}, \code{Region::component}; \code{Contour::isHole()}. \\
+\code{TranslatePaths} & \code{translated(region, dx, dy)}. \\
+Swap or negate the coordinates of each point & \code{transformed(region, Transform::swapXY())},
+  \code{transformed(region, Transform::mirrorX())}. A mirror reverses each loop, so the region invariants hold. \\
+The box of the vertices of the polygons & \code{Region::bounds()}: exact, arc extremes included. \\
+\code{ClipperD} with an open line as subject, to find where a level crosses the material &
+  \code{levelIntervalsY(region, level, minLength)} or \code{levelIntervalsX}: exact line-arc ends. \\
+\code{PointInPolygon} per ring, with a rule for \code{IsOn} & \code{locate(region, p, tol)} or
+  \code{Locator(region).locate(p, tol)}, once for the whole region. \\
+\code{PointInPolygon} of sample points of a feature, to test whether it lies in a pocket & \code{!avoids(feature,
+  pocket)}: exact, no samples. \\
+Point-to-segment distance on \code{PointD} & \code{distance(path, p)}; \code{Locator::nearest}. \\
+Arcs of a tool shape as chords & 3 to 6 true segments through \code{Path::arcTo}, then \code{makeRegion}. \\
+\code{TranslatePaths}, \code{MinkowskiSum} and \code{Union} for the area a tool sweeps & \code{sweep(shape, path)},
+  with the move as one true segment. \\
+\code{Area} of \code{Intersect(swept, part)} against a small number, after shrinking the part by \code{tol} &
+  \code{overlaps(swept, part, 1e-7)}; \code{intersectionArea}. \\
+\code{stock = Difference(stock, swept)} for each move & \code{subtract}, with the fast path for the parts of the
+  stock that the cut does not reach. \\
+\code{Area(InflatePaths(stock, -t/2))} to test the thickness of the stock & \code{isThickerThan},
+  \code{erodedArea}. \\
+\code{Area} of a ring against the area of its hull & \code{isConvex}. \\
+\code{SimplifyPath} or \code{SimplifyPaths} of tool shapes and stock for display & Not needed for regions from true
+  segments; \code{simplify(region, tol)} for input that arrives as a polygon. \\
+Ramer--Douglas--Peucker on a ring before each offset & Not needed before an offset. For output,
+  \code{simplify(path, tol, keepOff)}. \\
+\end{longtable}
+\endgroup
+\src{include/camclip}
+
+A program often has its own code that works around Clipper2 or repeats a query that CamClip has.
+Table~\ref{tab:ch08-own} gives the usual items.
+
+\begin{table}[htbp]
+\caption{Program code that a CamClip call replaces}\label{tab:ch08-own}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}P{6.2cm}L@{}}
+\toprule
+\textbf{Program code} & \textbf{CamClip} \\
+\midrule
+A proximity grid that finds which contours a result runs near & a scan of the tags of each result loop;
+  \code{Locator::pathsWithin} where a distance is meant \\
+Coverage samples along a contour & \code{sourceCoverage} \\
+A lead-in tested at sample points & \code{Locator::avoids(leadPath)} on the grown material \\
+Its own exact distance and nearest point & \code{distance}, \code{nearest} \\
+Its own exact bounds of lines and arcs & \code{bounds} \\
+Recognizing a circle given as two half arcs & \code{isCircle} \\
+Starting a loop at the middle of its longest line & \code{longestSegment}, \code{rotateStart(path, seg, 0.5)} \\
+A corner blend of a general shape & \code{offset(offset(R, -(a + blend)), +blend)} \\
+Nesting decided by a majority vote of sample points & \code{nest} \\
+A sampled area; an even-odd ray cast & \code{area}, \code{windingNumber} \\
+Dropping flat arcs and short segments on import & \code{tidy} \\
+A one-sided offset of a profile that trims each segment against its neighbors only & \code{offsetSide}, which
+  removes the self-intersections of the whole chain; the tags in \code{SideOffset::dropped} name the parts too small
+  to follow \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip}
+\end{table}
+
+% =====================================================================================================================
+\section{Worked Example: A Pocket with Islands}\label{sec:ch08-pocket}
+
+\begin{note}
+The example uses the default \code{safeSide}. Section~\ref{sec:ch01-open} gives the open items of the offsets and
+the booleans.
+\end{note}
+
+A pocket of any shape with islands is cut on tool-center loops. The material region is the outline less the
+islands. The loops are offsets of that region: the first at the wall distance (tool radius $R$ plus finish
+allowance $f_s$), then each \code{step} farther in.
+
+\subsection{With Clipper2}
+
+\begin{lstlisting}
+// The outline and the islands arrive flattened at tol.
+const PathsD region = islands.empty() ? outline
+                    : Difference(outline, islands, FillRule::NonZero, prec);
+if (region.empty()) { /* nothing to cut */ }
+
+std::vector<std::vector<PathD>> sets;
+PathsD cur = InflatePaths(region, -(R + fs), JoinType::Round, EndType::Polygon,
+                          2.0, prec, tol);
+while (!cur.empty() && sets.size() < 2000) {
+    std::vector<PathD> set;
+    for (PathD p : cur)
+        if (p.size() >= 3 && std::abs(Area(p)) > tol * tol) {
+            if (!climb)
+                std::reverse(p.begin(), p.end());
+            set.push_back(p);
+        }
+    if (set.empty())
+        break;
+    sets.push_back(set);
+    cur = InflatePaths(cur, -step, JoinType::Round, EndType::Polygon,
+                       2.0, prec, tol);              // from the ring before
+}
+\end{lstlisting}
+
+The source is flattened at \code{tol}, the joins are made at \code{tol}, and each ring inherits the chord and
+rounding error of the ring before. Each output loop is a polygon of straight moves.
+
+\subsection{With CamClip}
+
+\begin{lstlisting}
+// The outline and the islands as true segments.
+using namespace camclip;
+Paths outlinePaths = { toCamClip(outline, true) };
+Paths islandPaths;
+islandPaths.push_back(circle({cx, cy}, d / 2));                 // a round island
+islandPaths.push_back(roundedRect({cx2, cy2}, l / 2, w / 2, r)); // a rectangular island
+
+Region material = subtract(makeRegion(outlinePaths), makeRegion(islandPaths));
+if (material.empty()) { /* nothing to cut */ }
+
+std::vector<Region> rough = offsetRings(material, R + fs, step);   // maxCount 2000
+
+std::vector<std::vector<Path>> sets;
+for (const Region& ring : rough) {
+    std::vector<Path> set;
+    for (const Contour& c : ring.contours())
+        set.push_back(climb ? c.path : reversed(c.path));
+    sets.push_back(set);
+}
+\end{lstlisting}
+
+What changes:
+\begin{itemize}
+  \item The outline and the islands keep their arcs. A round island is two half arcs, not a polygon.
+  \item There is no \code{prec}, no arc tolerance, and no area filter.
+  \item Ring $k$ is the offset of the material region by $R + f_s + k\cdot\text{step}$, computed from the region,
+    not from ring $k-1$. Each ring has the bound of one operation.
+  \item Each wall loop is never closer than $R + f_s$ to the material and at most $6\tol$ farther (G4, G5). Each
+    loop is made of lines and arcs. The arcs go to the G-code writer as arcs.
+  \item Outer loops are counterclockwise and loops around islands clockwise, as with Clipper2. For conventional
+    milling, \code{reversed} reverses each loop.
+  \item Each loop starts at its smallest vertex. To start at the middle of the longest line, call
+    \code{rotateStart(path, longestSegment(path), 0.5)}.
+\end{itemize}
+
+\begin{note}
+The finish pass is the same call with \code{R} in place of \code{R + fs}: \code{offsetRings(material, R, step)}. A
+pocket drawn from corner points needs no area test and no reversal: build the outline with
+\code{polyline(points, true)}, or with \code{Path::lineTo} and \code{Path::arcTo} for rounded corners, and give it to
+\code{makeRegion}, which takes any corner order.
+\end{note}
+
+% =====================================================================================================================
+\section{Worked Example: A Lathe Roughing Region}\label{sec:ch08-lathe}
+
+\begin{note}
+The example uses the default \code{safeSide}. Section~\ref{sec:ch01-open} gives the open items of the offsets and
+the booleans.
+\end{note}
+
+A lathe program roughs a profile in the half-section $(z, r)$. It grows the part by the nose radius, moves it by
+the finish allowance, and subtracts it from the grown blank. The result is the region of the nose center that removes
+stock. It then cuts the region with horizontal levels, in a $(u, v)$ frame that depends on the kind of roughing:
+$(z, r)$ for turning, $(r, z)$ for facing, $(z, -r)$ for boring.
+
+\subsection{With Clipper2}
+
+\begin{lstlisting}
+// part: the profile flattened at a chord tolerance.
+double dr = (boring ? -1.0 : 1.0) * allowX / 2.0;
+PathsD B = TranslatePaths(inflate(part, noseR), allowZ, dr);
+PathsD grown = inflate(blank, noseR);
+PathsD C = Difference(grown, B, FillRule::NonZero, prec);
+Box bb = vertexBox(C);                        // box of the vertices
+if (bb.empty) return moves;
+C = Intersect(C, window(bb), FillRule::NonZero, prec);
+PathsD U = toUV(kind, C);                     // swap or negate each point
+...
+for (double v : levels) {
+    auto iv = levelIntervals(U, v);           // ClipperD, open subject
+    for (auto [hi, lo] : iv) {                // right to left
+        Vec past = fromUV(kind, {hi + 0.05, v});
+        bool open = true, beyond = /* past the region's limits */;
+        if (!beyond)
+            for (const PathD& rg : grown)
+                if (PointInPolygon(PointD(past.z, past.r), rg) != PointInPolygonResult::IsOutside)
+                    open = false;
+        ...
+\end{lstlisting}
+
+\subsection{With CamClip}
+
+\begin{lstlisting}
+// part and blank are Regions: makeRegion(toCamClip(segs, true)), makeRegion(rect(...)).
+using namespace camclip;
+const double dr = (boring ? -1.0 : 1.0) * allowX / 2.0;
+Region B     = translated(offset(part, noseR), allowZ, dr);
+Region grown = offset(blank, noseR);
+Region C     = subtract(grown, B);
+Box bb = C.bounds();                          // exact, arc extremes included
+if (bb.empty()) return moves;
+C = intersect(C, makeRegion(rect(bb.xmin - 1.0, bb.ymin - 1.0, bb.xmax + 1.0, bb.ymax + 1.0)));
+Region U = facing ? transformed(C, Transform::swapXY())    // (r, z)
+         : boring ? transformed(C, Transform::mirrorX())   // (z, -r)
+         : C;
+...
+for (double v : levels) {
+    std::vector<Interval> iv = levelIntervalsY(U, v, 0.01);   // ascending
+    for (auto it = iv.rbegin(); it != iv.rend(); ++it) {        // right to left
+        double hi = it->hi, lo = it->lo;
+        Vec past = fromUV(kind, {hi + 0.05, v});
+        bool beyond = /* past the region's limits */;
+        bool open = beyond ||
+                    locate(grown, {past.z, past.r}, grown.tolerance()) == Location::Outside;
+        ...
+\end{lstlisting}
+
+What changes:
+\begin{itemize}
+  \item The part is not flattened. Its arcs stay arcs through \code{offset}, \code{translated}, and
+    \code{subtract}. The level ends on an arc are exact line-arc intersections.
+  \item A shrink is \code{offset} with a negative \code{delta}; it needs no band of closed-line offsets.
+  \item The window uses CamClip \code{rect(xmin, ymin, xmax, ymax)}.
+  \item \code{transformed} with a mirror reverses each loop, so the region invariants hold in the $(u, v)$ frame.
+  \item \code{levelIntervalsY} drops the intervals shorter than \code{minLength}.
+  \item The ``open'' test asks the whole grown blank once, in doubles, with \code{tol} equal to the tolerance of the
+    operation that made it, not each ring with \code{PointInPolygon}.
+  \item A test of a point above a floor becomes \code{locate(U, above, U.tolerance()) == Location::Inside}. It asks
+    the region, not one ring. For an edge of a hole the two answers can differ: decide which one the program means.
+\end{itemize}
+
+A simulation of the cut changes in the same way:
+
+\begin{lstlisting}
+// One move as one true segment; no chords, no shrink of the part by tol.
+Path move;
+move.moveTo({pos.z, pos.r});
+if (m.kind == Move::Arc)
+    move.arcTo({m.to.z, m.to.r}, {m.centre.z, m.centre.r}, m.cw);
+else
+    move.lineTo({m.to.z, m.to.r});
+Region swept = sweep(tool, move);
+if (overlaps(swept, part, 1e-7))  { /* gouge */ }
+if (m.kind == Move::Rapid) {
+    if (overlaps(swept, stock, 1e-7)) { /* rapid through stock */ }
+} else
+    stock = subtract(stock, swept);
+\end{lstlisting}
+
+If \code{subtract} reaches its fallback, it returns the stock unchanged. The stock then keeps its material, and a
+later check finds it. If \code{overlaps} reaches its fallback, it returns \code{true}: it reports a collision; it
+does not hide one.
+
+% =====================================================================================================================
+\section{How to Change a Program}\label{sec:ch08-procedure}
+
+\begin{procedure}{Move a program from Clipper2 to CamClip}
+\begin{enumerate}
+  \item Add the conversions of section~\ref{sec:ch08-types} at the boundary of the geometry code.
+  \item Change the calls of one function at a time. Start with the queries: \code{locate},
+    \code{Locator}, \code{levelIntervalsY}, \code{bounds}, \code{area}, \code{nest}.
+  \item Remove the flattening before each changed call.
+  \item Remove the margins, the arc tolerances, the precision arguments, the orientation fixes, and the area
+    filters of table~\ref{tab:ch08-rules} from each changed call.
+  \item Keep the G-code rounding step of the program. It is the one allowance that stays.
+  \item Run the tests of the program. A test that accepted a wall up to \code{tol} proud can now get a wall
+    nearer to the asked distance; make the test bound tighter only after you read the new result.
+  \item Remove Clipper2 from the build only after the last call has changed.
+\end{enumerate}
+\end{procedure}
+
+The tests of the program are the check of its migration.

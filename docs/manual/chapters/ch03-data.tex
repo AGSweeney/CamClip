@@ -1,0 +1,824 @@
+\chapter{Paths, Contours, and Regions}\label{ch:data}
+
+This chapter gives the data model of CamClip. It starts with the point and the box. Then it gives the bulge form
+of a segment, the path, and the rules that put a path into its normal form. It then gives the tag that each segment
+carries, and the region: a tree of closed loops with fixed orientations. The last section tells you how a region is
+made.
+
+All types are in the namespace \code{camclip}. The header \file{include/camclip/types.h} declares points, vertices,
+paths, tags, and transforms. The header \file{include/camclip/region.h} declares contours and regions. The header
+\file{include/camclip/polyline.h} declares the conversions between paths and polylines.
+
+\begin{table}[htbp]
+\centering
+\caption{The types of the data model}\label{tab:ch03-types}
+\begin{tabularx}{\linewidth}{@{}P{0.17\linewidth}P{0.15\linewidth}L@{}}
+\toprule
+\textbf{Type} & \textbf{Header} & \textbf{What it holds} \\
+\midrule
+\code{Point} & \file{types.h} & Two doubles, \code{x} and \code{y}. \\
+\code{Box} & \file{types.h} & \code{xmin}, \code{ymin}, \code{xmax}, \code{ymax}. Empty when a maximum is less than its
+  minimum. \\
+\code{Interval} & \file{types.h} & \code{lo} and \code{hi}: a range of arc length or of a coordinate. \\
+\code{Tag} & \file{types.h} & The provenance of a segment: \code{path}, \code{seg}, \code{user}, \code{kind},
+  \code{flags} (16 bytes). \\
+\code{Vertex} & \file{types.h} & The start point of a segment, its bulge, and its tag. \\
+\code{Path} & \file{types.h} & A sequence of vertices and the flag \code{closed}. \\
+\code{ArcInfo} & \file{types.h} & An arc in centre form: start, end, centre, radius, start angle, sweep. \\
+\code{Transform} & \file{types.h} & A similarity transform, with an optional mirror. \\
+\code{Contour} & \file{region.h} & One loop of a region, with its parent, depth, bounds, and area. \\
+\code{Region} & \file{region.h} & A normalized tree of contours, with the status and tolerance of the operation that
+  made it. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}, \file{include/camclip/region.h}}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Points and Boxes}\label{sec:ch03-points}
+
+A \code{Point} is two doubles, \code{x} and \code{y}. CamClip has no unit. All lengths are in the unit of your
+coordinates: millimeters or inches. The tolerance of chapter~\ref{ch:tolerance} scales with the size of the work, so
+one program can use either unit.
+
+A \code{Box} holds \code{xmin}, \code{ymin}, \code{xmax}, and \code{ymax}. The default box is empty: its
+\code{xmax} is $-1$ and its \code{xmin} is $0$. The function \code{Box::empty()} is true when
+$\code{xmax} < \code{xmin}$ or $\code{ymax} < \code{ymin}$. A box of one point is not empty. The bounds that CamClip
+calculates include the extremes of each arc, not only its end points.
+
+An \code{Interval} holds \code{lo} and \code{hi}. The clip functions use it for the parts of a line inside a region
+(chapter~\ref{ch:clip}).
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Bulge Form of a Segment}\label{sec:ch03-bulge}
+
+A path is a sequence of vertices. Vertex $i$ holds three items:
+\begin{itemize}
+  \item the start point of segment $i$, \code{v[i].p};
+  \item the shape of segment $i$, as a bulge, \code{v[i].bulge};
+  \item the tag of segment $i$, \code{v[i].tag}.
+\end{itemize}
+
+Segment $i$ goes from \code{v[i]} to \code{v[i+1]}. In a closed path, the last segment goes from \code{v[n-1]} to
+\code{v[0]}. In an open path, CamClip ignores the bulge and the tag of the last vertex.
+
+\subsection{The bulge}
+
+The bulge $\bulge$ of a segment is
+\begin{equation}\label{eq:ch03-bulge}
+  \bulge = \tan\frac{\sweepang}{4},
+\end{equation}
+where $\sweepang$ is the signed sweep angle of the arc. A line has $\bulge = 0$. An arc that turns counter-clockwise
+has $\bulge > 0$. An arc that turns clockwise has $\bulge < 0$. Thus the sign of the bulge gives the direction of
+the arc. The sweep comes back from the bulge as $\sweepang = 4 \arctan \bulge$.
+
+Let $c$ be the length of the chord and $s$ the signed sagitta: the height of the arc over the middle of its chord.
+Then the bulge is also
+\begin{equation}\label{eq:ch03-bulge-sagitta}
+  \bulge = \frac{2 s}{c}.
+\end{equation}
+Figure~\ref{fig:ch03-bulge} shows why. The line from the start point to the apex of the arc makes the angle
+$\sweepang/4$ with the chord: it is an inscribed angle on the arc from the apex to the end, which subtends the
+angle $\sweepang/2$ at the centre. The tangent of that angle is the sagitta over the half chord.
+
+The radius and the centre come from the chord and the bulge:
+\begin{align}
+  r &= \frac{c\,(1 + \bulge^2)}{4 \abs{\bulge}}, \label{eq:ch03-radius} \\
+  \vect{c}_\mathrm{arc} &= \vect{m} + \vect{n}\,\frac{c\,(1 - \bulge^2)}{4 \bulge}, \label{eq:ch03-centre}
+\end{align}
+where $\vect{m}$ is the middle of the chord and $\vect{n}$ is the unit left normal of the chord (the chord turned a
+quarter turn counter-clockwise). For $\bulge > 0$ with $\abs{\bulge} < 1$ the centre is on the left of the chord
+and the arc bulges to the right. For $\abs{\bulge} = 1$ the centre is the middle of the chord: the arc is a half
+turn. For $\abs{\bulge} > 1$ the arc is more than a half turn.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.25,font=\small]
+  % Chord from A = (2, 0) to B = (-2, 0), sweep 120 degrees counter-clockwise: b = tan 30 deg = 0.57735,
+  % c = 4, s = b c / 2 = 1.1547, r = c (1 + b^2) / (4 b) = 2.3094, centre O = m + n c (1 - b^2) / (4 b) with the
+  % left normal n = (0, -1) of the chord direction (-1, 0): O = (0, -1.1547). A is at 30 deg and B at 150 deg
+  % about O. The line A -> apex leaves A at 150 deg; the chord at 180 deg: the angle between them is 30 deg,
+  % theta / 4.
+  \def\r{2.3094}
+  \coordinate (A) at (2,0);
+  \coordinate (B) at (-2,0);
+  \coordinate (M) at (0,0);
+  \coordinate (O) at (0,-1.1547);
+  \coordinate (P) at (0,1.1547);
+  % radii and the sweep angle at the centre
+  \draw[constr] (O) -- (A) node[midway,below right=-1pt] {$r$};
+  \draw[constr] (O) -- (B);
+  \draw[constr] (O) -- (M);
+  \draw[construct,line width=0.5pt] ($(O)+(30:0.55)$) arc[start angle=30,end angle=150,radius=0.55];
+  \node[construct] at ($(O)+(90:0.78)$) {$\sweepang$};
+  % chord
+  \draw[construct,line width=0.6pt] (A) -- (B);
+  \node[construct,below] at (1.05,0) {$c$};
+  % line from the start to the apex, and the angle theta / 4 at the start
+  \draw[constr] (A) -- (P);
+  \draw[construct,line width=0.5pt] ($(A)+(150:1.05)$) arc[start angle=150,end angle=180,radius=1.05];
+  \node[construct] at ($(A)+(165:1.38)$) {$\sweepang/4$};
+  % sagitta
+  \draw[dim] (M) -- (P);
+  \node[construct,right] at (0,0.62) {$s$};
+  % tangent at the start: perpendicular to O -> A, in the direction of travel
+  \draw[construct,line width=0.6pt,-{Stealth[length=1.8mm]}] (A) -- ++(120:1.0)
+    node[above right=-2pt] {tangent};
+  % the arc itself, counter-clockwise from A to B
+  \draw[offsetpath,dirmark=0.3] (A) arc[start angle=30,end angle=150,radius=\r];
+  % left normal of the chord at its middle
+  \draw[regionline,line width=0.8pt,-{Stealth[length=1.6mm]}] (-1.1,0) -- ++(0,-0.4);
+  \node[regionline,left] at (-1.1,-0.22) {$\vect{n}$};
+  % points
+  \node[vtx] at (A) {};
+  \node[vtx] at (B) {};
+  \node[vtx,fill=construct] at (O) {};
+  \node[vtx,fill=construct] at (M) {};
+  \node[vtx,fill=offsetline] at (P) {};
+  \node[right] at (A) {$\vect{p}_i$ (start, \code{v[i].p})};
+  \node[left] at (B) {$\vect{p}_{i+1}$ (end)};
+  \node[below=1pt] at (O) {centre};
+  \node[above] at (P) {apex};
+  \node[construct,anchor=south east] at (-0.05,0.02) {$\vect{m}$};
+\end{tikzpicture}
+\caption{The bulge form of one arc. The arc turns counter-clockwise by $\sweepang = 120^\circ$ from
+$\vect{p}_i$ to $\vect{p}_{i+1}$, so $\bulge = \tan 30^\circ > 0$. The sagitta is $s = \bulge c / 2$, the radius
+follows from equation~\eqref{eq:ch03-radius}, and the centre lies on the left normal $\vect{n}$ of the chord at the
+distance $c(1-\bulge^2)/(4\bulge)$ from the middle $\vect{m}$.}\label{fig:ch03-bulge}
+\end{figure}
+
+Table~\ref{tab:ch03-bulges} gives some bulge values.
+
+\begin{table}[htbp]
+\centering
+\caption{Bulge values}\label{tab:ch03-bulges}
+\begin{tabularx}{\linewidth}{@{}P{0.24\linewidth}P{0.18\linewidth}L@{}}
+\toprule
+\textbf{Bulge} & \textbf{Sweep} & \textbf{Segment} \\
+\midrule
+$0$ & $0$ & A line. \\
+$\pm\tan(\pi/8) \approx \pm 0.41421356$ & $\pm 90^\circ$ & A quarter arc. \code{roundedRect} uses this value for
+  its corners. \\
+$\pm 1$ & $\pm 180^\circ$ & A half arc. The centre is the middle of the chord. \code{circle} uses two of these. \\
+$\abs{\bulge} > 1$ & over $180^\circ$ & An arc over a half turn. \code{Path::arcTo} can store one. Normalization
+  splits it into two equal arcs (section~\ref{sec:ch03-normal}). \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/core/path.cpp} (\code{roundedRect}, \code{circle})}
+\end{table}
+
+\subsection{Why CamClip uses the bulge form}
+
+CAM programs often store an arc as its end, its centre, and its direction. CamClip stores the bulge for three
+reasons:
+\begin{enumerate}
+  \item The bulge form has exactly the five degrees of freedom of an arc. The centre form has seven numbers. After a
+    round trip through G-code with six decimals, the two end radii of a centre-form arc are different by about
+    \num{1e-6}, and each consumer must have a rule for that.
+  \item The two ends of a bulge arc are at the same distance from the derived centre, by construction. A
+    controller that checks arcs needs this property.
+  \item A path is closed by construction. Two neighbor segments share one vertex, not two copies of one point.
+\end{enumerate}
+
+The bulge is a ratio of two lengths of one arc. A similarity transform does not change it. A mirror changes its
+sign. Thus an arc stays an arc under every transform of section~\ref{sec:ch03-shapes}, exactly.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Building Paths}\label{sec:ch03-build}
+
+The struct \code{Path} holds the vector \code{v} of vertices and the flag \code{closed}. Its builders return
+\code{*this}, so you can chain them. The tag argument of a builder is the tag of the segment that the builder adds.
+
+\begin{table}[htbp]
+\centering
+\caption{Members of \code{Path}}\label{tab:ch03-path}
+\begin{tabularx}{\linewidth}{@{}P{0.42\linewidth}L@{}}
+\toprule
+\textbf{Member} & \textbf{Function} \\
+\midrule
+\code{empty()} & True if the path has no vertex. \\
+\code{segmentCount()} & \code{v.size()} if closed, else \code{v.size() - 1}. \\
+\code{isArc(seg)} & True if the bulge of segment \code{seg} is not 0. \\
+\code{start(seg)}, \code{end(seg)} & The end points of segment \code{seg}. \\
+\code{tag(seg)} & The tag of segment \code{seg}. \\
+\code{moveTo(p)} & Clears the path and starts it again at \code{p}. \\
+\code{lineTo(end, tag)} & Adds a line. \\
+\code{bulgeTo(end, bulge, tag)} & Adds a segment with the given bulge. \\
+\code{arcTo(end, centre, clockwise, tag, mismatch)} & Adds an arc given in centre form. \\
+\code{close()} & Sets \code{closed} and removes a last point that is equal to the first. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}, \file{src/core/path.cpp}}
+\end{table}
+
+On an empty path, \code{lineTo}, \code{bulgeTo}, and \code{arcTo} set the start point and add no segment. The
+builder sets the bulge and the tag on the last vertex, which becomes the start of the new segment, and then adds the
+end point as a new vertex.
+
+The example makes a closed outline of 40 by 20 with a half-circle end. The end is a G3 move (counter-clockwise).
+\begin{lstlisting}
+using namespace camclip;
+
+Path slot;
+slot.moveTo({0, 0})
+    .lineTo({40, 0})
+    .arcTo({40, 20}, {40, 10}, /*clockwise=*/false)   // G3 X40 Y20 I0 J10
+    .lineTo({0, 20})
+    .close();
+// slot.segmentCount() == 4; segment 1 is a half turn (bulge +1)
+\end{lstlisting}
+
+\subsection{The centre form: \code{arcTo}}\label{sec:ch03-arcto}
+
+The function \code{Path::arcTo(end, centre, clockwise, tag, mismatch)} adds an arc that you give by its end, its
+centre, and its direction. This is the form of G2 and G3 blocks, of DXF, and of the arc types of most CAM
+programs. The given values are often not consistent: after rounding, the start and the end are
+not at the same distance from the centre. CamClip applies one rule:
+\begin{enumerate}
+  \item It keeps the end point as given.
+  \item It sets the radius to the mean of the two distances from the centre.
+  \item It takes the side of the chord on which the centre lies from the given centre.
+  \item It takes the direction from \code{clockwise}.
+\end{enumerate}
+If you give \code{mismatch}, it receives $\bigl|\,\norm{\vect{p}_\mathrm{start} - \vect{c}} -
+\norm{\vect{p}_\mathrm{end} - \vect{c}}\,\bigr|$. Use this value to refuse bad input. CamClip does not refuse it.
+
+\begin{lstlisting}
+double mismatch = 0.0;
+path.arcTo(end, centre, clockwise, Tag(), &mismatch);
+if (mismatch > maxRadiusError)   // the limit of your controller or of your reader
+    return Error::BadArc;
+\end{lstlisting}
+
+The rule is calculated in the frame of the chord, in a form that does not subtract nearly equal numbers. Two cases
+have a defined result:
+\begin{itemize}
+  \item A centre on an end point (the G-code case \code{I0 J0}) gives the radius $c/2$: a half turn, with bulge
+    $+1$ or $-1$.
+  \item A centre very far from the chord gives the arc from the two centre distances directly. The result is finite
+    for each finite input.
+\end{itemize}
+
+\begin{note}
+\code{arcTo} with an end equal to the current point makes a full circle about the centre. It adds two half arcs: the
+first goes to the point opposite the current point, and the second comes back. If the centre is the current point,
+\code{arcTo} adds nothing. An arc over a half turn is stored as one segment with $\abs{\bulge} > 1$. Normalization
+splits it (section~\ref{sec:ch03-normal}).
+\end{note}
+
+\subsection{Back to the centre form: \code{arcOf}}
+
+The function \code{arcOf(path, seg, out)} fills an \code{ArcInfo} for segment \code{seg}. It returns false for a
+line, for a segment of no length, and for an index out of range. \code{ArcInfo} holds \code{start}, \code{end},
+\code{centre}, \code{radius}, \code{startAngle}, and \code{sweep}. Angles are in radians. The sweep is signed
+(counter-clockwise is positive) and $\abs{\code{sweep}} \le 2\pi$.
+
+\begin{lstlisting}
+ArcInfo a;
+for (std::size_t i = 0; i < path.segmentCount(); ++i) {
+    if (arcOf(path, i, a))
+        writeArc(a.end, a.centre, a.sweep < 0);       // G2 if clockwise, else G3
+    else
+        writeLine(path.end(i));
+}
+\end{lstlisting}
+
+The two ends of an arc from \code{arcOf} are at the same distance from \code{centre} to within
+$2\,\mathrm{ulp}(r) + 4\,\mathrm{ulp}(x)$, where $x$ is the largest coordinate of the two ends and the centre
+(guarantee G2). The centre is a pair of doubles, so it cannot lie exactly on
+the bisector of the two stored ends. The library itself does not use the centre: it keeps each curve in the
+curvature form of section~\ref{sec:ch04-sd}.
+
+\begin{table}[htbp]
+\centering
+\caption{G2 as measured by \tname{t_path}}\label{tab:ch03-g2}
+\begin{tabularx}{\linewidth}{@{}LP{0.27\linewidth}P{0.18\linewidth}P{0.12\linewidth}@{}}
+\toprule
+\textbf{Case} & \textbf{Bound} & \textbf{Worst} & \textbf{Arcs} \\
+\midrule
+Chord middle at the origin & $2\,\mathrm{ulp}(r)$ & 0.73 ulp of $r$ & \num{133367} \\
+Anywhere, bulges from \num{1e-6} to 21, up to 3000 chords from the origin & $2\,\mathrm{ulp}(r) +
+  4\,\mathrm{ulp}(x)$ & 0.66 of the bound & \num{474320} \\
+\bottomrule
+\end{tabularx}
+\src{\code{t\_path}; \file{docs/guarantees.md}}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Full Circles}\label{sec:ch03-circles}
+
+A full circle is two half arcs: two vertices, each with bulge $+1$ (counter-clockwise) or $-1$ (clockwise). The
+function \code{circle(centre, radius, tag)} makes one. It starts at the leftmost point, turns counter-clockwise, and
+gives both halves the same tag. A radius that is not positive gives an empty path.
+
+When a region stores a full circle, the two halves meet at the leftmost and the rightmost points of the circle, and
+the loop starts at the leftmost point. If the halves of a circle with two equal tags meet at other points, the region
+moves them there. There is one exception. If another loop of the region has one of the two
+vertices of the circle as a vertex, the circle keeps its two vertices and starts at the smaller one. That vertex is
+where the other loop touches the circle, and a split at other points would remove it and could make the loops cross
+(invariant I1). In the bulge form, a segment whose end is its start has no circle: its radius is
+$0 \cdot (1 + \bulge^2) / (4\abs{\bulge})$. Normalization removes it like any segment of no length. Only
+\code{arcTo}, which knows the centre, makes a full circle from an end equal to the start.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Shapes and Transforms}\label{sec:ch03-shapes}
+
+\subsection{Shapes}
+
+Table~\ref{tab:ch03-shapes} gives the functions that make shapes. All closed shapes turn counter-clockwise.
+
+\begin{table}[htbp]
+\centering
+\caption{Shape functions}\label{tab:ch03-shapes}
+\begin{tabularx}{\linewidth}{@{}P{0.43\linewidth}L@{}}
+\toprule
+\textbf{Function} & \textbf{Result} \\
+\midrule
+\code{circle(centre, radius, tag)} & Two half arcs, from the leftmost point. \\
+\code{rect(xmin, ymin, xmax, ymax)} & Four lines, from $(\code{xmin}, \code{ymin})$. \\
+\code{roundedRect(centre, halfX, halfY, cornerRadius, rotation)} & Lines and four quarter arcs. The corner radius is
+  limited to \code{halfX} and \code{halfY}. A side with no line has no vertex for the line. \\
+\code{polyline(points, closed)} & Lines through the points. If \code{closed}, \code{close()} removes a last point
+  that is equal to the first. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}, \file{src/core/path.cpp}}
+\end{table}
+
+\subsection{Transforms}
+
+A \code{Transform} is a similarity: $\vect{p} \mapsto s\,R\,\vect{p} + \vect{t}$, with an optional mirror first.
+Its fields are \code{a}, \code{b}, \code{tx}, \code{ty}, and \code{mirror}:
+\begin{equation}
+  x' = a x - b y + t_x, \qquad y' = b x + a y + t_y .
+\end{equation}
+If \code{mirror} is true, CamClip first applies $y \mapsto -y$. The static functions \code{translate},
+\code{rotate}, \code{scale}, \code{mirrorX}, \code{mirrorY}, and \code{swapXY} make the usual transforms.
+\code{Transform::rotate} sets a cosine or a sine under $2^{-52}$ to 0 and the other to $\pm 1$. Thus a quarter turn
+given as a double only swaps and negates coordinates.
+
+Table~\ref{tab:ch03-pathops} gives the functions that make a new path from a path.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions that change a path}\label{tab:ch03-pathops}
+\begin{tabularx}{\linewidth}{@{}P{0.33\linewidth}L@{}}
+\toprule
+\textbf{Function} & \textbf{Result} \\
+\midrule
+\code{transformed(path, t)} & The path under \code{t}. Bulges stay the same; a mirror changes the sign of each
+  bulge. \\
+\code{translated(path, dx, dy)} & The path moved by $(dx, dy)$. \\
+\code{reversed(path)} & The path in the opposite direction. Each segment keeps its tag. A closed path keeps its start
+  vertex. \\
+\code{stamped(path, pathId)} & A copy with \code{tag.path = pathId} and \code{tag.seg} set to the segment index. \\
+\code{normalized(path, eps)} & The path in the form of section~\ref{sec:ch03-normal}. \\
+\code{splitArcs(path, maxSweep)} & No arc over \code{maxSweep} radians. Each piece keeps the tag of its arc. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}, \file{src/core/path.cpp}}
+\end{table}
+
+\begin{note}
+\code{splitArcs} does not limit the number of pieces. If the number of pieces cannot be stored, it throws
+\code{std::bad\_alloc} before it allocates memory. This is the only reason for a CamClip function to throw.
+\end{note}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Path Normalization}\label{sec:ch03-normal}
+
+CamClip accepts paths that are not clean. Each operation puts each input path into a normal form when it starts.
+The function \code{normalized(path, eps)} gives you the same form. With \code{eps} 0 or less, it uses the automatic
+tolerance of the box of the path (chapter~\ref{ch:tolerance}). A tolerance under the floor \code{minTolerance()} of
+that box is raised to the floor.
+
+Table~\ref{tab:ch03-normal} gives the rules in the order in which CamClip applies them.
+
+\begin{table}[htbp]
+\centering
+\caption{The input rules, in order}\label{tab:ch03-normal}
+\begin{tabularx}{\linewidth}{@{}P{0.05\linewidth}P{0.36\linewidth}L@{}}
+\toprule
+\textbf{Step} & \textbf{Input} & \textbf{Treatment} \\
+\midrule
+1 & A path outside the input domain (section~\ref{sec:ch04-domain}), for example a coordinate or a bulge that is not
+  finite & \code{Status::InvalidInput}. The result is empty. \\
+2 & An arc over a half turn ($\abs{\bulge} > 1$) & Two equal arcs, each at most a half turn. \\
+3 & A segment with a chord of $\tol/2$ or less & Removed. Its end is welded to its start. On a closed path, the last
+  vertex is welded to the first. This also removes a repeated closing point. \\
+4 & An arc with a sagitta less than $\tol$ & A line. \\
+5 & An arc with a radius over the radius cap $\tol \cdot 2^{44}$ & Chords with their ends on the arc and a sagitta of
+  at most $\tol/2$, each with the tag of the arc. \code{Report::chordedArcs} counts these arcs. \\
+6 & A closed path with fewer than 2 segments, or an open path with none & Removed (the result is empty). \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/core/pathops.h}, \file{src/core/path.cpp} (\code{normalizePath})}
+\end{table}
+
+Step 3 compares each vertex with the last vertex that it kept, not with the vertex before it. Thus a run of short
+steps cannot pull a point along. The point that stays takes the bulge and the tag of the segment that now starts
+there. A chord of exactly $\tol/2$ is removed, because the noding needs all vertices more than $\tol/2$ apart
+(chapter~\ref{ch:arrangement}).
+
+\subsection{The strict form of output}
+
+Each path that the library makes obeys these rules:
+\begin{itemize}
+  \item $\abs{\bulge} \le 1$ on each segment.
+  \item No segment has a chord of $\tol/2$ or less.
+  \item Two neighbor segments on one supporting curve with equal tags are merged, unless the merged arc is more
+    than a half turn.
+  \item A full circle is exactly two half arcs, split at its leftmost and its rightmost points, unless another loop
+    touches it at one of its vertices (section~\ref{sec:ch03-circles}).
+  \item A segment of the input that no operation touched comes out with its two points and its bulge, bit for bit.
+\end{itemize}
+
+\begin{note}
+\code{normalized} applies the input rules of table~\ref{tab:ch03-normal}. The merge of neighbor segments and the
+copy of untouched segments are part of reading a result from the arrangement (section~\ref{sec:ch09-extract}).
+\end{note}
+
+\begin{keyresult}
+\textbf{Normalization is applied for you.} You do not have to clean paths before you give them to CamClip. A path
+that \code{normalized} returns does not change when you normalize it again with the same tolerance (\code{t\_path}
+\code{normalizedRandom}: \num{19790} paths). A path outside the input domain gives \code{Status::InvalidInput} and an
+empty result; it never gives a wrong result.
+\end{keyresult}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Provenance Tags}\label{sec:ch03-tags}
+
+Each segment carries a \code{Tag} of 16 bytes. The tag tells you where a piece of a result came from: which source contour a result edge belongs to, or which
+element of a profile a boundary piece follows. Without tags, a program must guess the source from distances.
+
+\begin{table}[htbp]
+\centering
+\caption{The fields of \code{Tag}}\label{tab:ch03-tag}
+\begin{tabularx}{\linewidth}{@{}P{0.12\linewidth}P{0.12\linewidth}P{0.1\linewidth}L@{}}
+\toprule
+\textbf{Field} & \textbf{Type} & \textbf{Default} & \textbf{Meaning} \\
+\midrule
+\code{path} & \code{int32} & $-1$ & Your value. \code{stamped()} sets it to a path identifier. \\
+\code{seg} & \code{int32} & $-1$ & Your value. \code{stamped()} sets it to the segment index. \\
+\code{user} & \code{int32} & $-1$ & Your value. The library never changes it. \\
+\code{kind} & \code{SegKind} & \code{Source} & How the piece was made from the tagged segment
+  (table~\ref{tab:ch03-kind}). \\
+\code{flags} & \code{uint8} & 0 & Bit 0, \code{Tag::Shared}: the piece lies on more than one input segment. \\
+\code{reserved} & \code{uint16} & 0 & Not used. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}}
+\end{table}
+
+\subsection{How tags go through operations}
+
+The fields \code{path}, \code{seg}, and \code{user} are yours. The library copies them to each piece that it makes
+from the segment. It never reads their meaning and never renumbers them. Thus they go through a pipeline of
+operations without change: for example an offset, then a difference, then a union.
+
+The field \code{kind} tells how the piece was made from the segment that has the tag.
+
+\begin{table}[htbp]
+\centering
+\caption{Values of \code{SegKind}}\label{tab:ch03-kind}
+\begin{tabularx}{\linewidth}{@{}P{0.17\linewidth}P{0.3\linewidth}L@{}}
+\toprule
+\textbf{\code{kind}} & \textbf{Made by} & \textbf{The tag is that of} \\
+\midrule
+\code{Source} & booleans, \code{makeRegion}, \code{clipOpen}, transforms & The input segment that this is a piece of.
+  An input piece keeps the kind that it came in with, so \code{Offset} stays through a later boolean. \\
+\code{Offset} & offsets & The segment that this is the offset of. \\
+\code{Join} & offsets & The segment that ends at the joined vertex. \\
+\code{Cap} & open offsets & The first or the last segment of the open path. \\
+\code{SweepShape} & \code{sweep} & The shape segment that this is a translated copy of. \\
+\code{SweepPath} & \code{sweep} & The path segment that this is a translated copy of. \\
+\code{SweepEnvelope} & \code{sweep} & The path segment (an envelope arc). \\
+\code{Generated} & miter and square corners, fallback results & No single source. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/types.h}}
+\end{table}
+
+If more than one input lies along an output piece, the tag comes from the contributor with the lowest operand, then
+the lowest path index in the call, then the lowest segment index. The library then sets \code{Tag::Shared}.
+
+The transforms, \code{reversed}, \code{splitArcs}, \code{normalized}, and \code{clipOpen} keep
+tags. Each piece of a \code{ClipPiece} has the tags of its source segments, and a chord that replaces an arc over the
+radius cap has the tag of that arc. \code{makeRegion} gives each output segment the tag of the winning
+input segment of its edges, and sets \code{Tag::Shared} where an edge carries more than one input segment
+(section~\ref{sec:ch09-extract}). The booleans use the same extraction, so they tag in the same way: each
+output segment gets the tag of its winning input segment, and \code{Tag::Shared} is set where an edge carries more than
+one. A segment that the fast path copies keeps its tag bit for bit.
+
+The offsets of a region set the kinds \code{Offset} and \code{Join}. The segment keeps the \code{path},
+\code{seg} and \code{user} of its source segment. Miter and square corners are \code{Generated}
+(section~\ref{sec:ch07-offset}).
+
+The open offsets set the kinds \code{Offset}, \code{Join} and \code{Cap}. A cap is the half-turn arc at
+an end of an open path, or the circle about a one-point path. A cap keeps the \code{path}, \code{seg} and
+\code{user} of the segment at that end, or of the point (section~\ref{sec:ch07-openoffset}). Miter and square corners of \code{offsetOpen} are \code{Generated}, as for a
+region.
+
+The sweeps set the kinds \code{SweepShape}, \code{SweepPath} and \code{SweepEnvelope}, and the flag
+\code{Shared} on an edge that lies on more than one input segment. Only the safe result of a sweep is
+\code{Generated}. The circle shortcut changes the kinds of \code{offsetOpen} to those of a sweep
+(section~\ref{sec:ch07-sweep}).
+
+\subsection{Stamping}
+
+Use \code{stamped(path, pathId)} to give each segment a known tag before an operation. It sets \code{tag.path} to
+\code{pathId} and \code{tag.seg} to the index of the segment. It does not change \code{user} or \code{kind}. The
+function \code{sourceCoverage} of the offsets needs this numbering (chapter~\ref{ch:booleans}).
+
+\begin{lstlisting}
+// Contour k of a drawing, with tags that point back to it.
+Path tagged = stamped(contour, k);
+// After an operation: piece.tag(i).path == k, piece.tag(i).seg == the source segment.
+\end{lstlisting}
+
+For a profile whose segments carry the ids of their source elements, put the ids in \code{Tag::path} and
+\code{Tag::seg}.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Regions}\label{sec:ch03-regions}
+
+A \code{Region} is a set of simple closed loops in a tree. Only the library makes a region that is not empty, so its
+invariants are always true:
+\begin{description}[style=nextline,leftmargin=2.2em,font=\normalfont\sffamily\bfseries]
+  \item[I1] Each loop is simple. Two loops can touch at isolated shared vertices. They never cross and never share a
+    stretch.
+  \item[I2] Loops at even depth are outer loops: counter-clockwise, with positive area. Loops at odd depth are holes:
+    clockwise, with negative area.
+  \item[I3] The filled set is the points with winding number exactly 1. All other points have winding number 0.
+  \item[I4] No loop has $\abs{\area} \le \tol \cdot \mathrm{length}$, unless a loop of the region lies inside it. A
+    region has no contour of zero area. A loop that holds another loop bounds an area larger than $\tol$ times the
+    length of that loop, so it is not a contour of zero area.
+  \item[I5] Each contour stores \code{parent}, \code{depth}, exact \code{bounds} (arc extremes included), and the
+    exact signed \code{area}.
+  \item[I6] The path of each contour is in the strict form of section~\ref{sec:ch03-normal}.
+\end{description}
+
+\subsection{Contours}
+
+A \code{Contour} has these fields:
+\begin{itemize}
+  \item \code{path}: the loop, closed and simple.
+  \item \code{parent}: the index of the contour that directly encloses it, or $-1$ for a top-level outer loop.
+  \item \code{depth}: 0 for an outer loop, 1 for a hole, 2 for an island in a hole, and so on.
+  \item \code{bounds}: the exact box, arc extremes included.
+  \item \code{area}: the signed exact area. It is positive for an outer loop.
+\end{itemize}
+\code{Contour::isHole()} is true when the depth is odd.
+
+\subsection{Order and start}
+
+The order of the contours and the start of each loop depend only on the geometry of the result. They do not depend
+on the order of the input or on the internal steps of an operation:
+\begin{itemize}
+  \item The contours are in depth-first pre-order: an outer loop, then each of its holes, each followed by the
+    islands inside it.
+  \item Siblings are in the order of their start vertices, by $(x, y)$.
+  \item The start vertex of a loop is its smallest vertex by $(x, y)$. A circle starts at its leftmost point, or at
+    its smaller vertex if another loop touches it there (section~\ref{sec:ch03-circles}).
+\end{itemize}
+Use \code{rotateStart} to move the start (chapter~\ref{ch:measure}). For example, a
+profile cut can start a loop at the middle of its longest line.
+
+Figure~\ref{fig:ch03-region} shows a region with four contours. Table~\ref{tab:ch03-region} gives what the region
+stores for each of them.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.05,font=\small]
+  % Outer loop: (0,0) -> (7,0), a 90 degree arc bulging out (bulge tan 22.5 deg, centre (5,2), radius 2.8284)
+  % to (7,4), then (0,4). Counter-clockwise. Hole 1: circle centre (2,2), radius 1.1, clockwise. Hole 2: the
+  % rectangle (3.8,0.8)-(6.4,3.2), clockwise. Island: circle centre (5.1,2), radius 0.65, counter-clockwise.
+  \fill[regionfill] (0,0) -- (7,0) arc[start angle=-45,end angle=45,radius=2.8284] -- (0,4) -- cycle;
+  \fill[white] (2,2) circle (1.1);
+  \fill[white] (3.8,0.8) rectangle (6.4,3.2);
+  \fill[regionfill] (5.1,2) circle (0.65);
+  % boundaries, each drawn in its stored direction
+  \draw[boundary,postaction={decorate},decoration={markings,
+      mark=at position 0.12 with {\arrow{Stealth[length=2.2mm]}},
+      mark=at position 0.62 with {\arrow{Stealth[length=2.2mm]}}}]
+    (0,0) -- (7,0) arc[start angle=-45,end angle=45,radius=2.8284] -- (0,4) -- cycle;
+  \draw[boundary,dirmark=0.3] (0.9,2) arc[start angle=180,end angle=-180,radius=1.1];
+  \draw[boundary,dirmark=0.4] (3.8,0.8) -- (3.8,3.2) -- (6.4,3.2) -- (6.4,0.8) -- cycle;
+  \draw[boundary,dirmark=0.3] (4.45,2) arc[start angle=180,end angle=540,radius=0.65];
+  % start vertices
+  \foreach \p in {(0,0),(0.9,2),(3.8,0.8),(4.45,2)} { \node[vtx,fill=signal] at \p {}; }
+  % contour numbers
+  \node[font=\sffamily\bfseries\small,text=navy] at (0.6,3.55) {0};
+  \node[font=\sffamily\bfseries\small,text=navy] at (2,2) {1};
+  \node[font=\sffamily\bfseries\small,text=navy] at (4.25,2.85) {2};
+  \node[font=\sffamily\bfseries\small,text=navy] at (5.1,2) {3};
+  % notes
+  \node[anchor=north,construct,font=\footnotesize] at (0,-0.08) {start of 0};
+  \node[anchor=north west,construct,font=\footnotesize,align=left] at (7.95,2.6)
+    {outer loops:\\counter-clockwise,\\area $> 0$};
+  \node[anchor=north west,construct,font=\footnotesize,align=left] at (7.95,1.2)
+    {holes:\\clockwise,\\area $< 0$};
+\end{tikzpicture}
+\caption{A region with an outer loop (0), two holes (1 and 2), and an island (3) in hole 2. The arrows give the
+stored direction of each loop. The red dots are the start vertices: the smallest vertex by $(x, y)$, and the
+leftmost point of each circle.}\label{fig:ch03-region}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{The contours of the region in figure~\ref{fig:ch03-region}}\label{tab:ch03-region}
+\begin{tabularx}{\linewidth}{@{}P{0.08\linewidth}P{0.15\linewidth}P{0.08\linewidth}P{0.08\linewidth}P{0.17\linewidth}L@{}}
+\toprule
+\textbf{Index} & \textbf{Loop} & \textbf{Parent} & \textbf{Depth} & \textbf{Direction} & \textbf{Start vertex} \\
+\midrule
+0 & outer & $-1$ & 0 & counter-clockwise & $(0, 0)$ \\
+1 & circle hole & 0 & 1 & clockwise & $(0.9, 2)$, the leftmost point \\
+2 & rectangle hole & 0 & 1 & clockwise & $(3.8, 0.8)$ \\
+3 & island & 2 & 2 & counter-clockwise & $(4.45, 2)$, the leftmost point \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Holes 1 and 2 are siblings. Hole 1 comes first because its start vertex has the smaller $x$. The island comes
+directly after hole 2, its parent, because the order is pre-order.
+
+\subsection{Reading a region}
+
+Table~\ref{tab:ch03-regionapi} gives the members of \code{Region} and the free functions that take a region.
+
+\begin{table}[htbp]
+\centering
+\caption{Members and functions of \code{Region}}\label{tab:ch03-regionapi}
+\begin{tabularx}{\linewidth}{@{}P{0.36\linewidth}L@{}}
+\toprule
+\textbf{Member or function} & \textbf{Result} \\
+\midrule
+\code{empty()}, \code{size()} & No contour; the number of contours. \\
+\code{contours()}, \code{operator[](i)} & All contours, or contour \code{i}. \\
+\code{area()} & The net area: outer loops less holes. It is one exact sum of the area terms of all loops, rounded
+  once, so holes cancel outer loops without loss. \\
+\code{bounds()} & The box of all contours. \\
+\code{paths()} & All loops, in contour order. \\
+\code{segmentCount()} & The number of segments of all loops. \\
+\code{children(c)} & The contours whose parent is \code{c}. Use $-1$ for the top level. \\
+\code{outerContours()} & The contours at even depth: 0, 2, 4, and so on. \\
+\code{component(c)} & Outer contour \code{c} with its holes, without the islands in them. \\
+\code{subtree(c)} & Contour \code{c} with all contours nested in it. If \code{c} is a hole, the result is the space
+  of the hole: each loop is reversed, so the result is a region. \\
+\code{status()}, \code{tolerance()} & The status and the tolerance of the operation that made the region. \\
+\code{translated(region, dx, dy)} & The region moved. \\
+\code{transformed(region, t)} & The region under \code{t}. A mirror reverses each loop, so that I2 stays true. Starts,
+  order, bounds, and areas are calculated again, and the stored tolerance is multiplied by the scale of \code{t}. \\
+\code{dropSmall(region, minArea)} & Removes each outer loop under \code{minArea} with all that is inside it, and each
+  hole under \code{minArea} with the islands inside it. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/region.h}, \file{src/core/region.cpp}}
+\end{table}
+
+The example walks the tree of a region. It cuts each outer loop and then its holes.
+\begin{lstlisting}
+for (int outer : region.outerContours()) {
+    cutLoop(region[outer].path);                 // counter-clockwise: climb milling
+    for (int hole : region.children(outer))
+        cutLoop(region[hole].path);              // clockwise
+}
+\end{lstlisting}
+
+\begin{note}
+A scale of a rotation is $\sqrt{a^2 + b^2}$ of the rounded cosine and sine, and it can be $1 - 2^{-53}$. If the scale
+is within $2^{-50}$ (relative) of a power of two, \code{transformed} uses that power of two. Thus the tolerance of a
+rotated region stays a power of two. A transform with the scale 0, with a value that is not
+finite, or with a result outside the input domain, gives an empty region with \code{Status::InvalidInput}. A region
+moved far from the origin gets the floor of its new place as its tolerance, and has its own tolerance again when it is
+moved back.
+\end{note}
+
+\subsection{The status goes with the result}
+
+Each region stores the \code{Status} of the operation that made it and the tolerance that the operation used:
+\code{region.status()} and \code{region.tolerance()}. A caller that does not give a \code{Report} still has the
+status. Section~\ref{sec:ch04-status} gives the values.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Making a Region}\label{sec:ch03-make}
+
+\subsection{From loose loops: \code{makeRegion}}
+
+The function \code{makeRegion} makes a region from closed paths of any direction. The paths can cross,
+overlap, and touch. The fill rule decides which points are inside. A path that is not marked closed is used as a
+closed path:
+\begin{lstlisting}
+Region makeRegion(const Paths& closedPaths, FillRule rule = FillRule::NonZero,
+                  const Options& opt = Options(), Report* report = nullptr);
+Region makeRegion(const Path& closedPath, FillRule rule = FillRule::NonZero,
+                  const Options& opt = Options(), Report* report = nullptr);
+\end{lstlisting}
+The fill rules are \code{NonZero}, \code{EvenOdd}, \code{Positive}, and \code{Negative}
+(chapter~\ref{ch:booleans}). Offsets, sweeps, and queries take a \code{Region}, so the direction of loose input loops
+never changes the meaning of an offset. If \code{makeRegion} fails at all its attempts, it returns an empty region
+with \code{Status::Fallback} (section~\ref{sec:ch04-status}). Section~\ref{sec:ch07-makeregion} gives the function,
+its measured results, and its open limits.
+
+\subsection{From polylines}
+
+A polyline is a list of points. To make a region from a polyline, make a path with \code{polyline(points, true)}
+and give it to \code{makeRegion}:
+\begin{lstlisting}
+std::vector<Point> points = { {0, 0}, {30, 0}, {30, 12}, {0, 12} };
+Region blank = makeRegion(polyline(points, true));
+Region stock = makeRegion(rect(0, 0, 30, 12));          // the same region
+\end{lstlisting}
+A polyline from a digitized drawing can have many short lines where the part has an arc. The function
+\code{fitArcs(points, closed, tol)} makes lines and arcs within \code{tol} of the polyline
+(section~\ref{sec:ch07-fitarcs}). Section~\ref{sec:ch03-flatten} gives the opposite conversion.
+
+\subsection{Inside the library: \code{RegionAccess}}\label{sec:ch03-access}
+
+\code{Region} keeps its contours private. The only way in is the struct \code{RegionAccess} in the internal header
+\file{src/core/region\_access.h}. Library code uses it: the extraction of \code{makeRegion} gives its loops and
+their tree to \code{assemble}. The tests of the lower modules, which do not depend on \code{makeRegion}, make their
+regions this way. It is not part of the public API.
+
+\begin{table}[htbp]
+\centering
+\caption{The functions of \code{RegionAccess}}\label{tab:ch03-access}
+\begin{tabularx}{\linewidth}{@{}P{0.38\linewidth}L@{}}
+\toprule
+\textbf{Function} & \textbf{What it does} \\
+\midrule
+\code{adopt(contours, eps, status)} & Makes a region from contours that already obey each invariant of
+  section~\ref{sec:ch03-regions}, order included. It checks nothing and changes nothing. \\
+\code{assemble(loops, parent, eps, status)} & Makes a region from simple loops that do not cross or overlap, with
+  their nesting: \code{parent[i]} is the loop that directly encloses loop \code{i}, or $-1$. The loops can go either
+  way and start anywhere. \\
+\code{finish(region)} & Calculates again the depth, bounds, and area of each contour from its path and parent, puts
+  each path into its canonical form, and sorts the contours. \\
+\code{contours(region)}, \code{setStatus}, \code{setTolerance} & Direct access to the stored fields. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/core/region\_access.h}, \file{src/core/region.cpp}}
+\end{table}
+
+\code{assemble} and \code{finish} use the internal function \code{finishContours}. It does these steps:
+\begin{enumerate}
+  \item It calculates the depth of each contour from the parents. If the parents do not make a forest (an index
+    out of range, a loop that is its own parent, or a cycle), it fails.
+  \item It fails if a loop is not closed or has fewer than 2 vertices.
+  \item It reverses each loop whose orientation does not agree with its depth: counter-clockwise at even depth,
+    clockwise at odd depth. The orientation is the sign of the area in units of the loop, so it is correct at each
+    scale.
+  \item It puts each loop into its canonical form: the start at the smallest vertex, and a full circle with equal
+    tags split at its leftmost and rightmost points. A circle that another loop touches at one of its vertices keeps
+    its vertices (\code{circlesTouchingOthers}).
+  \item It measures the exact area and bounds of each loop.
+  \item It sorts the contours into pre-order, with siblings by start vertex and then by input order, and renumbers
+    the parents.
+\end{enumerate}
+If \code{finishContours} fails, the region is empty with \code{Status::InvalidInput}.
+
+\begin{lstlisting}
+#include "core/region_access.h"     // library code and tests only
+
+Paths loops = { rect(0, 0, 70, 40), circle({20, 20}, 11) };
+std::vector<int> parent = { -1, 0 };  // the circle is a hole in the rectangle
+Region plate = RegionAccess::assemble(loops, parent, tolerance(bounds(loops)));
+// plate[1] is the circle, now clockwise, depth 1, area < 0
+\end{lstlisting}
+
+\begin{caution}
+\code{assemble} does not check that the loops are simple or that the nesting is correct. The caller vouches for
+them. A wrong input gives a region whose invariants I1 and I3 are false, and later operations can give wrong
+results. Use \code{makeRegion} for loops that you do not know to be clean.
+\end{caution}
+
+\begin{note}
+The stored area of a loop is a double: the exact area rounded once. For a loop whose exact area is under
+$2^{-1075}$ (a loop under about $2^{-537}$ across, or $10^{-30}$ by $10^{-300}$), \code{Contour::area} is $+0$. The
+orientation of such a loop is still that of its path, the sign of the exact area.
+\end{note}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{From Arcs to Polylines}\label{sec:ch03-flatten}
+
+Some consumers need polylines: a display, a back-plot, or a test against Clipper2. The function
+\code{flatten(path, chordTol, side)} changes arcs to chords that are no farther than \code{chordTol} from the arc.
+A second form takes a region and returns one polyline for each contour. A closed path does not repeat its first
+point. The argument \code{side} sets on which side of the arc the chords lie:
+\begin{itemize}
+  \item \code{ChordSide::Inside}: the vertices are on the arc, and the chords are inside the circle.
+  \item \code{ChordSide::Outside}: the chords are tangent to the arc, and the polygon is outside the circle.
+  \item \code{ChordSide::Centred}: the error is split between the two sides.
+\end{itemize}
+The sides are sides of the circle of each arc, not sides of the region. Thus, for a loop whose arcs all bulge
+outward, the inside and the outside flattenings bracket its exact area. On a concave arc, and on each arc of a hole,
+the inside flattening adds area to the region. Chapter~\ref{ch:measure} gives the chord counts and the guarantee
+G13.
+
+\begin{lstlisting}
+// Polylines for a back-plot, never more than 0.001 from the arcs.
+std::vector<std::vector<Point>> rings = flatten(region, 0.001, ChordSide::Centred);
+\end{lstlisting}
+
+Flattening is the only place where CamClip changes arcs to chords, except for arcs over the radius cap
+(section~\ref{sec:ch04-cap}). No operation needs a flattened input.

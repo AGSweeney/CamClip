@@ -1,0 +1,258 @@
+# Continuous integration: builds the library, the tests and the tools, and runs the default test
+# suite on each supported platform.
+#
+# Every test job uses the "release" configure preset (Ninja, Release) and runs the default suite:
+# the long tests stay disabled, and the two longest default tests (the F8 chunks of the noding
+# gate and the offset benchmark) are excluded. The timing gates stay off (CAMCLIP_TIMING_GATES
+# defaults to OFF): their budgets are for a quiet reference PC, not a shared runner. Hosted
+# runners are slower than that PC, so every test timeout is scaled by CAMCLIP_TEST_TIMEOUT_SCALE.
+#
+# Only the default suite runs here, never the long suite.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CTEST_EXCLUDE: "t_noding_long_f8|bench_offset"
+  TIMEOUT_SCALE: "3"
+
+jobs:
+  # x86-64 Linux: GCC and Clang, plus one GCC build with double for the long double stages of
+  # src/arr (CAMCLIP_LD_DOUBLE), which checks the 53-bit form on x86.
+  linux:
+    name: Linux x86-64 (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc
+            cc: gcc
+            cxx: g++
+            extra: ""
+          - name: clang
+            cc: clang
+            cxx: clang++
+            extra: ""
+          - name: gcc-ld-double
+            cc: gcc
+            cxx: g++
+            extra: "-DCAMCLIP_LD_DOUBLE=ON"
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Tools
+        run: |
+          "$CXX" --version
+          cmake --version
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release -DCAMCLIP_TEST_TIMEOUT_SCALE=$TIMEOUT_SCALE ${{ matrix.extra }}
+      - name: Build
+        run: cmake --build --preset release -j "$JOBS"
+      - name: Test
+        run: ctest --test-dir build/release -j "$JOBS" --output-on-failure -E "$CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-linux-${{ matrix.name }}
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # 64-bit ARM Linux: long double is a software quad there, so src/arr runs its long double
+  # stages in double. The ubuntu-24.04-arm runner is not offered to every repository, so this job
+  # does not fail the workflow.
+  linux-arm64:
+    name: Linux ARM64 (gcc)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    continue-on-error: true
+    env:
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Tools
+        run: |
+          "$CXX" --version
+          cmake --version
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release -DCAMCLIP_TEST_TIMEOUT_SCALE=$TIMEOUT_SCALE
+      - name: Build
+        run: cmake --build --preset release -j "$JOBS"
+      - name: Test
+        run: ctest --test-dir build/release -j "$JOBS" --output-on-failure -E "$CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-linux-arm64
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # 64-bit ARM macOS with Apple Clang (long double is a double there).
+  macos:
+    name: macOS ARM64 (Apple Clang)
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: brew list ninja >/dev/null 2>&1 || brew install ninja
+      - name: Tools
+        run: |
+          c++ --version
+          cmake --version
+          echo "JOBS=$(sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release -DCAMCLIP_TEST_TIMEOUT_SCALE=$TIMEOUT_SCALE
+      - name: Build
+        run: cmake --build --preset release -j "$JOBS"
+      - name: Test
+        run: ctest --test-dir build/release -j "$JOBS" --output-on-failure -E "$CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-macos
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # x86-64 Windows with MinGW-w64 GCC from MSYS2 (UCRT64), run in the MSYS2 shell.
+  windows-mingw:
+    name: Windows x86-64 (MinGW-w64 GCC)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Tools
+        run: |
+          g++ --version
+          cmake --version
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+      - name: Configure
+        run: cmake --preset release -DCAMCLIP_TEST_TIMEOUT_SCALE=$TIMEOUT_SCALE
+      - name: Build
+        run: cmake --build --preset release -j "$JOBS"
+      - name: Test
+        run: ctest --test-dir build/release -j "$JOBS" --output-on-failure -E "$CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-windows-mingw
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # x86-64 Windows with MSVC (cl, /W4 /WX). Everything runs inside the Visual Studio developer
+  # environment, because the config_* tests configure projects of their own with cl.
+  windows-msvc:
+    name: Windows x86-64 (MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      CC: cl
+      CXX: cl
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+        with:
+          arch: x64
+      - name: Tools
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { choco install ninja -y --no-progress }
+          ninja --version
+          cmake --version
+          "JOBS=$env:NUMBER_OF_PROCESSORS" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Configure
+        run: cmake --preset release "-DCAMCLIP_TEST_TIMEOUT_SCALE=$env:TIMEOUT_SCALE"
+      - name: Build
+        run: cmake --build --preset release -j $env:JOBS
+      - name: Test
+        run: ctest --test-dir build/release -j $env:JOBS --output-on-failure -E "$env:CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-windows-msvc
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # A multi-config generator: configures with the tests on, builds the library and one test in
+  # Release, and lists the default and the long tests through ctest -C.
+  multi-config:
+    name: Ninja Multi-Config (Linux, gcc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake -S . -B build/nmc -G "Ninja Multi-Config"
+      - name: Build
+        run: cmake --build build/nmc --config Release --target camclip t_gen -j "$(nproc)"
+      - name: List and run
+        run: |
+          ctest --test-dir build/nmc -C Release -N
+          ctest --test-dir build/nmc -C Long -N
+          ctest --test-dir build/nmc -C Release --output-on-failure -R "^t_gen$"
+
+  # The differential tests (d_*): CMake downloads Clipper2 2.0.1 and applies
+  # tests/diff/clipper2-2.0.1.patch, then the d_* tests compare CamClip against it.
+  clipper2-diff:
+    name: Differential tests against Clipper2 (Linux, gcc)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Configure
+        run: cmake --preset release -DCAMCLIP_FETCH_CLIPPER2=ON -DCAMCLIP_TEST_TIMEOUT_SCALE=$TIMEOUT_SCALE
+      - name: Build
+        run: cmake --build --preset release -j "$(nproc)"
+      - name: Test
+        run: ctest --test-dir build/release -j "$(nproc)" --output-on-failure -R "^d_" -E "$CTEST_EXCLUDE"
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ctest-clipper2-diff
+          path: build/release/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore

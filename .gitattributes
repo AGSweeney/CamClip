@@ -1,0 +1,15 @@
+# Text files are stored with LF line ends; a checkout gives them the line ends of the platform
+# (core.autocrlf).
+* text=auto
+
+# Test data whose bytes are part of the test: stored and checked out unchanged.
+# r12_crlf.dxf has CR LF line ends and binary.dxf is a binary DXF; the other DXF files have LF.
+*.dxf -text
+*.nc -text
+# split_crlf.txt has CR LF line ends, split_lf.txt LF; the utf16*.txt files are UTF-16.
+tests/data/noclipper/** -text
+# A patch applied with git apply must keep the line ends of the file it changes (LF).
+*.patch -text
+
+*.pdf binary
+*.png binary

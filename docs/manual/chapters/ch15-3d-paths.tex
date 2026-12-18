@@ -1,0 +1,1400 @@
+\chapter{3D Paths: Lines, Arcs, and Helices}\label{ch:3d-paths}
+
+This chapter tells you how to make and use the 3D paths of CamClip: straight lines, circular arcs, and helices of
+constant pitch, in the local coordinates of one frame. It tells you how a segment is stored, which exact curve the
+stored doubles define, and how to build segments from the moves of a program. It then gives the operations on a
+segment and on a path: evaluation, length, bounds, split, trim, join and reverse, the contacts with a plane, the
+change between a planar \code{Path} and a 3D path, and tessellation. All of these are in one public header,
+\file{camclip/path3.h}. Include it alone or through \file{camclip/camclip3d.h} (chapter~\ref{ch:geometry3d}).
+Chapter~\ref{ch:3d-frames} gives the types \code{Point3}, \code{Vector3}, \code{Box3}, \code{Plane3} and
+\code{Frame3}, and chapter~\ref{ch:geometry3d} gives \code{Result3}, the tolerances and the domain.
+Table~\ref{tab:ch15-overview} lists the functions of this chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}
+\label{tab:ch15-overview}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.6cm}LP{1.6cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{line3}, \code{arc3} & A line, an arc or a helix from its ends (and centre, direction and turns) &
+  \ref{sec:ch15-build} \\
+\code{helixForm} & The plan form of an arc or a helix: origin, axes, radius, sweep, rise & \ref{sec:ch15-build} \\
+\code{makePath3} & A path of continuous segments in one frame & \ref{sec:ch15-paths} \\
+\code{length}, \code{bounds3}, \code{pointAt}, \code{transformed}, \code{reversed} of a path & Measures and
+  changes of a whole path & \ref{sec:ch15-paths} \\
+\code{pointAt}, \code{tangentAt}, \code{length}, \code{parameterAt}, \code{bounds3} of a segment & Points,
+  tangents, length, arc-length lookup and the tight box & \ref{sec:ch15-eval} \\
+\code{split}, \code{splitAtLevel}, \code{trim}, \code{join}, \code{reversed} & Pieces of a segment and the
+  segment again from its pieces & \ref{sec:ch15-split} \\
+\code{intersect}, \code{project} & Contacts with a plane; a world plane in the frame of a path &
+  \ref{sec:ch15-contacts} \\
+\code{liftPath}, \code{planarPath} & A planar path in a frame, and back & \ref{sec:ch15-planar} \\
+\code{tessellate} & Points of a polyline within a deviation that you give & \ref{sec:ch15-tess} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/path3.h}}
+\end{table}
+
+Every function that can refuse its input returns a \code{Result3}. Read its \code{status} before you use the value:
+the value is present only with \code{Ok} or \code{Repaired}. No function throws an exception, except
+\code{std::bad\_alloc} when memory is not available. Every function is re-entrant, and you can call it from several
+threads at once on shared inputs (V6.5). The identifiers V6 to V14 of the guarantees are those of
+\file{docs/geometry3d.md}, section~5.2. The tests \tname{t_path3} and \tname{t_path3_long} measure each of them.
+
+% =====================================================================================================================
+\section{The Segment and Its Exact Curve}\label{sec:ch15-segment}
+
+A \code{Segment3} is a line, a circular arc, or a helix of constant pitch. It holds doubles in the local coordinates
+of the frame of its path. Only the builders of section~\ref{sec:ch15-build} and the operations of this chapter make
+a segment with data; a default \code{Segment3} is a line of zero length, which every operation that returns a
+\code{Result3} refuses.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+enum class SegmentKind3 : std::uint8_t { Line, Arc, Helix };
+enum class Axis3 : std::uint8_t { X, Y, Z };
+
+inline constexpr std::int32_t kMaxTurns3 = 16384;
+
+class Segment3 {
+public:
+    Segment3() noexcept;                              // a line of zero length at the origin
+    SegmentKind3 kind() const noexcept { return m_kind; }
+    Point3 start() const noexcept { return m_s; }
+    Point3 end() const noexcept { return m_e; }
+    Axis3  axis() const noexcept { return m_axis; }   // Z for a line
+    // The centre and the radius point on the start plane (w = start's); a line: its start.
+    Point3 centre() const noexcept;
+    Point3 anchor() const noexcept;
+    int    direction() const noexcept { return m_dir; }   // +1, -1; 0 for a line
+    std::int32_t turns() const noexcept { return m_turns; }
+    const Tag& tag() const noexcept { return m_tag; }
+    // A segment lifted from a planar arc or line keeps its planar bulge, which planarPath
+    // returns unchanged when the segment comes back to its plane in the same frame.
+    bool   hasPlanarBulge() const noexcept { return m_hasBulge; }
+    double planarBulge() const noexcept { return m_bulge; }
+    // Equal stored data, bit for bit (the tag included).
+    friend bool operator==(const Segment3& a, const Segment3& b) noexcept;
+    friend bool operator!=(const Segment3& a, const Segment3& b) noexcept { return !(a == b); }
+\end{lstlisting}
+
+\subsection{The stored data}
+
+\begin{description}
+  \item[Start $S$ and end $E$] Two 3D points, stored as given.
+  \item[Kind] \code{Line}, \code{Arc} or \code{Helix}. The kind is decided from the other data
+    (section~\ref{sec:ch15-canonical}). You do not set it.
+  \item[Axis] One of the local axes $x$, $y$ or $z$ (\code{Axis3}). An arc or a helix turns about it. A line reports
+    \code{Z}.
+  \item[Centre $c$] A point of the plane perpendicular to the axis. \code{centre()} gives it on the plane of the
+    start.
+  \item[Radius point $a$] A point of that plane whose distance from $c$ is the radius. \code{anchor()} gives it. The
+    builders store $a = S$.
+  \item[Direction] $+1$ counter-clockwise, seen from the $+$ end of the axis; $-1$ clockwise; 0 for a line.
+  \item[Turns $k$] The number of whole extra turns, an integer from 0 to $2^{14} - 1$.
+  \item[Tag] The planar \code{Tag} of chapter~\ref{ch:data}. The library copies it to every piece. Only \code{join}
+    reads it: it joins pieces with equal tags only.
+  \item[Planar bulge] A segment lifted from a planar path keeps the bulge of its planar vertex
+    (section~\ref{sec:ch15-planar}).
+\end{description}
+
+\subsection{The cyclic coordinates}
+
+Write the local coordinates of an arc or a helix as $(u, v, w)$, with $w$ along its axis. The order is cyclic, so the
+system $(u, v, w)$ is right-handed for each axis:
+\begin{equation}
+Z\!: (u, v, w) = (x, y, z), \qquad
+X\!: (u, v, w) = (y, z, x), \qquad
+Y\!: (u, v, w) = (z, x, y).
+\label{eq:ch15-uvw}
+\end{equation}
+These are permutations of the stored doubles. No number is rounded. The arcs of the three principal planes of a
+program are therefore all exact: an arc of G17 (the $xy$ plane) turns about \code{Axis3::Z}, an arc of G19 (the $yz$
+plane) about \code{Axis3::X}, and an arc of G18 (the $zx$ plane) about \code{Axis3::Y}. ``Counter-clockwise'' is
+always seen from the $+$ end of the axis. Compare this with the convention of your controller for each plane before
+you map G2 and G3 to \code{clockwise}.
+
+\subsection{The exact curve}\label{sec:ch15-exact}
+
+The exact curve of a segment is the reference of every bound in this chapter. It is defined from the stored doubles
+alone. Let $N$ be the unit vector along the axis, $S_{uv}$ and $E_{uv}$ the planar parts of the ends, and:
+\begin{align}
+r &= \abs{a - c}, &
+X &= \frac{S_{uv} - c}{\abs{S_{uv} - c}}, &
+Y &= N \times X, \label{eq:ch15-frame}\\
+\beta &\in [0, 2\pi):\ \text{the angle from } S_{uv} - c \text{ to } E_{uv} - c \text{ in the direction}, &
+\Theta &= \beta + 2\pi k, &
+h &= E_w - S_w. \notag
+\end{align}
+With the signed sweep $\sweepang = \text{direction}\cdot\Theta$ and the origin $o = (c, S_w)$, the curve and its length
+are
+\begin{equation}
+P(t) = o + r\cos(\sweepang t)\,X + r\sin(\sweepang t)\,Y + h\,t\,N, \qquad t \in [0, 1],
+\label{eq:ch15-curve}
+\end{equation}
+\begin{equation}
+L = \operatorname{hypot}(r\sweepang, h) = \sqrt{(r\sweepang)^2 + h^2}.
+\label{eq:ch15-length}
+\end{equation}
+The angle $\beta$ is 0 exactly when $E_{uv} - c$ points the same way as $S_{uv} - c$. A line is
+$P(t) = S + t(E - S)$.
+
+\begin{itemize}
+  \item \textbf{Ends.} The curve starts on the ray from $c$ through $S_{uv}$, at the radius $r$, and ends on the ray
+    through $E_{uv}$. It passes through a stored end exactly when that end is at the distance $r$ from $c$. The
+    builders store $a = S$, so the curve starts at $S$. The end can be off the circle by the radius mismatch
+    (figure~\ref{fig:ch15-segment}). A split point is rounded, so the end of a piece can be off the circle by up to
+    the evaluation bound $E$ of section~\ref{sec:ch15-eval}.
+  \item \textbf{Constant speed.} The parameter is proportional to the turning angle, and the rise is linear in it.
+    The speed is $L$ everywhere, so a parameter step $\Delta t$ is an arc length $L\,\Delta t$.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.36,font=\sffamily\small]
+  % The (u, v) plane of an arc about +w, drawn to scale. Centre c = (0, 0); radius point a = S = (10, 0), so r = 10.
+  % The stored end E at radius 10.5 and 60 degrees: (5.25, 9.0933). beta = 60 degrees (counter-clockwise).
+  % The exact curve: the circle of radius 10 from 0 to 60 degrees; it ends at (5, 8.6603) on the ray through E.
+  % The mismatch is 10.5 - 10 = 0.5. X = (1, 0) toward S, Y = N x X = (0, 1) with N out of the page.
+  \draw[constr] (-20:10) arc[start angle=-20,end angle=100,radius=10];
+  \draw[constr] (0,0) -- (60:12.2);
+  \draw[constr] (0,0) -- (11.8,0);
+  \draw[openpath,dirmark=0.55] (10,0) arc[start angle=0,end angle=60,radius=10];
+  \draw[->,>={Stealth[length=2mm]},construct,line width=0.8pt] (0,0) -- (4,0) node[below] {$X$};
+  \draw[->,>={Stealth[length=2mm]},construct,line width=0.8pt] (0,0) -- (0,4) node[left] {$Y = N \times X$};
+  \draw[construct,line width=0.5pt] (2.6,0) arc[start angle=0,end angle=60,radius=2.6];
+  \node at (30:3.4) {$\beta$};
+  \draw[construct,line width=1.4pt] (60:10) -- (60:10.5);
+  \draw[construct,line width=0.4pt] (60:10.25) -- (8.2,10.6) node[right,align=left,font=\sffamily\scriptsize]
+    {mismatch $\abs{\abs{E - c} - r} = 0.5$};
+  \node[vtx] at (0,0) {};
+  \node[below left] at (0,0) {$c$};
+  \draw (0,0) circle (0.55);
+  \node[font=\sffamily\scriptsize,text=muted,anchor=north] at (0,-0.9) {$N$ out of the page};
+  \node[vtx] at (10,0) {};
+  \node[below right] at (10,0) {$S = a$};
+  \node[vtx,fill=openline] at (60:10.5) {};
+  \node[above left] at (60:10.5) {$E$ (stored)};
+  \draw[openline,fill=white,line width=0.8pt] (60:10) circle (0.28);
+  \node[left] at (60:9.6) {$P(1)$};
+  \node[font=\sffamily\scriptsize,text=muted] at (8.7,-2.2) {$r = \abs{a - c} = 10$};
+\end{tikzpicture}
+\caption{The data of an arc and its exact curve in the $(u, v)$ plane, drawn to scale. Navy dots: the centre $c$ and
+the radius point $a$, which the builders set to the start $S$. Amber dot: the stored end $E$, at radius 10.5. Amber
+curve: the exact curve of radius $r = 10$, counter-clockwise; it ends at the open circle $P(1)$, on the ray through
+$E$, not at $E$. The short thick mark is the radius mismatch 0.5 that \code{arc3} reports. The angle $\beta$ is
+measured from $S - c$ to $E - c$ in the direction of the arc. $X$ points toward the start, and $Y = N \times X$ with
+$N$ the axis.}
+\label{fig:ch15-segment}
+\src{\file{include/camclip/path3.h}; \file{docs/geometry3d.md}, section~2.3}
+\end{figure}
+
+% =====================================================================================================================
+\section{Building Segments}\label{sec:ch15-build}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Segment3> line3(Point3 start, Point3 end, Tag tag = Tag());
+\end{lstlisting}
+
+\code{line3} makes the line from \code{start} to \code{end}. It refuses a coordinate that is not finite
+(\code{NonFinite}) or whose size is more than $2^{250}$ (\code{OutsideDomain}), and equal ends (\code{ZeroLength}),
+each with \code{InvalidInput}.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Segment3> arc3(Point3 start, Point3 end, Point3 centre, bool clockwise,
+                       std::int32_t turns = 0, Axis3 axis = Axis3::Z, Tag tag = Tag(),
+                       double* mismatch = nullptr);
+\end{lstlisting}
+
+\code{arc3} makes an arc or a helix about \code{axis} through \code{centre}, from \code{start} to \code{end}, in the
+direction that you give, with \code{turns} whole extra turns. It takes the arguments of a program move: the position
+before the move, the end point, the absolute centre, and the direction. The axial coordinate of \code{centre} is not
+read. The radius point is \code{start}, so the curve is the circle through the start, and it ends in the direction of
+the end (figure~\ref{fig:ch15-segment}).
+
+\subsection{The radius mismatch}
+
+A program that gives an end and a centre can give an end that is not on the circle through the start. \code{arc3}
+keeps both end points as given. If you pass \code{mismatch}, it receives
+\begin{equation}
+\Bigl|\,\abs{S_{uv} - c} - \abs{E_{uv} - c}\,\Bigr|,
+\label{eq:ch15-mismatch}
+\end{equation}
+within $8u$ of the exact value plus $2^{-1060}$, and 0 exactly when the two distances are equal (V6.6).
+The value is set also when the call refuses the input for its turns or its radius. It is NaN when a coordinate is
+refused as not finite or beyond $2^{250}$. The library does not refuse a mismatch. The decision is yours, as for the
+planar \code{Path::arcTo} of chapter~\ref{ch:data}: compare the mismatch with a limit of your own, and refuse the
+move in your program. The guarantees of this chapter hold for the stored curve at any mismatch. The planar
+\code{arcTo} takes the mean radius and keeps the end on its arc; \code{arc3} keeps the radius of the start and
+ends on the ray through the end.
+
+\tname{t_path3} measures V6.6 on random ends with mismatches down to $2^{-40}$ relative and on ends of one circle of
+integer data at scales $2^{-30}$ to $2^{30}$. The worst error is 0.4997 of the bound ($4.0u$), and no mismatch of
+\num{52586} circles of integer data is nonzero.
+
+\subsection{Canonical forms}\label{sec:ch15-canonical}
+
+The builders decide the kind exactly, on the stored doubles. No tolerance enters.
+\begin{enumerate}
+  \item If $k = 0$ and $\beta = 0$ (the two radius vectors point the same way, an exact sign test), the segment is a
+    \code{Line} from $S$ to $E$. This holds for any rise: equal planar ends with no turn give a line along the axis.
+  \item Else, if $S_w = E_w$ bit for bit, the segment is an \code{Arc} ($h = 0$).
+  \item Else the segment is a \code{Helix}. A small rise stays a helix: a rise of $2^{-1000}$ is not dropped, and a
+    change of $Z$ along a G2 or G3 move is never flattened.
+\end{enumerate}
+
+\subsection{Turns are explicit}
+
+Equal end points never imply a turn. \code{arc3(S, S, c, dir, 0)} is a segment of zero length, and \code{arc3} refuses
+it with \code{ZeroLength}. A full circle is \code{turns = 1}. When the planar ends are equal and the rise is not 0,
+\code{turns = 0} gives a line along the axis, and \code{turns = 1} gives one turn of a helix.
+
+A program whose turn word $P$ counts turns (the RS274 convention) maps to \code{turns} as follows: $k = P - 1$ when
+the planar ends differ, and $k = P$ when they are equal. $P$ absent means 1. This mapping is part of your program,
+not of the library (section~\ref{sec:ch15-moves}).
+
+\begin{caution}
+A full circle that a program writes as G2 or G3 to the start point, without a turn word, is not a full circle in
+CamClip. \code{arc3} with \code{turns = 0} refuses it as a segment of zero length, or makes a line along the axis if
+the move changes $Z$. Give the turns explicitly.
+\end{caution}
+
+\subsection{Refusals}
+
+Each refusal of \code{arc3} is \code{InvalidInput}, with no value. The checks run in this order:
+\begin{description}
+  \item[\code{NonFinite}, \code{OutsideDomain}] A coordinate of the start, of the end, or of the planar part of the
+    centre that is not finite, or whose size is more than $2^{250}$.
+  \item[\code{TooManyTurns}] \code{turns} below 0, or at least \code{kMaxTurns3} $= 2^{14} = 16384$.
+  \item[\code{ZeroRadius}] The planar start or the planar end at the centre.
+  \item[\code{ZeroLength}] A line of zero length: $S = E$ bit for bit with $k = 0$.
+  \item[\code{OutsideDomain}] A box of work whose half diagonal is outside $[2^{-250}, 2^{250}]$
+    (chapter~\ref{ch:geometry3d}).
+\end{description}
+
+\subsection{The helix form}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+struct HelixForm3 {
+    Point3  origin;
+    Vector3 x, y, n;
+    double  radius = 0.0, sweep = 0.0, rise = 0.0;
+};
+Result3<HelixForm3> helixForm(const Segment3& s);
+\end{lstlisting}
+
+\code{helixForm} gives the plan form of an arc or a helix in local coordinates: the origin $o$ on the axis in the
+plane of the start, $x = X$ toward the start, $n = N$ along the axis, $y = n \times x$, the radius $r > 0$, the signed
+sweep $\sweepang$ (positive counter-clockwise about $n$), and the signed rise $h$. Each member is the exact value of
+equations~\eqref{eq:ch15-frame} and~\eqref{eq:ch15-curve}, rounded. Use it to write a G2 or G3 move, or to draw the
+segment. A line has no plan form: \code{helixForm} refuses it with \code{InvalidInput} (\code{ZeroRadius}).
+
+\subsection{Worked example: turns are explicit}
+
+Listing~\ref{lst:ch15-turns} makes four arcs from the start $(10, 0, 0)$ about the origin.
+
+\begin{lstlisting}[caption={Turns are explicit},label={lst:ch15-turns}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    const Point3 s{10, 0, 0}, c{0, 0, 0};
+    // Equal ends and no turn: a segment of zero length, refused.
+    Result3<Segment3> none = arc3(s, s, c, false, 0);
+    std::printf("equal ends, turns 0: %s, %s\n", statusText(none.status),
+                reasonText(none.reason));
+    // Equal ends and one turn: a full circle.
+    Result3<Segment3> full = arc3(s, s, c, false, 1);
+    if (!full.hasValue()) return 1;
+    std::printf("equal ends, turns 1: kind %d, length %.10g\n",
+                static_cast<int>(full.value->kind()), *length(*full.value).value);
+    // Equal planar ends with a rise and no turn: a line along the axis.
+    Result3<Segment3> down = arc3(s, {10, 0, -5}, c, false, 0);
+    if (!down.hasValue()) return 1;
+    std::printf("equal planar ends, rise -5, turns 0: kind %d\n",
+                static_cast<int>(down.value->kind()));
+    // An end 0.001 off the radius: the segment is made and the mismatch reported.
+    double mismatch = 0;
+    Result3<Segment3> off = arc3(s, {0, 10.001, 0}, c, false, 0, Axis3::Z, Tag(),
+                                 &mismatch);
+    std::printf("end off the radius: %s, mismatch %.6g\n", statusText(off.status),
+                mismatch);
+    if (mismatch > 1e-4)                       // your limit: the decision is yours
+        std::printf("refused by your program\n");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-turns
+\begin{lstlisting}[language=console]
+equal ends, turns 0: InvalidInput, a segment of zero length
+equal ends, turns 1: kind 1, length 62.83185307
+equal planar ends, rise -5, turns 0: kind 0
+end off the radius: Ok, mismatch 0.001
+refused by your program
+\end{lstlisting}
+
+Kind 1 is \code{Arc} and kind 0 is \code{Line}. The full circle has the length $20\pi$. The last arc is made, with
+the end kept at $(0, 10.001, 0)$; the reported mismatch is 0.00099999999999944578, the exact
+$\abs{10.001 - 10}$ of the stored doubles rounded. The library accepts the arc. Your program decides to refuse it,
+here with a limit of $10^{-4}$.
+
+% =====================================================================================================================
+\section{Paths}\label{sec:ch15-paths}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+class Path3 {
+public:
+    Path3() = default;                                // empty, open, in the world frame
+    const Frame3& frame() const noexcept { return m_frame; }
+    bool closed() const noexcept { return m_closed; }
+    const std::vector<Segment3>& segments() const noexcept { return m_segments; }
+    std::size_t size() const noexcept { return m_segments.size(); }
+\end{lstlisting}
+
+A \code{Path3} is one frame, a closed flag, and a list of segments in the local coordinates of that frame. The world
+curve of a segment is the lift of its local curve through the frame (V1, chapter~\ref{ch:3d-frames}). Only
+\code{makePath3} and the operations of this chapter make a path with segments.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Path3> makePath3(const Frame3& frame, const std::vector<Segment3>& segments,
+                         bool closed = false, const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{makePath3} checks the segments and makes the path. The rules:
+
+\begin{itemize}
+  \item \textbf{Continuity is bitwise.} Each segment must start where the one before it ends, bit for bit, in local
+    coordinates. For a closed path the first segment must also start where the last one ends. A gap is
+    \code{InvalidInput} with reason \code{Discontinuous} and the index of the segment that does not start where the
+    one before it ends in \code{segment} (0 for the closing joint). The library does not insert a link: a gap is
+    never bridged, however small.
+  \item \textbf{Joints of the exact curves.} When the end mismatch of a segment is 0, the exact curves of it and the
+    next segment meet at the joint. Otherwise they are apart by at most that mismatch.
+  \item \textbf{Caps.} \code{limits.segments} caps the number of segments: more is \code{ResourceLimit} (reason
+    \code{None}). \code{limits.turns} caps the turns of each segment: more is \code{ResourceLimit} with reason
+    \code{TooManyTurns} and the index. Both are checked before any other work. A cap of 0 is no cap.
+  \item \textbf{Refusals of a segment.} A segment of zero length (a default \code{Segment3} among them) is
+    \code{InvalidInput} (\code{ZeroLength}) with its index. A box of work outside the domain is
+    \code{InvalidInput} (\code{OutsideDomain}).
+\end{itemize}
+
+The tolerance that \code{makePath3} reports is that of the box of work of the path: every segment's local box and
+its world box, arc and helix extremes included (chapter~\ref{ch:geometry3d}).
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<double> length(const Path3& path);
+Result3<Box3>   bounds3(const Path3& path);                      // world, tight (V9)
+Result3<Point3> pointAt(const Path3& path, std::size_t segment, double t);       // world
+Result3<Path3>  transformed(const Path3& path, const RigidTransform3& t);
+Result3<Path3>  reversed(const Path3& path);
+\end{lstlisting}
+
+\begin{description}
+  \item[\code{length}] The sum of the lengths of the segments (section~\ref{sec:ch15-eval}), within $(n + 1)u$ of
+    their sum for $n$ segments (V8.5).
+  \item[\code{bounds3}] The box in world coordinates: the union of the tight boxes of the segments, bit for bit
+    (V9).
+  \item[\code{pointAt}] The point of segment \code{segment} at the parameter \code{t}, in world coordinates. A
+    segment index past the end is \code{InvalidInput} (\code{BadParameter}).
+  \item[\code{transformed}] The same path in the frame \code{compose(t, frame)}: only the frame changes. Every
+    segment keeps its stored data bit for bit, so arcs stay arcs and turns stay exact. Its world points are within
+    $E$ of the exact curve in the composed frame, and within $64uD + E + E'$ of the transformed points (V8.5).
+  \item[\code{reversed}] The segments in the opposite order, each reversed (section~\ref{sec:ch15-split}). The closed
+    flag is kept. Reversed twice, the path is the original.
+\end{description}
+
+Each of these refuses a path whose segments it cannot validate, with the reason and the index of the segment.
+
+% =====================================================================================================================
+\section{Building a Path from Program Moves}\label{sec:ch15-moves}
+
+The library does not read a program. The mapping from the moves of a program to segments belongs to your program.
+The procedure below gives one mapping for moves in the $xy$ plane with absolute centres. Chapter~\ref{ch:3d-cuts}
+gives the full replay, \file{examples/stock3d/moves3.h}, with its cutting flags and its refusals.
+
+\begin{procedure}{Build a segment from a program move}
+\begin{enumerate}
+  \item Keep the position before each move. Give the start position explicitly; do not assume one.
+  \item For G0 and G1, call \code{line3(before, end)}. A rapid is a segment of the path, so that the path stays
+    continuous. Whether a move cuts is your decision (chapter~\ref{ch:3d-cuts}).
+  \item For G2 and G3, call \code{arc3(before, end, centre, clockwise, turns)}, with the absolute centre
+    $(I, J)$ and \code{clockwise} true for G2. The centre's $Z$ is not read. A change of $Z$ along the move makes a
+    helix.
+  \item When the planar ends are not near, set \code{turns} to $P - 1$ ($P$ absent or 1: no extra turn).
+  \item When the planar ends are near (equal, or apart by no more than your mismatch limit), require $P$. The end
+    may then be read as the start, and the move as no turn or a whole one: controllers differ, and an end one unit
+    in the last place to either side flips the answer. For equal ends, set \code{turns} to $P$. For ends that are
+    near but not equal, decide from the arc without extra turns: if it sweeps at most a half turn, use $P$;
+    otherwise use $P - 1$.
+  \item Pass \code{mismatch} and refuse the move when it is above your limit.
+  \item Put the segments into \code{makePath3} in the frame of your setup.
+\end{enumerate}
+\end{procedure}
+
+For G18 and G19, use \code{Axis3::Y} and \code{Axis3::X} (equation~\eqref{eq:ch15-uvw}).
+
+\subsection{Worked example: a path from program moves}
+
+The program is: from $(0, 0, 5)$, \code{G0 X4}; \code{G1 Z-4}; \code{G3 X4 Y0 I0 J0 P1} (a full turn about the
+origin); \code{G1 Z5}. Listing~\ref{lst:ch15-moves} builds its path in the world frame.
+
+\begin{lstlisting}[caption={A path from program moves},label={lst:ch15-moves}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+using namespace camclip;
+
+int main()
+{
+    // From (0, 0, 5): G0 X4; G1 Z-4; G3 X4 Y0 I0 J0 P1; G1 Z5 (I and J absolute).
+    const Point3 start{0, 0, 5}, top{4, 0, 5}, bottom{4, 0, -4};
+    std::vector<Result3<Segment3>> made = {
+        line3(start, top),                           // G0: a segment, never a cut
+        line3(top, bottom),                          // G1: the plunge
+        arc3(bottom, bottom, {0, 0, -4}, false, 1),  // G3 P1, equal ends: k = P
+        line3(bottom, top)};                         // G1: the retract
+    std::vector<Segment3> segs;
+    for (const Result3<Segment3>& m : made) {
+        if (!m.hasValue()) return 1;
+        segs.push_back(*m.value);
+    }
+    Result3<Path3> path = makePath3(Frame3(), segs);
+    if (!path.hasValue()) return 1;
+    for (std::size_t i = 0; i < segs.size(); ++i)
+        std::printf("segment %zu: kind %d, turns %d\n", i,
+                    static_cast<int>(segs[i].kind()), segs[i].turns());
+    std::printf("length %.10g\n", *length(*path.value).value);
+
+    // The plunge ends one ulp above the start of the arc: a gap, never bridged.
+    segs[1] = *line3(top, {4, 0, std::nextafter(-4.0, 0.0)}).value;
+    Result3<Path3> gap = makePath3(Frame3(), segs);
+    std::printf("gap: %s, %s, segment %lld\n", statusText(gap.status),
+                reasonText(gap.reason), static_cast<long long>(gap.segment));
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-moves
+\begin{lstlisting}[language=console]
+segment 0: kind 0, turns 0
+segment 1: kind 0, turns 0
+segment 2: kind 1, turns 1
+segment 3: kind 0, turns 0
+length 47.13274123
+gap: InvalidInput, a segment does not start where the one before it ends, segment 2
+\end{lstlisting}
+
+The length is $4 + 9 + 8\pi + 9$: the rapid, the plunge, the full circle of radius 4, and the retract. The second
+path has a gap of one unit in the last place between the plunge and the arc. \code{makePath3} names the arc,
+segment 2, as the segment that does not start where the one before it ends.
+
+% =====================================================================================================================
+\section{Evaluation}\label{sec:ch15-eval}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Point3>  pointAt(const Segment3& s, double t, const Frame3& frame = Frame3());
+Result3<Vector3> tangentAt(const Segment3& s, double t, const Frame3& frame = Frame3());
+Result3<double>  length(const Segment3& s);
+Result3<double>  parameterAt(const Segment3& s, double d);
+Result3<Box3>    bounds3(const Segment3& s, const Frame3& frame = Frame3());
+\end{lstlisting}
+
+Points, tangents and boxes are given in the world of \code{frame}. The default frame is the identity, which gives
+the local coordinates themselves. Each function refuses a segment of zero length or outside the domain.
+\code{pointAt} and \code{tangentAt} refuse a parameter outside $[0, 1]$, NaN included (\code{InvalidInput},
+\code{BadParameter}).
+
+\begin{description}
+  \item[\code{pointAt}] The point $P(t)$ of equation~\eqref{eq:ch15-curve}, lifted through the frame. At $t = 0$ it
+    is $S$ bit for bit, and at $t = 1$ it is $E$ bit for bit, wherever the exact curve passes through them: $S$
+    when the start is at the radius $r$ (always for the builders), $E$ when the end is, and both ends of a line.
+  \item[\code{tangentAt}] The unit tangent at $t$ in the direction of travel, within $256u$ radians of the exact
+    direction (V6.3).
+  \item[\code{length}] $\operatorname{hypot}(r\sweepang, h)$, within $32uL$ of the exact length; a line within $8uL$
+    (V7.1).
+  \item[\code{parameterAt}] The parameter at the arc length $d$ from the start: $d/L$, because the speed is
+    constant. It is within $34uL$ of $d$ in arc length (V7.2). A $d$ outside $[0, L]$ is \code{BadParameter}.
+  \item[\code{bounds3}] The tight box of the exact curve, rounded outward. It contains the exact curve, and each face
+    is within $\tol/2 + 12uD$ of an exact extremum (V9). The extremes of a helix are found without sampling: a world
+    coordinate along the curve is a sinusoid of the turning angle plus a linear drift, and only the first and the
+    last stationary point of each family can be extreme. A line in its own frame has the box of its ends, exactly.
+\end{description}
+
+\subsection{What evaluation guarantees}
+
+The evaluation bound $E$ of a segment is
+\begin{align}
+E_{\mathrm{loc}} &= 256u\,\bigl(\abs{\mu_S} + r\min(\Theta, 2) + \abs{h}\bigr) + \mathrm{ulp}(X) + 2^{-1060}
+  && \text{arcs and helices,} \notag\\
+E_{\mathrm{loc}} &= 4u\,\abs{E - S} + \mathrm{ulp}(X) + 2^{-1060} && \text{lines,} \label{eq:ch15-evalbound}\\
+E &= (1 + 2^{-40})\,E_{\mathrm{loc}} + 6uD + \mathrm{ulp}(X) + 2^{-1072} && \text{in a world frame.} \notag
+\end{align}
+Here $\mu_S = r - \abs{S_{uv} - c}$ (0 for the builders), $X$ is the largest coordinate size of the point and the
+stored ends, and $D$ is the distance of the local point from the origin of the frame. In the identity frame
+$E = E_{\mathrm{loc}}$. Since $r$, $\abs{h}$ and $\abs{\mu_S}$ are at most $2M$ (chapter~\ref{ch:geometry3d}),
+$E \le \tol/4 + 36uD$, and $E \le \tol/8 + 6uD$ when $D \le 2^{11}M$.
+
+V6 states that \code{pointAt} is within $E$ of the exact curve. The bound rests on the library assumptions A1 and A2
+for \code{std::sin}, \code{cos}, \code{atan2} and \code{hypot} (chapter~\ref{ch:3d-guarantees}). The turning angle is
+formed with its whole turns split off exactly, so a helix of \num{16383} turns is evaluated as well as one turn.
+
+\tname{t_path3} checks V6.1 against a double-double evaluation from the stored doubles, which does not use the
+platform's library. The worst case is 0.8660 of $E$, and no end is wrong (V6.2). The worst tangent is 0.0954 of $256u$
+(V6.3), the worst length 0.1802 of $32uL$ (V7.1), and the worst lookup 0.1696 of $34uL$ (V7.2). No box misses the
+curve, and the worst face is 0.0758 of its bound (V9.2); section~\ref{sec:ch18-cases} gives the cases. For circles in tilted frames and for the helix of example~15.1, whose
+box is $[-10, 10]^2 \times [-12, 0]$, the faces are within 0.0003 and 0.0005 of the bound (V9.3).
+
+% =====================================================================================================================
+\section{Split, Trim, Join, and Reverse}\label{sec:ch15-split}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Segment3 reversed(const Segment3& s) noexcept;
+\end{lstlisting}
+
+\code{reversed} is exact. The angle from $E$ to $S$ turning in the opposite direction is $\beta$ again, so the
+reversed segment has the same exact curve, traversed backward. It returns a plain \code{Segment3}: it validates
+nothing, and a default \code{Segment3} reversed is still a segment of zero length.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::pair<Segment3, Segment3>> split(const Segment3& s, double t);
+\end{lstlisting}
+
+\code{split} gives the pieces $[0, t]$ and $[t, 1]$ for $t$ strictly inside $(0, 1)$. It evaluates the split point
+$P$ once (V6), and the two pieces share it bit for bit: the first piece is $(S, P)$ and the second $(P, E)$. The rules:
+
+\begin{itemize}
+  \item \textbf{Kept data.} An arc or a helix keeps its centre, radius point, axis, direction and tag in both
+    pieces. Both pieces are arcs or helices, never lines. The pieces carry no planar bulge.
+  \item \textbf{Exact turns: the carry.} The first piece takes the turns $k_1$ of its computed turning angle. The
+    second takes $k_2 = k - k_1 - \mathit{carry}$. The carry is 1 exactly when the angle from $S$ to $P$ is larger
+    than the angle from $S$ to $E$, an exact comparison of the rays. The angles then add up exactly,
+    $\beta_1 + \beta_2 = \beta + 2\pi\,\mathit{carry}$, so the turning angles of the pieces add up to $\Theta$
+    exactly as real numbers.
+  \item \textbf{Equal pieces.} \code{split} gives the same pieces as \code{trim(s, 0, t)} and \code{trim(s, t, 1)}.
+  \item \textbf{Accuracy.} The exact curve of each piece is within $E(1 + \abs{h}/(r\Theta))$ of the original's at the
+    same turning angle (V8).
+\end{itemize}
+
+\subsection{Splits refused near an end}
+
+A split point is rounded. For $t$ very near an end, the rounded point can fall on the ray of that end, or beyond it,
+in turning angle. A piece would then turn the wrong way, or not at all (a sweep of 0 is a line, which would not keep
+the centre). \code{split} refuses such a $t$ with \code{InvalidInput} and \code{BadParameter}. For a line, the point
+can round onto the end: \code{ZeroLength}. A refused piece is shorter than
+\begin{equation}
+\pi E\,\Bigl(1 + \frac{\abs{h}}{r\Theta}\Bigr),
+\label{eq:ch15-refused}
+\end{equation}
+so a split is refused only within rounding of an end. A small radius far from the origin turns coarsely: $E$ is set
+by the large coordinates (equation~\eqref{eq:ch15-evalbound}), and $E/r$ radians can be a large angle. For $r$ below
+$E$ the split point can round onto the axis. The result is then \code{NumericFailure} with reason
+\code{ZeroRadius}.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::pair<Segment3, Segment3>> splitAtLevel(const Segment3& s, double level,
+                                                    Axis3 axis = Axis3::Z);
+\end{lstlisting}
+
+\code{splitAtLevel} splits where the axial coordinate equals \code{level}. The split point has that coordinate bit
+for bit. For an arc or a helix, \code{axis} must be the segment's own axis; a line can be split along any axis. The
+level must be strictly between the axial coordinates of the ends; otherwise the result is \code{InvalidInput} with
+\code{BadParameter}. An arc has equal axial ends, so it has no level to split at. A level that is not finite is
+\code{NonFinite}. Near an end the refusals are those of \code{split}, with $2E$ in place of $E$: the level replaces a
+coordinate, which errs by up to $3u\abs{h}$.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Segment3> trim(const Segment3& s, double t0, double t1);
+\end{lstlisting}
+
+\code{trim} gives the piece $[t_0, t_1]$, with $0 \le t_0 < t_1 \le 1$. Its ends are \code{pointAt}$(t_0)$ and
+\code{pointAt}$(t_1)$, and $S$ and $E$ exactly at 0 and 1. Parameters out of order or outside $[0, 1]$ are
+\code{BadParameter}. A piece of one point is \code{ZeroLength}, and an end that rounds onto the ray of the other end
+or beyond it is \code{BadParameter}, as for \code{split}. An end that rounds onto the axis is \code{NumericFailure}
+(\code{ZeroRadius}).
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Segment3> join(const Segment3& a, const Segment3& b, const Options3& opt = Options3());
+\end{lstlisting}
+
+\code{join} gives the segment of which \code{a} and \code{b} are consecutive pieces. It is \code{a}'s start,
+\code{b}'s end, and the exact sum of the turns $k_a + k_b + \mathit{carry}$, with the carry of \code{split}. The
+conditions, each \code{NotJoinable} (\code{InvalidInput}) when it fails:
+\begin{itemize}
+  \item \code{a} ends where \code{b} starts, bit for bit, and the tags are equal;
+  \item both are lines, or both are arcs or helices with the same axis, direction, centre and radius point;
+  \item the joint lies on the joined segment within $\tol + 8E$, with $\tol$ the length tolerance of the two pieces'
+    boxes and $E$ the joined segment's evaluation bound at the joint. For a helix the distance is measured across
+    the pitch: the joint's axial misfit at its own turning angle, times $r\Theta/L$. For lines it is the distance of
+    the joint from the line segment from \code{a}'s start to \code{b}'s end. For an arc without rise, the centre and
+    the radius point fix the joined curve, and no distance is tested.
+\end{itemize}
+A sum of turns of $2^{14}$ or more is \code{TooManyTurns}. A split point lies within $E$ of the curve ($2E$ at a
+level), so its misfit across the pitch is at most $\sqrt{4 + 4\pi^2}\,E < 8E$, whatever the slope of the helix. Every
+split and every split at a level therefore joins back. The joined segment is the original bit for bit, except for a
+planar bulge, which the pieces do not carry.
+
+\begin{keyresult}
+A split shares its point bit for bit, a split at a level has that level bit for bit, and the turn counts of the
+pieces are exact. \code{join} of the pieces gives the original segment bit for bit, and
+\code{reversed(reversed(s)) == s}. Paths are cut and put back together without tessellation and without drift.
+\end{keyresult}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=0.2,font=\sffamily\small]
+  % Side view in u-w (x-z) of the helix of example 15.1: u = 10 cos(6 pi t), w = -12 t, t in [0, 1]. The split at
+  % w = -6 is at t = 1/2: u = 10 cos(3 pi) = -10. Piece 1 (teal): t in [0, 1/2], sweep 3 pi - e (beta1 = pi - e,
+  % k1 = 1). Piece 2 (amber): t in [1/2, 1], sweep 3 pi + e (beta2 = pi + e, k2 = 3 - 1 - carry = 1, carry = 1).
+  \draw[constr] (0,2) -- (0,-14);
+  \node[font=\sffamily\scriptsize,text=muted,anchor=south] at (0,2) {axis};
+  \draw[constr] (-12,-6) -- (12,-6);
+  \node[font=\sffamily\scriptsize,text=muted,anchor=west] at (12,-6) {$w = -6$};
+  \draw[offsetpath,domain=0:0.5,samples=181,variable=\t] plot ({10*cos(1080*\t)},{-12*\t});
+  \draw[openpath,domain=0.5:1,samples=181,variable=\t] plot ({10*cos(1080*\t)},{-12*\t});
+  \node[vtx] at (10,0) {};
+  \node[anchor=west] at (10.5,0.4) {$S$};
+  \node[vtx] at (10,-12) {};
+  \node[anchor=west] at (10.5,-12.4) {$E$};
+  \node[vtx,fill=offsetline,minimum size=4.5pt] at (-10,-6) {};
+  \node[anchor=east,align=right,font=\sffamily\scriptsize] at (-10.8,-6) {$(-10, 0, -6)$\\shared bit for bit};
+  \node[anchor=west,align=left,text=offsetline,font=\sffamily\scriptsize] at (25,-0.5)
+    {piece 1: $\beta_1 = \pi - \epsilon$, $k_1 = 1$};
+  \node[anchor=west,align=left,font=\sffamily\scriptsize] at (25,-4.5)
+    {carry $= 1$: the angle from $S$ to the\\split point exceeds $\beta = 0$};
+  \node[anchor=west,align=left,text=openline,font=\sffamily\scriptsize] at (25,-8.5)
+    {piece 2: $\beta_2 = \pi + \epsilon$, $k_2 = 3 - 1 - 1 = 1$};
+  \node[anchor=west,align=left,font=\sffamily\scriptsize] at (25,-12.5) {join: $k = 1 + 1 + 1 = 3$};
+\end{tikzpicture}
+\caption{The split of the helix of example~15.1 at the level $-6$, seen from the side in $(u, w)$. Teal: the first
+piece, one and a half turns from $S$ down to the split point. Amber: the second piece, one and a half turns from the
+split point to $E$. The pieces share the split point bit for bit, and its $w$ is $-6$ bit for bit. The computed point
+lies just short of one and a half turns from $S$ ($y = \num{1.2e-15} > 0$), so $\beta_1 = \pi - \epsilon$ and $\beta_2 = \pi + \epsilon$. The
+whole segment has $\beta = 0$, so the angle from $S$ to the split point is larger than the angle from $S$ to $E$: the
+carry is 1. Each piece has one whole extra turn, and \code{join} gives $k = 1 + 1 + 1 = 3$ back.}
+\label{fig:ch15-split-join}
+\src{\file{src/path3/seg3.cpp}: \code{split}, \code{join}}
+\end{figure}
+
+\subsection{Worked example: a helix split at a level}
+
+The helix of listing~\ref{lst:ch15-helix-split} has the radius 10, three whole turns (a sweep of $6\pi$) and the rise
+$-12$. Its planar ends are equal, so the turns are given explicitly.
+
+\begin{lstlisting}[caption={A helix split at a level},label={lst:ch15-helix-split}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // Radius 10 about +z, from (10, 0, 0), three whole turns counter-clockwise
+    // (sweep 6 pi), rise -12. The planar ends are equal: the turns are explicit.
+    Result3<Segment3> h = arc3({10, 0, 0}, {10, 0, -12}, {0, 0, 0}, false, 3);
+    if (!h.hasValue()) return 1;
+    std::printf("helix: turns %d, length %.10g\n", h.value->turns(),
+                *length(*h.value).value);
+
+    Result3<std::pair<Segment3, Segment3>> parts = splitAtLevel(*h.value, -6.0);
+    if (!parts.hasValue()) return 1;
+    const Segment3& a = parts.value->first;
+    const Segment3& b = parts.value->second;
+    const Point3 p = a.end();
+    const double eps = parts.tolerance.length;
+    std::printf("split point: z = %.17g, shared bit for bit: %s\n", p.z,
+                p == b.start() ? "yes" : "no");
+    std::printf("within epsL/4 of (-10, 0, -6): %s\n",
+                distance(p, Point3{-10, 0, -6}) <= eps / 4 ? "yes" : "no");
+    std::printf("pieces: turns %d and %d, lengths %.10g and %.10g\n", a.turns(),
+                b.turns(), *length(a).value, *length(b).value);
+
+    Result3<Segment3> joined = join(a, b);
+    std::printf("join(pieces) == helix: %s\n",
+                joined.hasValue() && *joined.value == *h.value ? "yes" : "no");
+    std::printf("reversed(reversed(helix)) == helix: %s\n",
+                reversed(reversed(*h.value)) == *h.value ? "yes" : "no");
+
+    Result3<std::pair<Segment3, Segment3>> top = splitAtLevel(*h.value, 0.0);
+    std::printf("split at 0: %s, %s\n", statusText(top.status),
+                reasonText(top.reason));
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-helix-split
+\begin{lstlisting}[language=console]
+helix: turns 3, length 188.8771448
+split point: z = -6, shared bit for bit: yes
+within epsL/4 of (-10, 0, -6): yes
+pieces: turns 1 and 1, lengths 94.43857242 and 94.43857242
+join(pieces) == helix: yes
+reversed(reversed(helix)) == helix: yes
+split at 0: InvalidInput, a parameter, length or level outside its range
+\end{lstlisting}
+
+The length is $\operatorname{hypot}(60\pi, 12) = 188.87714484267724$, and each piece has the length
+$\operatorname{hypot}(30\pi, 6) = 94.43857242133862$, which is one and a half turns (V7.3). The level $-6$ is
+half way down, at half the sweep, $3\pi$: the point opposite the start. The tolerance of the work is
+$\tol = 2^{-28} \approx \num{3.7e-9}$: the half diagonal of the box $[-10, 10]^2 \times [-12, 0]$ is 15.4, and
+it rounds up to 16. The split point is within $\tol/4$ of $(-10, 0, -6)$: its $y$ is $10\sin(3\pi)$ as the library rounds it,
+about \num{1.2e-15}. Figure~\ref{fig:ch15-split-join} shows the turns of the pieces and the carry. The level 0 is the
+start's own level, not strictly between the ends, so \code{splitAtLevel} refuses it with \code{BadParameter}.
+
+\subsection{Accuracy of split and join}
+
+\tname{t_path3} checks V8.1 to V8.3 on random segments of every family. No split fails to join back. The worst piece
+is 0.6716 of $E(1 + \abs{h}/(r\Theta))$ (lines 0.8120), the worst refused piece 0.2009 of
+equation~\eqref{eq:ch15-refused}, and the worst joint across the pitch 0.0959 of $8E$. Section~\ref{sec:ch18-cases}
+gives the cases.
+
+% =====================================================================================================================
+\section{Contacts with a Plane}\label{sec:ch15-contacts}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+enum class ContactKind3 : std::uint8_t {
+    Crossing,      // the curve meets the plane at one parameter (it changes side, or an end is on it)
+    Tangent,       // the curve touches the plane and stays on one side
+    Coincident     // the curve lies in the plane over [tLow, tHigh]
+};
+
+struct Contact3 {
+    std::int64_t segment = -1;     // index in the path (-1 for one segment)
+    ContactKind3 kind = ContactKind3::Crossing;
+    // The parameter reported: 0 or 1 only for an exact contact at that end (then tLow == tHigh ==
+    // t); any other contact reports t strictly inside (0, 1), within [tLow, tHigh].
+    double t = 0.0;
+    double tLow = 0.0, tHigh = 0.0;   // the exact contact lies in [tLow, tHigh] (V11, V12)
+    Point3 point;                  // pointAt(t) in the world of the frame
+};
+\end{lstlisting}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::vector<Contact3>> intersect(const Segment3& s, const Plane3& localPlane,
+                                         const Frame3& frame = Frame3(),
+                                         const Options3& opt = Options3(),
+                                         const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{intersect} gives every contact of the segment with the plane, in nondecreasing $t$. The plane is in the local
+coordinates of the segment. Its normal need not be a unit vector, and it is not normalised for any decision. The
+\code{point} of each contact is \code{pointAt(t)} in the world of \code{frame}. A plane that misses the segment
+gives \code{Ok} with no contacts.
+
+\subsection{Exact contacts}
+
+These cases are decided exactly, on the caller's doubles (V10): the classification (crossing, tangent, coincident,
+none), the number of contacts (one per visit, over all $k$ turns), and the contacts at the ends.
+\begin{description}
+  \item[A line against any plane] The plane function is linear in $t$. The signs at the ends decide.
+  \item[An arc or a helix against a plane perpendicular to its axis] The normal is along the axis exactly. The
+    axial coordinate is linear in $t$, so the level is compared with $S_w$ and $E_w$. An arc in the plane is
+    \code{Coincident}.
+  \item[An arc against any plane, and a helix against a plane parallel to its axis] The plane meets the plane of the
+    circle in a line, and the plane function is a constant plus a sinusoid of the turning angle. The roots and the
+    tangency are signs of numbers $x + y\sqrt{\Delta}$ with $x$, $y$ and $\Delta$ exact.
+\end{description}
+The parameters of these contacts are rounded from exact quantities: within $5ut^*$ for lines, $4ut^*$ for a
+perpendicular plane, and $40ut^*$ for the sinusoid ($t^*$ the exact parameter; V11). The point is then within
+$L\abs{t - t^*} + E$ of the exact contact.
+
+\subsection{A helix against an oblique plane}
+
+A plane that is neither perpendicular nor parallel to the axis of a helix gives the transcendental function
+\begin{equation}
+f(t) = D_0 + a\cos(\Theta t) + b\sin(\Theta t) + l\,t.
+\label{eq:ch15-oblique}
+\end{equation}
+The library does not guess its roots. It encloses the stationary points of $f$; between them $f$ is monotone, and
+each proven change of sign is bisected to a bracket $[t_\mathrm{Low}, t_\mathrm{High}]$ at most $\tol_T/4$ wide
+that holds the exact root. Where the error bound of $f$ cannot decide (a tangency, or two crossings too close to
+bracket), the result is \code{NumericFailure} with reason \code{UnresolvedContact}, the first undecided interval in
+\code{tLow} and \code{tHigh}, and no contacts (V12). Treat that interval as a possible contact. The signs of $f$ at
+the ends are exact.
+
+\subsection{Rules of the parameters}
+
+\begin{itemize}
+  \item A contact reports $t = 0$ or $t = 1$ only when it is an exact contact at that end, with
+    $t_\mathrm{Low} = t_\mathrm{High} = t$. Any other contact reports $t$ strictly inside $(0, 1)$: a computed
+    parameter that rounds to an end is moved to the nearest double inside (V11.2).
+  \item The exact contact lies in $[t_\mathrm{Low}, t_\mathrm{High}]$, and the parameters are nondecreasing.
+  \item On a path, a contact at a joint is reported by both segments: segment $i$ at $t = 1$ and segment $i + 1$ at
+    $t = 0$.
+\end{itemize}
+
+\subsection{Caps and refusals}
+
+\code{limits.contacts} caps the contacts. It is checked before any allocation, against the most that the case can
+have: 1 for a line or a plane perpendicular to the axis; $2(k + 1)$ for an arc, or a helix against a plane parallel
+to its axis; $2(k + 3) + 1$ for a helix against an oblique plane. A case that could exceed the cap is
+\code{ResourceLimit}, even when the plane meets the curve less often. A segment with more turns than
+\code{limits.turns} is \code{ResourceLimit} (\code{TooManyTurns}). A plane with a point or a normal that is not
+finite is \code{NonFinite}, beyond $2^{250}$ \code{OutsideDomain}, and a zero normal is \code{ZeroVector}, each
+\code{InvalidInput}.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::vector<Contact3>> intersect(const Path3& path, const Plane3& localPlane,
+                                         const Options3& opt = Options3(),
+                                         const Limits3& limits = Limits3());
+Result3<Plane3> project(const Frame3& frame, const Plane3& worldPlane);
+\end{lstlisting}
+
+The path form gives the contacts of every segment, in order of segment and parameter, each with its segment index
+and its point in world coordinates. Every segment uses the path's tolerance. A segment that could exceed
+\code{limits.contacts} alone, or whose contacts would take the count so far over the cap, is \code{ResourceLimit}
+with that segment's index. A segment's refusal carries its index too.
+
+The plane is always in local coordinates. For a plane that you have in world coordinates, call \code{project}
+first:
+
+\begin{lstlisting}
+// A plane given in world coordinates, brought into the frame of the path.
+Result3<Plane3> local = project(path.frame(), worldPlane);
+if (!local.hasValue()) return 0;   // the status and the reason say why
+Result3<std::vector<Contact3>> hits = intersect(path, *local.value);
+\end{lstlisting}
+
+The projected plane is within the bounds of V1 of the exact one. The decisions are then exact for the projected
+plane, which differs from the world plane by that rounding.
+
+\subsection{Worked example: contacts of a helix with four planes}
+
+Listing~\ref{lst:ch15-contacts} intersects the helix of example~15.1 with four planes
+(figure~\ref{fig:ch15-helix-contacts}).
+
+\begin{lstlisting}[caption={Contacts of a helix with four planes},label={lst:ch15-contacts}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    Result3<Segment3> h = arc3({10, 0, 0}, {10, 0, -12}, {0, 0, 0}, false, 3);
+    if (!h.hasValue()) return 1;
+    const char* name[] = {"Crossing", "Tangent", "Coincident"};
+    const Plane3 planes[] = {
+        {{0, 0, -6}, {0, 0, 1}},      // z = -6: perpendicular to the axis
+        {{0, 0, 0}, {0, 1, 0}},       // y = 0: through the axis
+        {{10, 0, 0}, {1, 0, 0}},      // x = 10: tangent to the cylinder
+        {{0, 0, -6}, {0.2, 0, 1}}};   // oblique
+    for (const Plane3& plane : planes) {
+        Result3<std::vector<Contact3>> c = intersect(*h.value, plane);
+        if (!c.hasValue()) {          // UnresolvedContact: [tLow, tHigh] may hold one
+            std::printf("%s, %s, t in [%.9f, %.9f]\n", statusText(c.status),
+                        reasonText(c.reason), c.tLow, c.tHigh);
+            continue;
+        }
+        const double epsT = c.tolerance.parameter;
+        std::printf("%s: %zu contacts\n", statusText(c.status), c.value->size());
+        for (const Contact3& k : *c.value)
+            std::printf("  %s t = %.9f, bracket below epsT/4: %s\n",
+                        name[static_cast<int>(k.kind)], k.t,
+                        k.tHigh - k.tLow <= epsT / 4 ? "yes" : "no");
+    }
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-contacts
+\begin{lstlisting}[language=console]
+Ok: 1 contacts
+  Crossing t = 0.500000000, bracket below epsT/4: yes
+Ok: 7 contacts
+  Crossing t = 0.000000000, bracket below epsT/4: yes
+  Crossing t = 0.166666667, bracket below epsT/4: yes
+  Crossing t = 0.333333333, bracket below epsT/4: yes
+  Crossing t = 0.500000000, bracket below epsT/4: yes
+  Crossing t = 0.666666667, bracket below epsT/4: yes
+  Crossing t = 0.833333333, bracket below epsT/4: yes
+  Crossing t = 1.000000000, bracket below epsT/4: yes
+Ok: 4 contacts
+  Tangent t = 0.000000000, bracket below epsT/4: yes
+  Tangent t = 0.333333333, bracket below epsT/4: yes
+  Tangent t = 0.666666667, bracket below epsT/4: yes
+  Tangent t = 1.000000000, bracket below epsT/4: yes
+Ok: 3 contacts
+  Crossing t = 0.437172165, bracket below epsT/4: yes
+  Crossing t = 0.631638771, bracket below epsT/4: yes
+  Crossing t = 0.666666667, bracket below epsT/4: yes
+\end{lstlisting}
+
+\begin{enumerate}[(a)]
+  \item The plane $z = -6$ is perpendicular to the axis. It has one crossing, at $t = 1/2$, the point
+    $(-10, 0, -6)$, with the bracket $[0.49999999999999978, 0.50000000000000022]$.
+  \item The plane $y = 0$ holds the axis. The helix crosses it at every half turn: 7 crossings at $t = j/6$,
+    $j = 0, \ldots, 6$, at $z = 0, -2, \ldots, -12$. The crossings at $t = 0$ and $t = 1$ are exact contacts at the
+    ends, so they report 0 and 1 exactly.
+  \item The plane $x = 10$ is parallel to the axis and tangent to the cylinder of the helix. The helix touches it
+    once per turn and stays on one side: 4 \code{Tangent} contacts at $t = 0, 1/3, 2/3, 1$.
+  \item The plane through $(0, 0, -6)$ with the normal $(0.2, 0, 1)$ is oblique. Its function is
+    $f(t) = -12t + 6 + 2\cos(6\pi t)$. The three crossings are bracketed. Each bracket is about
+    \num{2e-12} to \num{3e-12} wide, below $\tol_T/4 = 2^{-38} \approx \num{3.6e-12}$
+    ($\tol_T = \tol/L = 2^{-28}/188.88$, rounded down to $2^{-36}$). The third root is $t = 2/3$ exactly, the point
+    $(10, 0, -8)$: the bracket holds it, and the reported $t$ is within the bracket, not equal to $2/3$.
+\end{enumerate}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x={(1cm,0)},y={(0.45cm,0.3cm)},z={(0,1cm)},scale=0.16,font=\sffamily\small]
+  % The helix of example 15.1 in the fixed oblique projection: (10 cos 6 pi t, 10 sin 6 pi t, -12 t), t in [0, 1],
+  % 541 samples (TikZ angles in degrees: 6 pi t = 1080 t degrees). The plane z = -6 drawn as the square
+  % [-11.5, 11.5]^2 at z = -6. Its crossing: t = 1/2, (-10, 0, -6). The crossings with y = 0: t = j/6, at
+  % (10 cos(pi j), 0, -2 j), j = 0 .. 6.
+  \draw[constr] (0,0,2) -- (0,0,-14);
+  \filldraw[fill=soft,draw=construct,line width=0.4pt,fill opacity=0.8]
+    (-11.5,-11.5,-6) -- (11.5,-11.5,-6) -- (11.5,11.5,-6) -- (-11.5,11.5,-6) -- cycle;
+  \node[font=\sffamily\scriptsize,text=muted,anchor=north] at (0,-11.5,-6) {$z = -6$};
+  \draw[openpath,line width=0.9pt,variable=\t,domain=0:1,samples=541]
+    plot ({10*cos(1080*\t)},{10*sin(1080*\t)},{-12*\t});
+  \foreach \j in {0,...,6}{ \node[vtx] at ({10*cos(180*\j)},0,{-2*\j}) {}; }
+  \node[vtx,fill=offsetline,minimum size=5pt] at (-10,0,-6) {};
+  \node[anchor=east,font=\sffamily\scriptsize] at (-11,0,-6) {$(-10, 0, -6)$};
+  \node[anchor=west,font=\sffamily\scriptsize] at (10.6,0,0) {$t = 0$};
+  \node[anchor=west,font=\sffamily\scriptsize] at (10.6,0,-12) {$t = 1$};
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}[font=\sffamily\small]
+  % f(t) = 0.2 x + (z + 6) = 2 cos(6 pi t) + 6 - 12 t for the oblique plane. Roots from the program:
+  % 0.4372, 0.6316, 0.6667 (2/3 exactly). The brackets are drawn 0.02 wide; their real widths are 2.9e-12,
+  % 1.9e-12 and 2.9e-12.
+  \begin{axis}[ecw,width=5.6cm,height=4.4cm,xlabel={$t$},ylabel={$f(t)$},xmin=0,xmax=1,
+      ytick={-4,0,4,8},xtick={0,0.5,1},title={\scriptsize oblique plane}]
+    \addplot[aCurve,domain=0:1,samples=400] {2*cos(1080*x) + 6 - 12*x};
+    \addplot[muted,line width=0.4pt,domain=0:1] {0};
+    \addplot[only marks,mark=*,mark size=1.6pt,color=teal] coordinates {(0.4372,0) (0.6316,0) (0.6667,0)};
+    \foreach \r in {0.4372,0.6316,0.6667}{
+      \edef\temp{\noexpand\draw[teal,line width=1.4pt] (axis cs:\r-0.008,-1.2) -- (axis cs:\r+0.008,-1.2);}
+      \temp
+    }
+  \end{axis}
+\end{tikzpicture}
+\hfill
+\begin{tikzpicture}[font=\sffamily\small]
+  % The plane x = 10: f(t) = 10 cos(6 pi t) - 10 <= 0, 0 at t = 0, 1/3, 2/3, 1 (the Tangent contacts).
+  \begin{axis}[ecw,width=4.4cm,height=4.4cm,xlabel={$t$},xmin=0,xmax=1,ytick={-20,-10,0},title={\scriptsize $x = 10$},
+      xtick={0,0.333333,0.666667,1},xticklabels={0,$\frac13$,$\frac23$,1}]
+    \addplot[jCurve,domain=0:1,samples=300] {10*cos(1080*x) - 10};
+    \addplot[only marks,mark=*,mark size=1.6pt,color=teal] coordinates {(0,0) (0.333333,0) (0.666667,0) (1,0)};
+  \end{axis}
+\end{tikzpicture}
+\caption{The contacts of the helix of example~15.1. Left: the helix (amber) in the oblique projection, with the plane
+$z = -6$ (grey) and its single crossing at $(-10, 0, -6)$ (teal); the navy dots are the 7 crossings with the plane
+$y = 0$, at $t = j/6$. Middle: the plane function of the oblique plane, $f(t) = -12t + 6 + 2\cos(6\pi t)$, with its
+three roots at 0.4372, 0.6316 and 0.6667 (teal dots); the teal bars below them are the brackets, drawn about
+$5\times10^{9}$ times wider than their real widths of about \num{3e-12}. Right: the plane function of $x = 10$,
+$10\cos(6\pi t) - 10$, which
+touches 0 without a change of sign at $t = 0, 1/3, 2/3, 1$: the four \code{Tangent} contacts.}
+\label{fig:ch15-helix-contacts}
+\src{\file{src/path3/plane3.cpp}; listing~\ref{lst:ch15-contacts}}
+\end{figure}
+
+\subsection{What contacts guarantee}
+
+The contacts with a perpendicular or a parallel plane are exact (V10): no classification or count was wrong. The
+parameters are within $5ut^*$ for lines, $4ut^*$ for perpendicular planes and $40ut^*$ for arcs (V11), at worst 0.1452
+of the bound, and $t$ is 0 or 1 only for an exact contact at that end. An oblique helix misses no root, and each
+bracket is within $\tol_T/4$ (V12). A plane near tangent can leave an interval unresolved, at worst 0.0029 of its
+bound (V12.4). A plane that you choose for a program, such as the level of a floor, is rarely near tangent.
+Table~\ref{tab:ch18-contacts} gives the counts of the cases.
+
+% =====================================================================================================================
+\section{Planar Paths in a Frame}\label{sec:ch15-planar}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Path3> liftPath(const Path& planar, const Frame3& frame, double level = 0.0);
+\end{lstlisting}
+
+\code{liftPath} makes a planar \code{Path} (chapter~\ref{ch:data}) a 3D path in \code{frame}, at the local level
+$z = \code{level}$. The rules:
+
+\begin{itemize}
+  \item Each planar line becomes a line. Each planar arc becomes an arc about $+z$, counter-clockwise for a positive
+    bulge. Its centre is the middle of the chord moved along its left normal by $(1 - b)(1 + b)/(4b)$ times the
+    chord, with $b$ the bulge; its radius point is its start.
+  \item Each segment keeps its bulge and its tag, and the path keeps its closed flag. An empty closed path stays
+    closed.
+  \item The last vertex of an open path starts no segment. Only its point is used: its bulge and tag are not
+    carried. A path of one vertex has no segment.
+  \item \code{InvalidInput}: a level that is not finite (\code{NonFinite}), beyond $2^{250}$, or a planar path
+    outside the planar domain (\code{OutsideDomain}); a segment of zero length (\code{ZeroLength}, with its index).
+    A closed planar path that repeats its first point as its last vertex has a closing segment of zero length.
+  \item \code{Unsupported} (\code{NotRepresentable}, with the index): an arc whose rounded centre is beyond
+    $2^{250}$ (a bulge near 0 on a long chord), or on an end of its chord (a chord of a few ulps). The planar arc is
+    valid, but the 3D arc about that centre cannot be represented.
+\end{itemize}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<Path> planarPath(const Path3& path, const Frame3& frame, double level = 0.0,
+                         const Options3& opt = Options3());
+\end{lstlisting}
+
+\code{planarPath} gives the planar path of a \code{Path3} that lies in the plane $z = \code{level}$ of
+\code{frame}. The rules:
+
+\begin{itemize}
+  \item Every stored end, carried into \code{frame} (V1), must be within $\tol$ of the level, and every arc's axis
+    must be parallel to the $z$ axis of \code{frame} within $\tol_A$ (in the path's own frame: the axis must be
+    \code{Z}). Otherwise the result is \code{Unsupported} with reason \code{NotCoplanar} and the segment's index. A
+    helix with its rise, and an arc about $x$ or $y$, are not coplanar.
+  \item A segment in the path's own frame (frame equality is bitwise) with both ends at the level exactly returns
+    its stored planar bulge, bit for bit. Any other arc gets the bulge $\tan(\Theta/4)$, with the sign of its
+    direction as seen from the $+z$ of \code{frame}.
+  \item A whole turn ($k = 1$, $\beta = 0$) becomes two half arcs, of bulge $\pm 1$, through the point half way
+    round.
+  \item More than one whole turn, or a whole turn and a part of one, is \code{Unsupported} with the reason
+    \code{NotRepresentable}, because a planar path does not hold them.
+  \item A planar result outside the planar domain is \code{InvalidInput} (\code{PlanarDomain}).
+\end{itemize}
+
+Lifted and recovered in the same frame, a planar path of two vertices or more comes back bit for bit: points,
+bulges, tags and the closed flag (V13). The open end vertex must carry no bulge or tag, as the planar builders make
+it. Recovered in another frame of the same plane, every vertex and every arc is within $\tol/4$ of the exact curve.
+
+\subsection{Worked example: a planar slot in a setup frame and back}
+
+Listing~\ref{lst:ch15-lift} lifts the slot of chapter~\ref{ch:measure} into the setup frame of
+listing~\ref{lst:ch14-lift} (origin $(100, 0, 50)$, $x$ axis along $(1, 1, 0)$) at the level $-3$ and
+gets it back.
+
+\begin{lstlisting}[caption={A planar slot in a setup frame and back},label={lst:ch15-lift}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // The slot of chapter 5: two lines and two half circles, 40 by 10.
+    Path slot;
+    slot.moveTo({0, 0}).lineTo({40, 0}).bulgeTo({40, 10}, 1.0).lineTo({0, 10})
+        .bulgeTo({0, 0}, 1.0).close();
+    // The setup frame of example 14.1: origin (100, 0, 50), x axis along (1, 1, 0).
+    Result3<Frame3> frame = makeFrame({100, 0, 50}, {0, 0, 1}, {1, 1, 0});
+    if (!frame.hasValue()) return 1;
+    Result3<Path3> lifted = liftPath(slot, *frame.value, -3.0);
+    if (!lifted.hasValue()) return 1;
+    std::printf("liftPath: %s, %zu segments, closed: %s\n", statusText(lifted.status),
+                lifted.value->size(), lifted.value->closed() ? "yes" : "no");
+
+    Result3<Path> back = planarPath(*lifted.value, *frame.value, -3.0);
+    bool same = back.hasValue() && back.value->closed &&
+                back.value->v.size() == slot.v.size();
+    for (std::size_t i = 0; same && i < slot.v.size(); ++i) {
+        const Vertex& v = back.value->v[i];
+        same = v.p.x == slot.v[i].p.x && v.p.y == slot.v[i].p.y &&
+               v.bulge == slot.v[i].bulge;
+    }
+    std::printf("planarPath: the slot bit for bit: %s\n", same ? "yes" : "no");
+    std::printf("lengths: planar %.10g, lifted %.10g\n", length(slot),
+                *length(*lifted.value).value);
+
+    Result3<Path> above = planarPath(*lifted.value, *frame.value, -2.9);
+    std::printf("planarPath at -2.9: %s, %s\n", statusText(above.status),
+                reasonText(above.reason));
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-lift
+\begin{lstlisting}[language=console]
+liftPath: Ok, 4 segments, closed: yes
+planarPath: the slot bit for bit: yes
+lengths: planar 111.4159265, lifted 111.4159265
+planarPath at -2.9: Unsupported, not in the plane of the planar path
+\end{lstlisting}
+
+The slot is closed, so its four vertices give four segments: two lines and two half arcs. Both lengths are
+$80 + 10\pi = 111.41592653589794$. In the same frame and at the same level, \code{planarPath} returns the
+stored points and bulges, so the slot comes back bit for bit. At the level $-2.9$ every end is 0.1 from the plane,
+far more than $\tol$, so the path is not coplanar.
+
+\subsection{What planar paths guarantee}
+
+V13: the lifted arc's exact curve is within $6\min(\beta, 2)(2uM_c + 7u\lambda w + \mathrm{ulp}(X)) + 4uw +
+2\,\mathrm{ulp}(X)$ of the planar arc, with $M_c$ the size of the chord's middle, $\lambda = \abs{1 - b^2}/\abs{4b}$
+and $w$ the chord. \tname{t_path3} checks it on random planar paths of lines, half arcs and arcs of bulge up to 2,
+open and closed, in random frames and at random levels. The worst case is 0.0453 of the bound, and 0.0002 of
+$\tol/4$ in another frame of the same plane. The fixed cases include a half circle on the chord from 1 to
+$1 + 2^{-52}$ (centre rounded onto an end: \code{NotRepresentable}), a level $10^{-300}$ off in the path's own frame,
+and an empty closed path. No case is wrong.
+
+% =====================================================================================================================
+\section{Tessellation (Opt-In)}\label{sec:ch15-tess}
+
+No operation of CamClip needs points along a curve. \code{tessellate} is for a back-plot, a display, or a program
+that cannot read arcs and helices.
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::vector<Point3>> tessellate(const Segment3& s, double deviation,
+                                        const Frame3& frame = Frame3(),
+                                        const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{tessellate} gives the points of a polyline, in the world of \code{frame}, with the ends kept. Every chord is
+within \code{deviation} of the exact curve at the same parameters, so the curve and the polyline are within
+\code{deviation} of each other (Hausdorff). A line is one chord. An arc or a helix of radius $r$ and turning angle
+$\Theta$ has $n$ equal chords in $t$:
+\begin{equation}
+n = \left\lceil \frac{\abs{\Theta}}{D} \right\rceil, \qquad
+D = \min\Bigl(\frac{\pi}{2},\ \sqrt{\frac{8(\delta - E)}{r}}\Bigr)\,(1 - 2^{-40}),
+\label{eq:ch15-chords}
+\end{equation}
+with $\delta$ the deviation and $E$ the evaluation bound (at most $\tol/2$). A chord of turning angle $D$ is off the
+circle by at most its sagitta $rD^2/8$; the rise is linear in $t$, so it does not increase the deviation; and
+each vertex can be off by up to
+$E$. The factor $1 - 2^{-40}$ makes $D$ slightly smaller than the limit, so that the rounding of $D$ cannot give a
+chord that exceeds the deviation.
+
+\begin{itemize}
+  \item \textbf{Deviation.} It must be in $[\tol, 2^{250}]$ and above $2E$. Otherwise the result is
+    \code{InvalidInput} (\code{BadParameter}).
+  \item \textbf{Caps.} More chords than \code{limits.segments}, or more than $2^{30}$, is \code{ResourceLimit}. The
+    count is checked before any allocation.
+\end{itemize}
+
+% listing: header camclip/path3.h
+\begin{lstlisting}
+Result3<std::vector<Point3>> tessellate(const Path3& path, double deviation,
+                                        const Limits3& limits = Limits3());
+\end{lstlisting}
+
+The path form gives the whole path in world coordinates. A shared joint point is given once, and a closed path does
+not repeat its first point: its closing chord runs from the last point back to the first. When the end mismatch of a
+segment is not 0, its exact curve ends on the ray through its end, not at the end (figure~\ref{fig:ch15-segment}),
+so the joint has two points, and the chord between them is in the polyline. The chord cap counts every chord, the
+closing chord and those at joints included, and a count equal to the cap is accepted. Each segment is checked before
+its allocation, and a refusal carries its index.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x={(1cm,0)},y={(0.45cm,0.3cm)},z={(0,1cm)},scale=0.22,font=\sffamily\small]
+  % One turn of radius 10 and rise -4 (t in [0, 1/3] of the helix of example 15.1) at the deviation 0.5:
+  % D = sqrt(8 * 0.5 / 10) = 0.6325 rad, n = ceil(2 pi / D) = ceil(9.93) = 10 chords of 36 degrees, the
+  % vertices at (10 cos 36 i, 10 sin 36 i, -0.4 i), i = 0 .. 10 (the test checks 11 points).
+  \draw[constr] (0,0,1.5) -- (0,0,-5.5);
+  \draw[openpath,line width=0.9pt,variable=\t,domain=0:1,samples=181]
+    plot ({10*cos(360*\t)},{10*sin(360*\t)},{-4*\t});
+  \draw[offsetpath,line width=0.8pt] plot[samples at={0,...,10},variable=\i]
+    ({10*cos(36*\i)},{10*sin(36*\i)},{-0.4*\i});
+  \foreach \i in {0,...,10}{ \node[vtx,fill=offsetline] at ({10*cos(36*\i)},{10*sin(36*\i)},{-0.4*\i}) {}; }
+  \node[anchor=west,font=\sffamily\scriptsize] at (10.5,0,0) {$t = 0$};
+  \node[anchor=west,font=\sffamily\scriptsize] at (10.5,0,-4) {$t = 1/3$};
+\end{tikzpicture}
+\qquad
+\begin{tikzpicture}[scale=0.6,font=\sffamily\small]
+  % One chord in plan, to scale (1 unit = 0.6 cm): the arc of radius 10 from 0 to 36 degrees and its chord from
+  % (10, 0) to (8.0902, 5.8779). The sagitta at 18 degrees: 10 (1 - cos 18 deg) = 0.4894 <= 0.5, from the chord's
+  % middle (9.5106 cos 18, 9.5106 sin 18) = (9.0451, 2.9389) to the arc (9.5106, 3.0902).
+  \begin{scope}[shift={(-8,0)}]
+    \draw[constr] (10,0) -- (8.6,0);
+    \draw[constr] (36:10) -- (36:8.6);
+    \draw[openpath] (10,0) arc[start angle=0,end angle=36,radius=10];
+    \draw[offsetpath] (10,0) -- (36:10);
+    \node[vtx,fill=offsetline] at (10,0) {};
+    \node[vtx,fill=offsetline] at (36:10) {};
+    \draw[dim] (18:9.5106) -- (18:10);
+    \node[anchor=west,font=\sffamily\scriptsize,align=left] at (18:10.15) {sagitta\\$r(1 - \cos 18^\circ)$\\$= 0.489
+      \le 0.5$};
+    \node[anchor=east,font=\sffamily\scriptsize,text=muted] at (8.6,0) {to the axis};
+  \end{scope}
+\end{tikzpicture}
+\caption{Tessellation of one turn of the helix of example~15.1 at the deviation 0.5, large enough to see. Left: the
+turn (amber), from $t = 0$ to $t = 1/3$, with its polyline (teal) in the oblique projection. With
+$D = \sqrt{8 \cdot 0.5/10} = 0.632$, the count is $\lceil 2\pi/D \rceil = \lceil 9.93 \rceil = 10$ chords, 11
+points. Right: one chord in plan, to scale, with its sagitta $10(1 - \cos 18^\circ) = 0.489$, within the deviation.
+The rise moves the chord and the curve together, so it does not increase the deviation.}
+\label{fig:ch15-tessellate}
+\src{\file{src/path3/path3.cpp}: \code{tessellate}}
+\end{figure}
+
+\subsection{Worked example: tessellation for a back-plot}
+
+Listing~\ref{lst:ch15-tessellate} tessellates the helix of example~15.1 at two deviations, finds the parameter at the
+arc length 50, and trims the middle half of the helix.
+
+\begin{lstlisting}[caption={Tessellation for a back-plot},label={lst:ch15-tessellate}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    Result3<Segment3> h = arc3({10, 0, 0}, {10, 0, -12}, {0, 0, 0}, false, 3);
+    if (!h.hasValue()) return 1;
+    for (double deviation : {0.01, 0.001}) {
+        Result3<std::vector<Point3>> pts = tessellate(*h.value, deviation);
+        if (!pts.hasValue()) return 1;
+        std::printf("deviation %g: %zu points\n", deviation, pts.value->size());
+    }
+    Result3<double> t = parameterAt(*h.value, 50.0);   // 50 mm along the helix
+    if (!t.hasValue()) return 1;
+    std::printf("parameterAt(50) = %.9f\n", *t.value);
+    Result3<Segment3> middle = trim(*h.value, 0.25, 0.75);
+    if (!middle.hasValue()) return 1;
+    std::printf("trim(0.25, 0.75): kind %d, turns %d, length %.10g\n",
+                static_cast<int>(middle.value->kind()), middle.value->turns(),
+                *length(*middle.value).value);
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch15-tessellate
+\begin{lstlisting}[language=console]
+deviation 0.01: 212 points
+deviation 0.001: 668 points
+parameterAt(50) = 0.264722341
+trim(0.25, 0.75): kind 2, turns 1, length 94.43857242
+\end{lstlisting}
+
+At the deviation 0.01, $D = \sqrt{0.008} = 0.0894$ and $6\pi/D = 210.7$, so there are 211 chords and 212 points. At
+0.001, $6\pi/D = 666.4$: 667 chords and 668 points. Ten times finer costs $\sqrt{10}$ times the points. The two
+ratios are far from whole numbers, so the counts are the same on every platform; a count could differ by one between
+platforms only for a ratio within rounding of a whole number. The parameter at the arc length 50 is $50/L$, because
+the speed is constant. The middle half is a helix (kind 2) of one and a half turns, 1 whole extra turn, with the
+length $\operatorname{hypot}(30\pi, 6)$.
+
+\subsection{What tessellation guarantees}
+
+V14: every chord is within the deviation, the ends are kept, and the counts follow
+equation~\eqref{eq:ch15-chords}. \tname{t_path3} checks five points per chord against the double-double curve, about
+700 million chord points per long part. The worst case is 1.0000 of the deviation and never above it: the sagitta
+reaches the deviation by design, as for the planar \code{flatten} of chapter~\ref{ch:measure}.
+
+% =====================================================================================================================
+\section{Accuracy}\label{sec:ch15-accuracy}
+
+Table~\ref{tab:ch15-accuracy} gives the guarantees of this chapter with their kinds and the worst cases measured in
+the long parts of \tname{t_path3}. A ``derived under A1, A2'' bound rests on the accuracy of the platform's \code{sin},
+\code{cos}, \code{atan2}, \code{acos} and \code{hypot}; check V6.0 measures it on each platform
+(chapter~\ref{ch:3d-guarantees}).
+
+{\small
+\begin{longtable}{@{}P{1.2cm}P{5.4cm}P{2.6cm}P{4.6cm}@{}}
+\caption{Guarantees V6 to V14 and their measured worst cases}\label{tab:ch15-accuracy}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Kind} & \textbf{Measured worst} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Kind} & \textbf{Measured worst} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V6 & \code{pointAt} within $E$; ends bit for bit; tangent within $256u$ & derived under A1, A2 & 0.8660 (V6.1);
+  ends 0 wrong; tangent 0.0954 \\
+V6.4 & Invalid requests refused, valid empty results \code{Ok}; caps before allocation; canonical forms & exact &
+  0 wrong \\
+V6.5 & Determinism; eight threads give the results of one bit for bit & exact & 0 differing \\
+V6.6 & Mismatch of \code{arc3} within $8u$ & derived & 0.4997 \\
+V7 & Length within $32uL$; \code{parameterAt} within $34uL$ & derived under A2 & 0.1802; 0.1696 \\
+V8 & Split, trim, join, reverse: shared point, level, turns, join and reversal exact; pieces within
+  $E(1 + \abs{h}/(r\Theta))$; refusals only within rounding of an end & exact; derived & joins 0 wrong; 0.6716;
+  refused pieces 0.2009 \\
+V8.5 & Paths: length within $(n + 1)u$; the segment results bit for bit; caps; \code{transformed} & exact; derived
+  & 0 wrong; transformed 0.8353 \\
+V9 & \code{bounds3} contains the curve; faces within $\tol/2 + 12uD$ & derived under A1, A2 & 0 outside; 0.0758 \\
+V10 & Exact contacts of lines, arcs, and helices against perpendicular or parallel planes & exact & 0 wrong \\
+V11 & Contact parameters; $t = 0$ or 1 only when exact & derived & 0.1452 \\
+V12 & Oblique helix: no root missed; brackets $\tol_T/4$; unresolved reported & derived under A1, A2 & 0 missed
+  roots; unresolved intervals 0.0029 \\
+V13 & Planar paths: bit for bit in the same frame; $\tol/4$ in another & exact; derived & 0.0453 \\
+V14 & Tessellation within the deviation & the deviation & 1.0000, by design \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md}, sections~5.2 and~5.7: \tname{t_path3} and \tname{t_path3_long}}
+
+Each check prints its worst case against its bound in a \code{GUARANTEE} line, and the doubles of the worst case
+in hexadecimal in a \code{WORST} line. A case is named by its section, the seed of the section and its number, so
+\code{t\_path3 <seed> 100000} reproduces it. Section~\ref{sec:ch18-cases} gives the cases and the platforms of
+each row.
+
+% =====================================================================================================================
+\section{Limits}\label{sec:ch15-limits}
+
+\begin{itemize}
+  \item \textbf{Arcs only about an axis of the frame.} An arc or a helix turns about the local $x$, $y$ or $z$ axis.
+    For an arc about another axis, make a frame whose $z$ axis is that axis (\code{makeFrame},
+    chapter~\ref{ch:3d-frames}), and put the arc in a path of its own in that frame.
+  \item \textbf{No ellipses.} A circle seen obliquely is an ellipse. Keep the circle in its own frame; do not
+    project it.
+  \item \textbf{Turns.} At most $2^{14} - 1 = \num{16383}$ whole extra turns per segment. Split a longer helix into
+    several segments.
+  \item \textbf{The oblique helix can be unresolved.} A plane near tangent to a helix can give
+    \code{NumericFailure} (\code{UnresolvedContact}). Treat the interval as a possible contact, or choose a plane
+    that is perpendicular or parallel to the axis, where the answer is exact.
+  \item \textbf{Work far from the frame origin.} The tolerance of a call comes from the larger of the local and the
+    world coordinates (\file{docs/geometry3d.md}, section~4.1). A small helix far from the origin of its frame, or a
+    frame far from the world origin, gets the tolerance of the large coordinates. This makes $\tol_T$, the brackets
+    of the oblique helix, the joint test of \code{join}, the splits near an end, and the smallest deviation of
+    \code{tessellate} coarser. The bounds still hold as stated. Put the frame origin near the work.
+  \item \textbf{Bulges.} A planar path holds at most one whole turn of an arc, as two half arcs. More turns are
+    \code{NotRepresentable}.
+\end{itemize}
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch15-summary}
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}
+\label{tab:ch15-guarantees}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.0cm}LP{4.4cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+V6 & \code{pointAt} and \code{tangentAt}; the stored ends returned bit for bit; invalid requests refused; threads &
+  $E$ (equation~\eqref{eq:ch15-evalbound}); tangent $256u$; ends exact \\
+V6.6 & The mismatch that \code{arc3} reports & $8u$ of the exact value $+ 2^{-1060}$ \\
+V7 & \code{length} and \code{parameterAt} & $32uL$ (lines $8uL$); $34uL$ \\
+V8 & \code{split}, \code{splitAtLevel}, \code{trim}, \code{join}, \code{reversed}; paths & exact sharing, levels,
+  turns and joins; pieces $E(1 + \abs{h}/(r\Theta))$ \\
+V9 & \code{bounds3} & containment exact; faces $\tol/2 + 12uD$ \\
+V10 & Contacts of lines, arcs, and helices against perpendicular or parallel planes & exact \\
+V11 & Contact parameters & $5ut^*$, $4ut^*$, $40ut^*$ \\
+V12 & Contacts of a helix with an oblique plane & no root missed; brackets $\tol_T/4$ \\
+V13 & \code{liftPath} and \code{planarPath} & exact in the same frame; $\tol/4$ in another \\
+V14 & \code{tessellate} & the caller's deviation \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/path3.h}; \file{docs/geometry3d.md}, section~5.2}
+\end{table}
+
+Chapter~\ref{ch:3d-solids} gives the layered solids, and chapter~\ref{ch:3d-cuts} the removal volumes that a cutter sweeps
+along the segments of a \code{Path3}.

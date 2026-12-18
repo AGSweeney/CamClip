@@ -1,0 +1,1458 @@
+\chapter{Cuts: Removal Volumes and Stock Updates}\label{ch:3d-cuts}
+
+This chapter tells you how to remove material from a layered stock. It gives the removal volume of a vertical
+flat-ended cutter along one move, the update of a stock by a batch of moves as one transaction, the tolerance of a
+cut, and every refusal with its \code{Status3} and \code{Reason3}. It also tells you how to replay the moves of a
+program into a path and its cutting flags, and how the release fixtures check the whole chain against closed forms.
+The functions are in the header \file{camclip/sweep3.h}. The replay is in \file{examples/stock3d/moves3.h}, which is
+an example of the mapping that your program owns, not a public header. Table~\ref{tab:ch17-functions} lists the
+functions of this chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}\label{tab:ch17-functions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}LP{1.4cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{removePrism(stock, footprint, low, high)} & The stock minus the prism of a planar region over $[low, high)$, in
+  place, with the strong guarantee; the value is the slab count & \ref{sec:ch17-prism} \\
+\code{Cutter3}, \code{CutterProfile3} & A vertical cutter: profile, radius, cutting length and axis &
+  \ref{sec:ch17-cutter} \\
+\code{removal(move, cutter)} & The removal volume of one move: a footprint and its levels (\code{Removal3}) &
+  \ref{sec:ch17-removal} \\
+\code{removal(tip, cutter)} & The removal volume of a cutter that stands with its tip at a point &
+  \ref{sec:ch17-removal} \\
+\code{cutStock(stock, path, cutting, cutter)} & The stock minus the removal volume of every flagged move, as one
+  transaction; the value is the slab count & \ref{sec:ch17-cutstock} \\
+\code{replay} (example) & A path in the stock's frame, one cutting flag per segment, and the lists of rapids and
+  skipped moves & \ref{sec:ch17-replay} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/sweep3.h}, \file{examples/stock3d/moves3.h}}
+\end{table}
+
+The header has two layers, so that the solid model needs no tool vocabulary:
+
+\begin{description}
+  \item[The tool-free primitive] \code{removePrism} subtracts the prism of a planar footprint from the stock. It knows
+    no tool. Use it with footprints of your own: a drill pattern, a profile, or the footprint of your own tool model.
+  \item[The cutter layer] \code{removal} gives the removal volume of a \code{Cutter3} along one move of a
+    \code{Path3}. \code{cutStock} applies the removal volumes of the moves that you flag to the stock, as one
+    transaction.
+\end{description}
+
+The library never reads a program, never classifies a move from its geometry, and never selects a tool. Your program
+does these tasks. Chapter~\ref{ch:3d-solids} gives the layered solid, its half-open levels, and the Booleans that this
+chapter uses. Chapter~\ref{ch:3d-paths} gives the segments of a path. Chapter~\ref{ch:3d-overview} gives the result
+type \code{Result3}, the tolerance model and the 3D domain.
+
+\begin{note}
+\file{camclip/camclip.h} does not include \file{sweep3.h}. Include \file{camclip/camclip3d.h}, or
+\file{camclip/sweep3.h} alone. No function of this chapter throws an exception, except \code{std::bad\_alloc}. Every
+function is re-entrant and safe to call from several threads on shared const inputs.
+\end{note}
+
+% =====================================================================================================================
+\section{The Tool-Free Primitive: \texttt{removePrism}}\label{sec:ch17-prism}
+
+% listing: header camclip/sweep3.h
+\begin{lstlisting}
+Result3<std::size_t> removePrism(LayeredSolid& stock, const Region& footprint, double low, double high,
+                                 const Options3& opt = Options3(), const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{removePrism} removes from \code{stock} every point whose local $(x, y)$ is in \code{footprint} and whose level
+$z$ is in $[low, high)$. It changes the stock in place. The rules are:
+
+\begin{description}
+  \item[Levels] \code{low} and \code{high} are levels of the stock's frame. Each level must be finite
+    (\code{NonFinite}) and at most $2^{250}$ in size (\code{OutsideDomain}). Then \code{low} must be below
+    \code{high} (\code{BadParameter}). Each refusal is \code{InvalidInput}. The levels are kept bit for bit: they
+    become levels of the stock where the prism ends inside a slab.
+  \item[Footprint] The footprint is a planar \code{Region} in the local $(x, y)$ of the stock's frame. A footprint
+    whose status is \code{Fallback} or \code{InvalidInput} is refused with \code{UnusableRegion}. A footprint
+    outside the planar domain is refused with \code{OutsideDomain}. An empty footprint removes nothing: the result is
+    \code{Ok} and the stock does not change.
+  \item[The difference] The prism is subtracted with the Boolean of chapter~\ref{ch:3d-solids}. There is one planar
+    Boolean for each interval of the common refinement where both the stock and the prism have material. A failure
+    is reported as \code{subtract} reports it, with the interval in \code{slab}. The caps of \code{Limits3} apply as
+    there.
+  \item[Strong guarantee] On any failure, \code{std::bad\_alloc} included, the stock does not change, bit for bit.
+    The result is built whole and swapped in only when every interval has passed.
+  \item[Tolerance] The box of work is the XY box of the stock's regions and the footprint. The levels do not enter.
+\end{description}
+
+Use \code{removePrism} when you have the footprint yourself:
+
+\begin{itemize}
+  \item a drill pattern: the discs of the holes, through the stock or to a depth;
+  \item a profile or a pocket that your program has offset with the planar API;
+  \item the footprint of your own tool model, for example the shadow of a holder;
+  \item a proven inner bound of a move that \code{cutStock} refuses, for example a ramp (section~\ref{sec:ch17-moves}).
+\end{itemize}
+
+The fragment below drills four holes of radius 3 through the plate of the first 3D program of
+chapter~\ref{ch:3d-overview}, a rectangle of $60 \times 40$ over $Z \in [-20, 0)$. The footprint is one region of four discs. The plate keeps one slab, whose region
+has the outline and four holes.
+
+\begin{lstlisting}
+// Four holes of radius 3 through the plate, as one footprint.
+Paths holes;
+for (double x : {10.0, 20.0, 40.0, 50.0})
+    holes.push_back(circle({x, 10}, 3));
+Result3<std::size_t> drilled = removePrism(plate, makeRegion(holes), -20, 0);
+// drilled: Ok, 1 slab; the volume is 48000 - 4 (9 pi) 20
+\end{lstlisting}
+
+\subsection{Limits}
+
+\code{removePrism} removes a prism: a planar footprint between two levels. It cannot remove a sloped or curved floor.
+To model a ramp or a ball-end finish, subtract a staircase of prisms that lies inside the true removal. Such an inner
+bound never removes material that the cutter does not reach. It leaves a staircase of material that the true cutter
+removes.
+
+% =====================================================================================================================
+\section{The Cutter}\label{sec:ch17-cutter}
+
+% listing: header camclip/sweep3.h
+\begin{lstlisting}
+enum class CutterProfile3 : std::uint8_t { FlatEnd, BallEnd, BullNose, Drill };
+
+struct Cutter3 {
+    CutterProfile3 profile = CutterProfile3::FlatEnd;
+    double  radius = 0.0;      // finite, > 0, at most 2^250
+    double  length = 0.0;      // the cutting length; finite, > 0, at most 2^250
+    Vector3 axis{0.0, 0.0, 1.0};
+};
+\end{lstlisting}
+
+A \code{Cutter3} is a profile, a radius $r$, a cutting length $H$ and an axis. All four are your doubles. The tip is
+the centre of the flat end. The cutter removes the cylinder of radius $r$ from the tip up to $H$ above the tip. The
+axis points from the tip toward the shank, in the local coordinates of the stock's frame.
+
+Every function of the cutter layer checks the cutter first, in this order. The first check that fails gives the
+result:
+
+\begin{enumerate}
+  \item The numbers, each \code{InvalidInput}. The radius, then the length: not finite (\code{NonFinite}), not
+    positive (\code{BadParameter}), above $2^{250}$ (\code{OutsideDomain}). Then the axis: a component not finite
+    (\code{NonFinite}), or all three components zero (\code{ZeroVector}).
+  \item The profile. \code{BallEnd}, \code{BullNose} and \code{Drill} are \code{Unsupported} with reason
+    \code{UnsupportedProfile}.
+  \item The axis direction. The axis must be $+z$ exactly: $x = 0$, $y = 0$ and $z > 0$ as doubles. Any other
+    direction is \code{Unsupported} with reason \code{TiltedAxis}. An axis of $(0, 2^{-1074}, 1)$ is refused. An axis
+    of $(0, 0, 10^{-300})$ is accepted: the length of the axis does not matter.
+\end{enumerate}
+
+Thus a drill with a radius that is not finite gives \code{NonFinite}, not \code{UnsupportedProfile}. A ball end with
+a tilted axis gives \code{UnsupportedProfile}. There is no lower bound on the radius: a radius below the tolerance is
+accepted and flagged (section~\ref{sec:ch17-tolerance}).
+
+\begin{note}
+The axis test is exact. A cutter that is vertical in the setup frame is vertical, and a cutter that is not vertical by
+one unit in the last place is not. If your machine has a tilted spindle, give the stock a frame of its own whose $z$
+axis is the spindle axis (chapter~\ref{ch:3d-frames}).
+\end{note}
+
+% =====================================================================================================================
+\section{Which Moves Can Cut}\label{sec:ch17-moves}
+
+Your flags alone decide which moves cut. \code{cutStock} takes one flag for each segment of the path:
+
+\begin{itemize}
+  \item A move cuts only if you flag it. The library never classifies a move from its geometry.
+  \item A rapid is never a cut. A replay refuses a rapid that is flagged as cutting (section~\ref{sec:ch17-replay}).
+  \item The library does not select a tool. The cutter of the call is the cutter of every flagged move.
+  \item A move that you do not flag is not checked and not swept. It removes nothing, wherever it goes. A ramp that
+    you do not flag is accepted.
+\end{itemize}
+
+A flagged move is supported when the tip of the cutter stays at one local level along it, or when the cutter moves
+along its own axis. The test is exact, on the stored doubles of the segment (table~\ref{tab:ch17-moves}).
+
+\begin{table}[htbp]
+\centering
+\caption{The cutting moves}\label{tab:ch17-moves}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.6cm}P{4.6cm}L@{}}
+\toprule
+\textbf{Move} & \textbf{Exact test} & \textbf{Result} \\
+\midrule
+A line at one level & \code{start.z == end.z} & Supported \\
+An arc about local $z$ & \code{Axis3::Z}, either direction, any number of whole turns (its ends share $z$ by the
+  canonical form of chapter~\ref{ch:3d-paths}) & Supported \\
+A plunge or a retract & \code{start.x == end.x} and \code{start.y == end.y} & Supported \\
+A ramp & a line with neither test true & \code{Unsupported}, \code{NotConstantLevel} \\
+A helix with a rise & \code{SegmentKind3::Helix}, whole turns included & \code{Unsupported}, \code{NotConstantLevel} \\
+An arc about local $x$ or $y$ & \code{Axis3::X} or \code{Axis3::Y}, even with its ends at one level &
+  \code{Unsupported}, \code{NotConstantLevel} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/sweep3.h}, \file{src/sweep3/sweep3.cpp}}
+\end{table}
+
+A refused move gives \code{Unsupported} with reason \code{NotConstantLevel}. The \code{segment} and \code{operation}
+of the result are the index of the move in the path (0 for \code{removal}). No move is flattened to a level that it
+does not keep: a ramp one unit in the last place deep is refused like any other ramp.
+
+\begin{warning}
+Do not flatten a ramp or a helix to its lower level and cut it as a level move. The flattened removal includes
+material above the ramp that the cutter never reaches. The stock model then shows air where material is, and a later
+tool path can drive through that material at feed or at rapid. Cut a ramp with your own inner bound
+(\code{removePrism}), or do not flag it.
+\end{warning}
+
+% =====================================================================================================================
+\section{The Removal Volume}\label{sec:ch17-removal}
+
+% listing: header camclip/sweep3.h
+\begin{lstlisting}
+struct Removal3 {
+    Region footprint;
+    double low = 0.0, high = 0.0;
+};
+\end{lstlisting}
+
+% listing: header camclip/sweep3.h
+\begin{lstlisting}
+Result3<Removal3> removal(const Segment3& move, const Cutter3& cutter, const Options3& opt = Options3());
+Result3<Removal3> removal(Point3 tip, const Cutter3& cutter, const Options3& opt = Options3());
+\end{lstlisting}
+
+The removal volume of a move is a footprint, a planar region, extruded over the half-open levels $[z_{\min},
+\mathit{top})$. \code{removal} gives it without a stock. You can apply it with \code{removePrism}, or use the
+footprint for your own checks. \code{cutStock} uses the same construction for each flagged move.
+
+\subsection{The footprint}
+
+The footprint is the planar \code{sweep} of chapter~\ref{ch:booleans} (section~\ref{sec:ch07-sweep}) of the cutter
+disc along the centreline of the move, projected to the $XY$ plane of the frame. The disc is \code{circle(0, r)}: a
+circle of two half arcs about the origin, exact. The centreline is:
+
+\begin{description}
+  \item[A line] The projections of its stored ends, exact.
+  \item[An arc without whole turns] $n = \lceil \abs{\sweepang}/(\pi/2) \rceil \le 4$ planar arcs through the
+    projections of \code{pointAt(j/n)}, $j = 0, \dots, n$, each of bulge $\tan(\sweepang/4n)$. The sweep $\sweepang$
+    comes from \code{helixForm}. When two of those points coincide (an arc within rounding of its chord, a few units in
+    the last place in radius), the centreline is the chord.
+  \item[An arc with whole turns] One full circle through \code{pointAt(0)} about the centre, as two half arcs. One full
+    turn covers every point that the turns cover, so the footprint is the band of one turn.
+  \item[A plunge, a retract, or a standing cutter] The disc \code{circle(c, r)} about the point, with one rounding per
+    coordinate. A centreline that collapses to one point gives the disc too.
+\end{description}
+
+The planar centreline lies within $\delta = 4E$ of the projected exact curve, where $E$ is the evaluation bound of a
+segment (chapter~\ref{ch:3d-paths}; exact for lines, so $\delta = 0$ there). A centreline that collapses to its chord or
+to one point lies within $2R + E < 7E$ (V21.5). In both cases $\delta \le \tol$. Figure~\ref{fig:ch17-footprints}
+shows the footprints of a line and of a quarter arc.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1.15mm,y=1.15mm,font=\sffamily\small]
+  % Example 17.1, to scale (1 unit = 1 mm of the model). Cutter radius r = 3.
+  % Left: the line (0,0) -> (40,0). Its footprint is the stadium: the rectangle [0,40] x [-3,3] and the two half
+  % discs of radius 3 about the ends; area pi r^2 + 2 r L = 9 pi + 240 = 268.27.
+  \begin{scope}
+    \path[fill=bandfill] (0,-3) -- (40,-3) arc[start angle=-90,end angle=90,radius=3] -- (0,3)
+      arc[start angle=90,end angle=270,radius=3] -- cycle;
+    \draw[constr] (0,0) circle[radius=3] (40,0) circle[radius=3];
+    \draw[offsetpath] (0,-3) -- (40,-3) arc[start angle=-90,end angle=90,radius=3] -- (0,3)
+      arc[start angle=90,end angle=270,radius=3] -- cycle;
+    \draw[openpath,dirmark=0.55] (0,0) -- (40,0);
+    \node[vtx,fill=openline] at (0,0) {};
+    \node[vtx,fill=openline] at (40,0) {};
+    \draw[dim] (0,-6) -- node[below,font=\sffamily\scriptsize] {$L = 40$} (40,-6);
+    \draw[dim] (43,0) -- node[right,font=\sffamily\scriptsize] {$r$} (43,3);
+    \node[font=\sffamily\small] at (20,-12.5) {$\pi r^2 + 2rL = 268.27$};
+  \end{scope}
+  % Right: the quarter arc of radius R = 20 about (0,0) from (20,0) to (0,20). The footprint is the annular sector
+  % between R - r = 17 and R + r = 23 over 0..90 degrees and the half discs of radius 3 about the two ends;
+  % area pi r^2 + (pi/4)(23^2 - 17^2) = 9 pi + 60 pi = 216.77.
+  \begin{scope}[shift={(62,-8)}]
+    \path[fill=bandfill] (23,0) arc[start angle=0,end angle=90,radius=23]
+      arc[start angle=90,end angle=270,radius=3] arc[start angle=90,end angle=0,radius=17]
+      arc[start angle=180,end angle=360,radius=3] -- cycle;
+    \draw[constr] (0,0) -- (23,0) (0,0) -- (0,23);
+    \draw[constr] (0,0) -- (45:20);
+    \node[font=\sffamily\scriptsize,anchor=south east] at (45:10) {$R = 20$};
+    \fill[construct] (0,0) circle[radius=0.6];
+    \draw[offsetpath] (23,0) arc[start angle=0,end angle=90,radius=23]
+      arc[start angle=90,end angle=270,radius=3] arc[start angle=90,end angle=0,radius=17]
+      arc[start angle=180,end angle=360,radius=3] -- cycle;
+    \draw[openpath,dirmark=0.55] (20,0) arc[start angle=0,end angle=90,radius=20];
+    \node[vtx,fill=openline] at (20,0) {};
+    \node[vtx,fill=openline] at (0,20) {};
+    \node[font=\sffamily\scriptsize,anchor=south] at (15.6,0) {17};
+    \node[font=\sffamily\scriptsize,anchor=south] at (24.6,0) {23};
+    \node[font=\sffamily\small] at (12,-4.5) {$\pi r^2 + \pi R r = 216.77$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The footprints of a line move and of an arc move (example~\ref{lst:ch17-removal}), to scale, for a cutter of
+radius $r = 3$. Amber: the centreline of the move, with its direction and its ends. Muted, dashed: the cutter disc at
+the ends of the line, and the radii and centre of the arc. Teal with a light fill: the footprint, the planar sweep of
+the disc along the centreline. Left: the line from $(0, 0)$ to $(40, 0)$ gives a stadium. Right: the quarter arc of
+radius 20 about $(0, 0)$ gives the annular sector between the radii 17 and 23 and a half disc at each end.}
+\label{fig:ch17-footprints}
+\src{\file{src/sweep3/sweep3.cpp}; \tname{t_manual3d_cuts}}
+\end{figure}
+
+\subsection{The levels}
+
+Let the tip levels of the move be $z_{\min} \le z_{\max}$. They are equal except for a plunge or a retract. The
+removal volume is the footprint over $[z_{\min}, \mathit{top})$:
+\begin{equation}
+\mathit{top} = \text{the smallest double not below the exact } z_{\max} + H.
+\end{equation}
+The library forms the exact sum with TwoSum: the rounding error of $z_{\max} + H$ is itself a double. When the error
+shows that the rounded sum is below the exact one, $\mathit{top}$ is the next double up. Rounding upward never leaves
+a sliver of material at the top of the cutting length that the exact cutter removes. It moves the level by at most one
+unit in the last place. A top above $2^{250}$ is refused with \code{OutsideDomain}.
+
+For a tip at $-2$ and $H = 20$ the sum is exact and $\mathit{top} = 18$. For a tip at $-0.1$ and $H = 20$ the sum
+rounded to nearest is $19.9$, which is below the exact sum of the two doubles. Then $\mathit{top}$ is
+$19.900000000000002$, the next double. Figure~\ref{fig:ch17-removal-levels} shows both cases and the levels of a
+plunge.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1mm,y=1mm,font=\sffamily\small]
+  % Left: a side view (x, z) of the line of example 17.1 at the tip level -2, cutter r = 3, H = 20. The footprint
+  % spans x in [-3, 43]; the removal is [-2, 18): the floor belongs to it (solid), the top does not (dashed).
+  \begin{scope}
+    \fill[bandfill] (-3,-2) rectangle (43,18);
+    \draw[offsetpath] (-3,18) -- (-3,-2) -- (43,-2) -- (43,18);
+    \draw[offsetpath,dashed] (-3,18) -- (43,18);
+    \draw[constr] (-3,-2) rectangle (3,18);
+    \draw[openpath,dirmark=0.55] (0,-2) -- (40,-2);
+    \draw[dim] (48,-2) -- node[right,font=\sffamily\scriptsize] {$H = 20$} (48,18);
+    \node[anchor=east,font=\sffamily\scriptsize] at (-4,-2) {$z_{\min} = z_{\max} = -2$};
+    \node[anchor=east,font=\sffamily\scriptsize] at (-4,18) {$\mathit{top} = 18$};
+    \node[font=\sffamily\scriptsize,text=muted] at (20,8) {footprint over $[-2, 18)$};
+    \node[font=\sffamily\small\bfseries,text=navy] at (20,-8) {Level move};
+  \end{scope}
+  % Right: a plunge at x = 10 from z = 5 to z = -5: the disc x in [7, 13] over [-5, 5 + 20) = [-5, 25).
+  \begin{scope}[shift={(78,-7)}]
+    \fill[bandfill] (7,-5) rectangle (13,25);
+    \draw[offsetpath] (7,25) -- (7,-5) -- (13,-5) -- (13,25);
+    \draw[offsetpath,dashed] (7,25) -- (13,25);
+    \draw[openpath,dirmark=0.6] (10,5) -- (10,-5);
+    \node[anchor=west,font=\sffamily\scriptsize] at (14,-5) {$z_{\min} = -5$};
+    \node[anchor=west,font=\sffamily\scriptsize] at (14,5) {$z_{\max} = 5$};
+    \node[anchor=west,font=\sffamily\scriptsize] at (14,25) {$\mathit{top} = 25$};
+    \draw[constr] (6,5) -- (14,5);
+    \node[font=\sffamily\small\bfseries,text=navy] at (10,-11) {Plunge};
+  \end{scope}
+  % Inset: the doubles near 19.9 (spacing 2^-49 = 3.55e-15). The double 19.9 is 1.42e-15 below 19.9; the exact sum
+  % -0.1 + 20 is about 5.6e-18 below 19.9, at 0.398 of the gap above 19.899999999999999, so rounding to nearest
+  % goes down; top is the double above.
+  \begin{scope}[shift={(0,-30)}]
+    \draw[muted,line width=0.6pt] (-5,0) -- (75,0);
+    \draw[navy,line width=0.8pt] (5,-1.5) -- (5,1.5) (55,-1.5) -- (55,1.5);
+    \draw[amber,line width=1pt] (24.92,-2) -- (24.92,2);
+    \node[anchor=north,font=\sffamily\scriptsize,align=center] at (5,-2) {$19.899999999999999$\\rounded to nearest};
+    \node[anchor=south,font=\sffamily\scriptsize,align=center] at (24.92,2.2) {exact $-0.1 + 20$};
+    \node[anchor=north,font=\sffamily\scriptsize,align=center] at (55,-2) {$19.900000000000002$\\$\mathit{top}$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The levels of a removal volume, in a side view to scale. Teal with a light fill: the footprint extruded over
+the half-open levels $[z_{\min}, \mathit{top})$; the solid floor belongs to the removal and the dashed top does not.
+Amber: the tip path of the move. Muted, dashed: the cutter at the start of the level move. Left: the line of
+example~\ref{lst:ch17-removal} at $Z = -2$ with $H = 20$; the sum is exact. Right: a plunge from $5$ to $-5$, whose
+removal is the disc over $[-5, 25)$. Bottom: a tip at $-0.1$; navy marks the two doubles around the exact sum (amber),
+and $\mathit{top}$ is the upper one.}
+\label{fig:ch17-removal-levels}
+\src{\file{src/sweep3/sweep3.cpp} (\code{sumUp}); \tname{t_manual3d_cuts}}
+\end{figure}
+
+\subsection{The two forms of \texttt{removal}}
+
+\code{removal(move, cutter)} checks the cutter (section~\ref{sec:ch17-cutter}), then the move as a path of one
+segment (the checks of \code{makePath3}), then its kind (section~\ref{sec:ch17-moves}), its top and its box grown by
+$r$. A refused move has \code{segment} and \code{operation} 0; a refused cutter has $-1$. The tolerance is that of the move's XY box grown by $r$, or
+your \code{Options3::eps}. The nested reports are the disc at the origin (operation $-1$; not made for a plunge)
+and the footprint (operation 0).
+
+\code{removal(tip, cutter)} gives the disc about the tip's $(x, y)$ over $[\mathit{tip}.z, \mathit{top})$. A tip
+coordinate that is not finite is \code{NonFinite}. A tip, a top or a grown box beyond $2^{250}$ is
+\code{OutsideDomain}.
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-removal} gives the removal volumes of a line and of a quarter arc for a cutter of radius 3 and
+cutting length 20. It prints each footprint area against its closed form (V21.1 and V21.2). The bound is the tube of
+chapter~\ref{ch:3d-guarantees} with $\rho = 5\tol$: $4\tol$ for the planar sweep and $\delta \le \tol$ for the
+centreline. $P$ is the length of the exact footprint boundary, and the last term is G11 of the measured area.
+
+\begin{lstlisting}[caption={The removal volumes of a line and an arc},label={lst:ch17-removal}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    const double pi = 3.14159265358979323846;
+    Cutter3 cutter;                        // a flat end along +z
+    cutter.radius = 3;
+    cutter.length = 20;
+
+    // A line of length 40 and a quarter arc of radius 20 about (0, 0), at Z = -2.
+    Result3<Segment3> line = line3({0, 0, -2}, {40, 0, -2});
+    Result3<Segment3> arc = arc3({20, 0, -2}, {0, 20, -2}, {0, 0, 0}, false);
+    if (!line.hasValue() || !arc.hasValue())
+        return 1;
+    const Segment3 moves[2] = {*line.value, *arc.value};
+    const char* names[2] = {"line", "arc"};
+    // The closed forms pi r^2 + 2 r L and pi r^2 + pi R r, the length P of the exact
+    // footprint boundary, and the discs S of its circles.
+    const double exact[2] = {9 * pi + 240, 9 * pi + 60 * pi};
+    const double P[2] = {80 + 6 * pi, 40 * pi / 2 + 6 * pi};
+    const double S[2] = {9 * pi, 529 * pi + 9 * pi};
+
+    for (int k = 0; k < 2; ++k) {
+        Result3<Removal3> r = removal(moves[k], cutter);
+        if (!r.hasValue()) {
+            std::printf("%s refused: %s\n", names[k], reasonText(r.reason));
+            return 1;
+        }
+        const double a = r.value->footprint.area();
+        const double rho = 5 * r.tolerance.length;    // 4 eps (sweep), delta <= eps
+        const double bound = 2 * rho * P[k] + pi * rho * rho + 1e-13 * (a + S[k]);
+        std::printf("%s: area %.10g, levels [%g, %g), eps %.6g\n", names[k], a,
+                    r.value->low, r.value->high, r.tolerance.length);
+        std::printf("  closed form %.10g, within the bound %.3g: %s\n", exact[k],
+                    bound, std::fabs(a - exact[k]) <= bound ? "yes" : "no");
+    }
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output removal
+\begin{lstlisting}[language=console]
+line: area 268.2743339, levels [-2, 18), eps 7.45058e-09
+  closed form 268.2743339, within the bound 7.36e-06: yes
+arc: area 216.7698931, levels [-2, 18), eps 7.45058e-09
+  closed form 216.7698931, within the bound 6.09e-06: yes
+\end{lstlisting}
+
+The tolerance is $2^{-27}$: the XY box of each move grown by 3 has a half diagonal below 32. The level 18 is exact.
+The quarter arc has $R = 20 \ge 2r$, so its footprint has no self-overlap and the closed form $\pi r^2 + \pi R r$
+holds. The areas come from \code{atan} and \code{tan} through the bulges, so their last digits can differ between
+platforms; the program prints ten digits and the test against the bound.
+
+\subsection{Accuracy}
+
+V21 states the accuracy of a removal volume: the footprint against the closed forms of lines, full circles of one
+and two turns ($4\pi R r$ for $R > r$, $\pi (R + r)^2$ for $R \le r$), quarter arcs, plunges and standing cutters
+(V21.1 to V21.3); the top, and the volume over $[\mathit{low}, \mathit{top})$ (V21.4); and the centreline (V21.5). The
+area bound is $2\rho P + \pi\rho^2 C + 10^{-13}(A + S)$ with $\rho = 4\tol + \delta$. \tname{t_sweep3} measures
+these against references in double-double arithmetic; table~\ref{tab:ch17-accuracy} gives the worst cases.
+
+\subsection{Limits}
+
+\begin{itemize}
+  \item The footprint of a cutter that is small against the tolerance can be coarsened or empty
+    (section~\ref{sec:ch17-tolerance}).
+  \item A move that is not a supported cutting move has no removal volume. \code{removal} refuses it with
+    \code{NotConstantLevel}.
+  \item The removal of a move with whole turns is that of one turn. The cost does not grow with the turns.
+\end{itemize}
+
+% =====================================================================================================================
+\section{Cutting Stock}\label{sec:ch17-cutstock}
+
+% listing: header camclip/sweep3.h
+\begin{lstlisting}
+Result3<std::size_t> cutStock(LayeredSolid& stock, const Path3& path, const std::vector<bool>& cutting,
+                              const Cutter3& cutter, const Options3& opt = Options3(),
+                              const Limits3& limits = Limits3());
+\end{lstlisting}
+
+\code{cutStock} removes from the stock the removal volume of each flagged move, in the order of the path. The batch
+is one transaction. Figure~\ref{fig:ch17-transaction} shows its steps.
+
+\begin{procedure}{The steps of \texttt{cutStock}}
+\begin{enumerate}
+  \item Check the cutter (section~\ref{sec:ch17-cutter}).
+  \item Check the frame: \code{path.frame()} must equal \code{stock.frame()} (\code{InvalidInput},
+    \code{FrameMismatch}). Frames are equal as in chapter~\ref{ch:3d-frames}; an empty stock has a frame too.
+  \item Check the flags: \code{cutting.size()} must equal \code{path.size()} (\code{InvalidInput},
+    \code{BadParameter}).
+  \item Check each flagged move in order: its kind (\code{NotConstantLevel}), its top and its XY box grown by $r$
+    (\code{OutsideDomain}). A failure names the move in \code{segment} and \code{operation}.
+  \item Form one tolerance for the call (section~\ref{sec:ch17-tolerance}). A batch without flagged moves stops
+    here: \code{Ok}, the stock unchanged, no planar report.
+  \item Make the disc at the origin once, if a flagged move is not a plunge. Copy the stock.
+  \item For each flagged move: make its footprint (one planar sweep, or the disc for a plunge), then subtract its
+    prism from the copy (one \code{subtract}). An empty footprint removes nothing.
+  \item Swap the copy into the stock after the last move. The swap does not allocate, so nothing can fail after it.
+\end{enumerate}
+\end{procedure}
+
+Steps 1 to 5 run before any planar work. A refused batch therefore calls nothing planar, wherever its bad move is.
+Any failure in steps 6 and 7 (a nested \code{Fallback} or \code{InvalidInput}, a cap, \code{std::bad\_alloc}) leaves
+the stock unchanged bit for bit. No move of the batch is applied, the moves before the failing move included.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\sffamily\small,node distance=5mm and 6mm,
+    stepbox/.style={draw=navy,fill=regionfill,rounded corners=2pt,align=center,inner sep=4pt,minimum height=9mm},
+    exitbox/.style={draw=signal,fill=signal!6,rounded corners=2pt,align=center,inner sep=4pt},
+    flowarr/.style={-{Stealth[length=2mm]},navy,line width=0.7pt},
+    failarr/.style={-{Stealth[length=2mm]},signal,line width=0.6pt,dashed}]
+  % The order of src/sweep3/sweep3.cpp, cutStock: checkCutter, the frame, the flag count, planMove of every
+  % cutting move (kind, top, grown box), the tolerance, the disc at the origin, a copy, per move footprint() and
+  % boolean(Difference) with their reports, then the swap.
+  \node[stepbox] (checks) {Checks\\[-1pt]\scriptsize cutter, frame, flags,\\[-1pt]\scriptsize kinds, tops, boxes};
+  \node[stepbox,right=of checks] (tol) {One tolerance\\[-1pt]\scriptsize the XY box of work};
+  \node[stepbox,right=of tol] (copy) {A copy\\[-1pt]\scriptsize of the stock};
+  \node[stepbox,right=of copy] (move) {Per move $i$\\[-1pt]\scriptsize sweep (slab $-1$)\\[-1pt]\scriptsize subtract (slab =
+    interval)};
+  \node[stepbox,below=12mm of move,draw=teal,fill=bandfill] (swap) {Swap\\[-1pt]\scriptsize the stock is published};
+  \node[exitbox,below=12mm of tol,minimum width=5.4cm] (unchanged) {Stock unchanged, bit for bit\\[-1pt]\scriptsize
+    no value; \code{segment}, \code{operation}, \code{slab} name the failure};
+  \draw[flowarr] (checks) -- (tol);
+  \draw[flowarr] (tol) -- (copy);
+  \draw[flowarr] (copy) -- (move);
+  \draw[flowarr] ([xshift=4mm]move.north) .. controls +(0,9mm) and +(0,9mm) .. node[above,font=\sffamily\scriptsize] {next $i$}
+    ([xshift=-4mm]move.north);
+  \draw[flowarr] (move) -- node[right,font=\sffamily\scriptsize] {after the last move} (swap);
+  \draw[failarr] (checks.south) |- (unchanged.west);
+  \draw[failarr] (tol.south) -- (unchanged.north);
+  \draw[failarr] (move.south west) -- node[above,sloped,font=\sffamily\scriptsize] {any failure} (unchanged.east);
+\end{tikzpicture}
+\caption{The flow of \code{cutStock}. Navy boxes: the steps in order. The checks run before any planar work. Each
+flagged move makes one footprint and one subtraction on the copy, and their planar reports go to \code{nested} with
+\code{operation} the move. Teal: the swap, which publishes the copy after the last move and cannot fail. Red, dashed:
+every failure exit; all of them leave the stock unchanged bit for bit and apply no move.}
+\label{fig:ch17-transaction}
+\src{\file{src/sweep3/sweep3.cpp}}
+\end{figure}
+
+\subsection{The reports of a cut}
+
+Every planar report of the call is kept in \code{nested}, in order:
+
+\begin{itemize}
+  \item the disc at the origin: \code{operation} $-1$, \code{slab} $-1$;
+  \item the footprint of move $i$: \code{operation} $i$, \code{slab} $-1$;
+  \item each planar Boolean of the subtraction of move $i$: \code{operation} $i$, \code{slab} the interval of the
+    common refinement of the copy and the prism.
+\end{itemize}
+
+A nested \code{Repaired} makes the status \code{Repaired}. A nested \code{Fallback} or \code{InvalidInput} is refused
+before its geometry is used: \code{NumericFailure} with \code{NestedFallback} or \code{NestedInvalidInput}, with the
+move in \code{segment} and \code{operation}, and, for a failure inside a subtraction, its interval in \code{slab}. A
+planar safe result is never used, because a box in place of a sweep would remove stock that the cutter never reached.
+The value is the slab count of the published stock.
+
+\begin{keyresult}
+\code{cutStock} applies every flagged move or none. Each check runs before any planar work, the moves cut a copy, and
+the copy replaces the stock only after the last move. On any failure the stock is unchanged bit for bit, and the
+result names the move (V20.3, V23.1).
+\end{keyresult}
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-slot} cuts a slot in the plate of chapter~\ref{ch:3d-overview}: $60 \times 40$ over $Z \in [-20,
+0)$. A cutter of radius 3 and cutting length 20 plunges at $(10, 20)$ from $Z = 5$ to $Z = -5$, feeds to $(50, 20)$
+and retracts. The retract is not flagged.
+
+\begin{lstlisting}[caption={A slot in the plate},label={lst:ch17-slot}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // The plate: 60 x 40 over Z [-20, 0).
+    Path outline;
+    outline.moveTo({0, 0}).lineTo({60, 0}).lineTo({60, 40}).lineTo({0, 40}).close();
+    Result3<LayeredSolid> plate = extrude(makeRegion(outline), -20, 0);
+    if (!plate.hasValue())
+        return 1;
+    LayeredSolid stock = *plate.value;
+
+    // A plunge, a feed and a retract; the retract does not cut.
+    const Point3 at[4] = {{10, 20, 5}, {10, 20, -5}, {50, 20, -5}, {50, 20, 5}};
+    std::vector<Segment3> moves;
+    for (int i = 0; i < 3; ++i) {
+        Result3<Segment3> s = line3(at[i], at[i + 1]);
+        if (!s.hasValue())
+            return 1;
+        moves.push_back(*s.value);
+    }
+    Result3<Path3> path = makePath3(stock.frame(), moves);
+    if (!path.hasValue())
+        return 1;
+    const std::vector<bool> cutting = {true, true, false};
+    Cutter3 cutter;
+    cutter.radius = 3;
+    cutter.length = 20;
+
+    Result3<std::size_t> cut = cutStock(stock, *path.value, cutting, cutter);
+    std::printf("cutStock %s: %s\n", statusText(cut.status), reasonText(cut.reason));
+    if (!cut.hasValue())
+        return 1;
+    std::printf("%zu slabs, eps %.17g\n", *cut.value, cut.tolerance.length);
+    for (const NestedReport& n : cut.nested)
+        std::printf("  report: operation %lld, slab %lld\n", (long long)n.operation,
+                    (long long)n.slab);
+    for (const Slab3& s : stock.slabs())
+        std::printf("slab [%g, %g): area %.10g, %zu contours\n", s.zLow, s.zHigh,
+                    s.region.area(), s.region.size());
+    Result3<double> v = volume(stock);
+    if (!v.hasValue())
+        return 1;
+    std::printf("volume %.10g\n", *v.value);
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output slot
+\begin{lstlisting}[language=console]
+cutStock Ok: none
+2 slabs, eps 1.4901161193847656e-08
+  report: operation -1, slab -1
+  report: operation 0, slab -1
+  report: operation 0, slab 1
+  report: operation 1, slab -1
+  report: operation 1, slab 1
+slab [-20, -5): area 2400, 1 contours
+slab [-5, 0): area 2131.725666, 2 contours
+volume 46658.62833
+\end{lstlisting}
+
+The tolerance is $2^{-26}$: the XY box of the plate has a half diagonal of 36, which rounds up to 64. There are five
+planar reports: the disc at the origin, the plunge's disc, the plunge's subtraction, the feed's sweep and the feed's
+subtraction. Each subtraction meets the stock in interval 1 of its refinement, $[-5, 0)$: the plunge's levels are
+$-20, -5, 0, 25$ and the feed's are $-20, -5, 0, 15$. The plunge's disc lies inside the feed's stadium, so the slab
+$[-5, 0)$ is the rectangle with one hole of area $9\pi + 240$: $2400 - 9\pi - 240 = 2131.7256661176921$. The
+volume is $48000 - 5\,(9\pi + 240) = 46658.628330588457$. Figure~\ref{fig:ch17-slot} shows the result.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.8mm,y=0.8mm,font=\sffamily\small]
+  % Example 17.2. Plan of the slab [-5, 0): the rectangle [0,60] x [0,40] minus the stadium of the feed
+  % (10,20) -> (50,20) with r = 3, x in [7, 53], y in [17, 23]; the plunge's disc about (10,20) lies inside it.
+  \begin{scope}
+    \path[region,even odd rule] (0,0) rectangle (60,40) (10,17) -- (50,17) arc[start angle=-90,end angle=90,radius=3]
+      -- (10,23) arc[start angle=90,end angle=270,radius=3] -- cycle;
+    \draw[constr] (10,20) circle[radius=3];
+    \draw[openpath,dirmark=0.55] (10,20) -- (50,20);
+    \node[vtx,fill=openline] at (10,20) {};
+    \node[vtx,fill=openline] at (50,20) {};
+    \node[font=\sffamily\scriptsize,text=muted] at (30,30) {slab $[-5, 0)$: 2 contours};
+    \node[font=\sffamily\small\bfseries,text=navy] at (30,-6) {Plan};
+  \end{scope}
+  % Side view, the section y = 20: the slab [-20,-5) is x in [0,60]; the slab [-5,0) is x in [0,7] and [53,60].
+  % The tool: plunge (10,5) -> (10,-5), feed to (50,-5) (cutting), retract to (50,5) (not cutting, dashed).
+  \begin{scope}[shift={(75,15)}]
+    \path[region] (0,-20) rectangle (60,-5);
+    \path[region] (0,-5) rectangle (7,0);
+    \path[region] (53,-5) rectangle (60,0);
+    \draw[openpath,dirmark=0.6] (10,5) -- (10,-5);
+    \draw[openpath,dirmark=0.55] (10,-5) -- (50,-5);
+    \draw[openpath,dashed,dirmark=0.6] (50,-5) -- (50,5);
+    \foreach \z in {0,-5,-20}{ \node[anchor=east,font=\sffamily\scriptsize] at (-1,\z) {$\z$}; }
+    \node[anchor=west,font=\sffamily\scriptsize] at (61,-12.5) {$[-20, -5)$};
+    \node[anchor=west,font=\sffamily\scriptsize] at (61,-2.5) {$[-5, 0)$};
+    \node[font=\sffamily\small\bfseries,text=navy] at (30,-27) {Side, $Y = 20$};
+  \end{scope}
+\end{tikzpicture}
+\caption{The plate after the slot of example~\ref{lst:ch17-slot}, to scale. Navy with a light fill: the material.
+Amber: the tool path; the plunge and the feed cut, and the dashed retract does not. Muted, dashed: the plunge's disc,
+which lies inside the feed's footprint. Left: the slab $[-5, 0)$ seen from above, a rectangle with the slot as a hole
+(2 contours). Right: the section at $Y = 20$, with the two slabs $[-20, -5)$ and $[-5, 0)$.}
+\label{fig:ch17-slot}
+\src{\tname{t_manual3d_cuts}}
+\end{figure}
+
+\subsection{What \texttt{cutStock} guarantees}
+
+V22 states what a cut does to the stock. Let $m$ be the number of flagged moves and $\tol$ the reported tolerance.
+
+\begin{enumerate}
+  \item At every level inside a cut, every point farther than $9m\tol$ from the exact footprint boundaries and from
+    the stock's curves at that level has the exact membership: in the stock and outside every footprint whose levels
+    hold it (V22.1).
+  \item Every boundary point of a slab of the result at such a level lies within $9m\tol$ of a stock curve or of an
+    exact footprint boundary (V22.2).
+  \item Every level outside every cut keeps its region bit for bit (V22.3).
+  \item Volumes of fixed cases equal their closed forms within the tube bound: a slot half over the stock's edge, a
+    tip below the stock's bottom, a cut beside the stock, a cut whose levels start at the stock's top, a cut repeated
+    in one batch and in two, a plunge from above, a full circle, and a slot at scales $2^{-250}$ to $2^{-196}$
+    (V22.4).
+\end{enumerate}
+
+Per move, the footprint is within $\rho \le 5\tol$ of the exact one (V21), and the subtraction contributes $4\tol$
+(G3). So a point farther than $9\tol$ from both is decided exactly. Over $m$ moves the chain of
+chapter~\ref{ch:3d-guarantees} sums the terms. V23 states the transaction: an injected \code{Fallback} or
+\code{InvalidInput} in the first, a middle or the last move, or an injected \code{std::bad\_alloc}, leaves the stock
+unchanged bit for bit and names the move (V23.1). A cap at the largest count over the batch is accepted, and one
+below it is refused with \code{ResourceLimit} (V23.2). The same calls twice, and from eight threads at once, give the
+same bits (V23.4).
+
+\subsection{Limits}
+
+\begin{itemize}
+  \item Each subtraction works on the whole region of each slab that it meets. A batch of many separate features in
+    one slab therefore costs more than linear time (section~\ref{sec:ch17-cost}).
+  \item The byte cap of \code{Limits3} counts the stored slabs. It does not count the memory of the planar work.
+\end{itemize}
+
+% =====================================================================================================================
+\section{The Tolerance of a Cut and Small Cutters}\label{sec:ch17-tolerance}
+
+One length tolerance $\tol$ applies to every planar operation of one call:
+
+\begin{itemize}
+  \item \code{cutStock}: the rule of chapter~\ref{ch:3d-overview} for the XY box of the stock's regions and of every
+    flagged move's box (\code{bounds3}, arc extremes included) grown by $r$. The levels do not enter.
+  \item \code{removal(move)}: the move's XY box grown by $r$. \code{removal(tip)}: the disc's box.
+  \item \code{removePrism}: the stock's regions and the footprint.
+  \item Your \code{Options3::eps}, when it is not 0, in place of the automatic value. It is honoured down to
+    \code{minTolerance3} of the box of work.
+\end{itemize}
+
+The call hands the tolerance to each sweep and subtraction. A planar operation whose own box reaches a larger
+$32\,\mathrm{ulp}(X)$ uses that larger value: a footprint can reach past the grown box across a power of two. The
+reported \code{tolerance.length} is the largest tolerance that any operation of the call used, never less than the
+\code{eps} of a nested report. Below $2^{-250}$ the tolerance is handed on as 0, so that each nested operation takes
+its own automatic tolerance, which is at most the call's.
+
+\subsection{Small cutters}
+
+A cutter of radius $r \le 2\tol$ is accepted. A disc of that radius is a planar sliver: its area is at most $\tol$
+times its length. Its footprint can be coarsened or empty. A successful \code{removal} or \code{cutStock} says so with
+status \code{Ok} (or \code{Repaired}) and reason \code{CutterBelowTolerance}. The comparison is exact, because
+$2\tol$ is a power of two. A radius one double above $2\tol$ is not flagged (V20.7).
+
+One large cutter, a large stock, or one move far from the origin sets the tolerance of the whole call. A small cutter
+in the same call gets that tolerance. Do one of these:
+
+\begin{itemize}
+  \item Read \code{tolerance.length}, and compare it with your radius.
+  \item Cut the small features in a separate call, with fewer moves far from the origin.
+  \item Give a smaller \code{Options3::eps}, down to \code{minTolerance3} of the box of work.
+\end{itemize}
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-small} cuts the plate with a cutter of radius $10^{-8}$ along $(10, 20, -1)$ to $(50, 20,
+-1)$. The plate decides the tolerance.
+
+\begin{lstlisting}[caption={A cutter below the tolerance},label={lst:ch17-small}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    Path outline;
+    outline.moveTo({0, 0}).lineTo({60, 0}).lineTo({60, 40}).lineTo({0, 40}).close();
+    LayeredSolid stock = *extrude(makeRegion(outline), -20, 0).value;
+    Cutter3 cutter;
+    cutter.radius = 1e-8;                 // an engraving point beside a 60 mm plate
+    cutter.length = 20;
+    const Segment3 feed = *line3({10, 20, -1}, {50, 20, -1}).value;
+    const Path3 path = *makePath3(stock.frame(), {feed}).value;
+
+    Result3<std::size_t> cut = cutStock(stock, path, {true}, cutter);
+    if (!cut.hasValue())
+        return 1;
+    std::printf("%s: %s\n", statusText(cut.status), reasonText(cut.reason));
+    std::printf("eps %.17g, %zu slabs, volume %.10g\n", cut.tolerance.length,
+                stock.size(), *volume(stock).value);
+    if (cut.reason == Reason3::CutterBelowTolerance) {
+        std::printf("advice: the radius %g is at most 2 eps = %g\n", cutter.radius,
+                    2 * cut.tolerance.length);
+        // The smallest tolerance the stock's box accepts, as a caller eps.
+        Result3<double> fine = minTolerance3(Box3{0, 0, 0, 60, 40, 0});
+        Options3 opt;
+        opt.eps = *fine.value;
+        cut = cutStock(stock, path, {true}, cutter, opt);
+        if (!cut.hasValue())
+            return 1;
+        std::printf("with eps %.17g: %s, %s, %zu slabs\n", cut.tolerance.length,
+                    statusText(cut.status), reasonText(cut.reason), stock.size());
+    }
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output small
+\begin{lstlisting}[language=console]
+Ok: a cutter radius at most twice the length tolerance
+eps 1.4901161193847656e-08, 1 slabs, volume 48000
+advice: the radius 1e-08 is at most 2 eps = 2.98023e-08
+with eps 9.3132257461547852e-10: Ok, none, 2 slabs
+\end{lstlisting}
+
+At $\tol = 2^{-26}$ the footprint of the cutter is a sliver, and the first cut removes nothing: the stock keeps one
+slab and its volume of 48000. The result is \code{Ok}, so a program that reads only the status sees a success. The
+reason tells the truth. With \code{Options3::eps} at \code{minTolerance3} of the plate's box, $2^{-30}$, the radius
+is above $2\tol$ and the slot is cut: the stock has two slabs.
+
+% =====================================================================================================================
+\section{Refusals and Transactions}\label{sec:ch17-refusals}
+
+Listing~\ref{lst:ch17-refusals} shows the refusals of the cutter layer and one refused batch. The batch is the slot
+feed of listing~\ref{lst:ch17-slot} followed by a ramp from its end to $(56, 20, -6)$.
+
+\begin{lstlisting}[caption={Refusals and the transaction},label={lst:ch17-refusals}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+void show(const char* what, const Result3Info& r)
+{
+    std::printf("%s: %s, %s, segment %lld\n", what, statusText(r.status),
+                reasonText(r.reason), (long long)r.segment);
+}
+
+int main()
+{
+    Path outline;
+    outline.moveTo({0, 0}).lineTo({60, 0}).lineTo({60, 40}).lineTo({0, 40}).close();
+    LayeredSolid stock = *extrude(makeRegion(outline), -20, 0).value;
+    Cutter3 cutter;
+    cutter.radius = 3;
+    cutter.length = 20;
+
+    const Segment3 level = *line3({0, 0, -2}, {40, 0, -2}).value;
+    show("ramp", removal(*line3({0, 0, -2}, {40, 0, -3}).value, cutter));
+    Cutter3 ball = cutter;
+    ball.profile = CutterProfile3::BallEnd;
+    show("ball end", removal(level, ball));
+    Cutter3 tilted = cutter;
+    tilted.axis = Vector3{0, 1e-9, 1};
+    show("tilted", removal(level, tilted));
+
+    // The slot feed, then a ramp: both flagged, then the ramp not flagged.
+    const std::vector<Segment3> moves = {*line3({10, 20, -5}, {50, 20, -5}).value,
+                                         *line3({50, 20, -5}, {56, 20, -6}).value};
+    const Path3 path = *makePath3(stock.frame(), moves).value;
+    const LayeredSolid copy = stock;
+    Result3<std::size_t> cut = cutStock(stock, path, {true, true}, cutter);
+    show("batch", cut);
+    std::printf("  operation %lld, stock == copy: %s\n", (long long)cut.operation,
+                stock == copy ? "yes" : "no");
+    cut = cutStock(stock, path, {true, false}, cutter);
+    std::printf("ramp not flagged: %s, %zu slabs, volume %.10g\n",
+                statusText(cut.status), stock.size(), *volume(stock).value);
+    show("flags", cutStock(stock, path, {true}, cutter));
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output refusals
+\begin{lstlisting}[language=console]
+ramp: Unsupported, a cutting move whose tip level changes along it, segment 0
+ball end: Unsupported, a cutter profile other than a flat end, segment -1
+tilted: Unsupported, a cutter axis other than the +z axis of the frame, segment -1
+batch: Unsupported, a cutting move whose tip level changes along it, segment 1
+  operation 1, stock == copy: yes
+ramp not flagged: Ok, 2 slabs, volume 46658.62833
+flags: InvalidInput, a parameter, length or level outside its range, segment -1
+\end{lstlisting}
+
+A refusal of the cutter names no move: \code{segment} is $-1$. The refused batch names the ramp, move 1, and the slot
+feed before it is not applied either: the stock equals its copy. With the ramp not flagged, the batch cuts the slot
+alone, and the volume is that of listing~\ref{lst:ch17-slot}. A flag vector of the wrong size is \code{InvalidInput}
+with \code{BadParameter}. Table~\ref{tab:ch17-failures} gives every failure of a cut and what your program does. In
+each case the stock does not change.
+
+\begin{table}[htbp]
+\centering
+\caption{Failures of a cut and what your program does}\label{tab:ch17-failures}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.8cm}P{4.2cm}L@{}}
+\toprule
+\textbf{Call} & \textbf{Result} & \textbf{What your program does} \\
+\midrule
+A flagged ramp, helix with a rise, or arc about $x$ or $y$ at index $i$ & \code{Unsupported},
+  \code{NotConstantLevel}, \code{segment} and \code{operation} $i$; no move applied & Remove it with your own inner
+  bound (\code{removePrism}), or do not flag it \\
+A ball-end, bull-nose or drill profile & \code{Unsupported}, \code{UnsupportedProfile} & Use a flat end, or a
+  footprint of your own with \code{removePrism} \\
+An axis other than $+z$ & \code{Unsupported}, \code{TiltedAxis} & Give the stock a frame whose $z$ is the spindle
+  axis \\
+A radius or length not finite, not positive, or above $2^{250}$; an axis not finite or zero & \code{InvalidInput},
+  \code{NonFinite}, \code{BadParameter}, \code{OutsideDomain}, \code{ZeroVector} & Fix the cutter \\
+A path in another frame & \code{InvalidInput}, \code{FrameMismatch} & Build the path in the stock's frame \\
+A flag count other than the segment count & \code{InvalidInput}, \code{BadParameter} & Give one flag per
+  segment \\
+Move $i$ whose top or grown box is beyond $2^{250}$ & \code{InvalidInput}, \code{OutsideDomain}, \code{segment}
+  $i$ & Keep the work inside the domain \\
+A planar \code{Fallback} in the footprint or subtraction of move $i$ & \code{NumericFailure},
+  \code{NestedFallback}, \code{operation} $i$, the report in \code{nested} & Report a defect, with the input \\
+A planar input outside the planar domain & \code{InvalidInput}, \code{PlanarDomain} & Keep the work inside the
+  planar domain \\
+A cap of \code{Limits3} exceeded by the stock after move $i$ & \code{ResourceLimit}, \code{operation} $i$ & Raise
+  the cap, or split the batch \\
+\code{std::bad\_alloc} & The exception propagates; the stock is unchanged & Free memory, or split the batch \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/sweep3.h}, \file{src/sweep3/sweep3.cpp}, \file{examples/stock3d/stock3d.cpp}}
+\end{table}
+
+% =====================================================================================================================
+\section{Replaying a Program}\label{sec:ch17-replay}
+
+The mapping from the moves of a program to a \code{Path3} and its cutting flags belongs to your program. The library
+never reads a program. The example \file{examples/stock3d} gives one mapping in a header of its own,
+\file{moves3.h}, which uses only the public headers. Its moves are plain numbers:
+
+% listing: header ../examples/stock3d/moves3.h
+\begin{lstlisting}
+enum class MoveKind { Rapid, Feed, ArcCW, ArcCCW };
+
+struct Move {
+    MoveKind kind = MoveKind::Rapid;
+    double x = 0.0, y = 0.0, z = 0.0;   // the end point, absolute, in the stock's frame
+    double i = 0.0, j = 0.0;            // an arc's centre, absolute XY
+    int    turns = 0;                   // an arc's turn word P; 0: absent
+    bool   cut = false;                 // the caller's statement that the move removes material
+};
+
+enum class ReplayError { None, NoStart, RapidCut, MissingTurns, BadTurns, Mismatch, Refused };
+\end{lstlisting}
+
+% listing: header ../examples/stock3d/moves3.h
+\begin{lstlisting}
+struct Replay {
+    ReplayError error = ReplayError::None;
+    std::size_t move = 0;                            // the move the error concerns
+    camclip::Status3 status = camclip::Status3::Ok;   // the library's answer (Refused)
+    camclip::Reason3 reason = camclip::Reason3::None;
+    camclip::Path3 path;                             // in the caller's frame
+    std::vector<bool> cutting;                       // one flag per segment of path
+    std::vector<std::size_t> source;                 // the move of each segment
+    std::vector<std::size_t> rapids;                 // the rapid moves
+    std::vector<std::size_t> skipped;                // moves without length
+    double worstMismatch = 0.0;                      // the largest radius mismatch of an arc
+
+    bool ok() const noexcept { return error == ReplayError::None; }
+};
+
+// The moves from start (when hasStart) in frame. maxMismatch: the largest radius mismatch
+// accepted (a length; the caller's choice, as for the planar Path::arcTo).
+inline Replay replay(const camclip::Frame3& frame, bool hasStart, camclip::Point3 start,
+                     const std::vector<Move>& moves, double maxMismatch)
+\end{lstlisting}
+
+\begin{procedure}{Rules of the replay}
+\begin{enumerate}
+  \item Give the start position. A replay without one is refused (\code{NoStart}). The position before the first
+    move is never assumed.
+  \item A feed move is a line from the position before it to its end point. A feed whose end equals the position
+    before it, bit for bit, has no length: it is skipped and listed in \code{skipped}.
+  \item An arc is rebuilt by \code{arc3} from the position before it, its end point and its absolute XY centre,
+    clockwise or counter-clockwise as given, about the local $z$ axis. A change of $Z$ along it is kept: the segment
+    is a helix, never flattened.
+  \item Measure the radius mismatch $\bigl|\,\abs{E - c} - \abs{S - c}\,\bigr|$. \code{arc3} reports it. Above your
+    limit \code{maxMismatch} the move is refused (\code{Mismatch}). A negative turn word is refused
+    (\code{BadTurns}).
+  \item Decide the turns (table~\ref{tab:ch17-turns}). The planar ends are near when they are equal or lie within
+    \code{maxMismatch} of each other in the plane. Within that resolution the end may be the start, so the arc may be
+    no turn or a whole one. Controllers differ here: some cut a full circle and some almost nothing, and an end one
+    unit in the last place to either side flips the answer. For near ends give the turn word $P$
+    (\code{MissingTurns} otherwise), whether or not the ends are equal bit for bit.
+  \item A rapid is a segment of the path, so that the path stays continuous, but it never cuts. A rapid flagged as
+    cutting is refused (\code{RapidCut}). The rapids are listed in \code{rapids}.
+  \item Cutting intent comes from the flag of the move alone. A feed that is not flagged removes nothing, wherever it
+    goes. A flagged move above the stock removes nothing either, because nothing is there.
+  \item A refused replay carries the error, the move and the status of the library alone (\code{Refused} with
+    \code{status} and \code{reason} when \code{arc3}, \code{helixForm} or \code{makePath3} refuses). It has no
+    partial path, flags or lists.
+\end{enumerate}
+\end{procedure}
+
+\begin{table}[htbp]
+\centering
+\caption{The whole extra turns of a replayed arc with the turn word $P$}\label{tab:ch17-turns}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}P{3.0cm}L@{}}
+\toprule
+\textbf{Planar ends} & \textbf{Extra turns} & \textbf{Sweep} \\
+\midrule
+Not near & $P - 1$ ($P$ absent or 1: none) & The arc from the start to the end, plus $P - 1$ whole turns \\
+Equal, bit for bit & $P$ & $P$ whole turns \\
+Near, not equal; the arc without extra turns sweeps at most a half turn, or is a line & $P$ & The sweep nearest $P$
+  whole turns \\
+Near, not equal; the arc without extra turns sweeps more than a half turn & $P - 1$ & The sweep nearest $P$ whole
+  turns \\
+Near, $P$ absent & --- & Refused: \code{MissingTurns} \\
+\bottomrule
+\end{tabularx}
+\src{\file{examples/stock3d/moves3.h}}
+\end{table}
+
+For near ends that are not equal, \code{arc3} decides the base arc on the exact data. The side of the start on which
+the end lies then decides the count, so the sweep differs from $2\pi P$ only by the small angle between the start and the end, seen from the centre.
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-replay} replays the program of cut A of the release fixtures (section~\ref{sec:ch17-fixtures})
+into a disc of radius 20 over $Z \in [-10, 0)$, and cuts it. The program includes \file{fixtures3.h} of
+\file{examples/stock3d}, which includes \file{moves3.h}. The include path is relative to the test that runs the
+listing, \file{tests/unit/t\_manual3d\_cuts.cpp}; give the path of \file{examples/stock3d} in your own build.
+
+\begin{lstlisting}[caption={Replaying a program},label={lst:ch17-replay}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+#include "../../examples/stock3d/fixtures3.h"   // moves3.h and the fixtures
+using namespace camclip;
+using namespace stock3d;
+
+int main()
+{
+    // The stock: a disc of radius 20 over Z [-10, 0).
+    Result3<LayeredSolid> disc = extrude(stockRegion(), kStockLow, kStockHigh);
+    if (!disc.hasValue())
+        return 1;
+    LayeredSolid stock = *disc.value;
+
+    // Cut A: a rapid, a plunge, a full circle with P1, a retract and a rapid.
+    const Program a = cutA();
+    const Replay r = replay(stock.frame(), true, a.start, a.moves, 1e-3);
+    if (!r.ok()) {
+        std::printf("replay refused at move %zu: %s\n", r.move, errorText(r.error));
+        return 1;
+    }
+    long cutting = 0;
+    for (const bool c : r.cutting)
+        cutting += c ? 1 : 0;
+    std::printf("%zu segments (%ld cutting, %zu rapid, %zu skipped), mismatch %g\n",
+                r.path.size(), cutting, r.rapids.size(), r.skipped.size(),
+                r.worstMismatch);
+
+    Result3<std::size_t> cut = cutStock(stock, r.path, r.cutting, a.cutter);
+    if (!cut.hasValue()) {
+        std::printf("cutStock %s: %s, move %lld\n", statusText(cut.status),
+                    reasonText(cut.reason), (long long)cut.segment);
+        return 1;
+    }
+    std::printf("cutStock %s, %zu slabs, eps %.3g, %zu planar reports\n",
+                statusText(cut.status), *cut.value, cut.tolerance.length,
+                cut.nested.size());
+    const double v = *volume(stock).value;
+    const double want = expected(false).afterA;   // 3600 pi
+    const double rho = 9.0 * static_cast<double>(cutting) * cut.tolerance.length;
+    const double bound = volumeBound(false, true, false, rho, v);
+    std::printf("volume %.10g, closed form %.10g, within the bound %.3g: %s\n", v,
+                want, bound, std::fabs(v - want) <= bound ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output replay
+\begin{lstlisting}[language=console]
+5 segments (2 cutting, 2 rapid, 0 skipped), mismatch 0
+cutStock Ok, 2 slabs, eps 7.45e-09, 5 planar reports
+volume 11309.73355, closed form 11309.73355, within the bound 0.000404: yes
+\end{lstlisting}
+
+The five moves give five segments: the two rapids, the cutting plunge, the full circle with $P = 1$ (equal planar
+ends: one whole turn), and the retract, which is not flagged. The band of a full turn of centreline radius
+$4 \le r = 6$ is the disc of radius 10, so the cut leaves the slabs $[-10, -4)$ and $[-4, 0)$ and the volume
+$4000\pi - 400\pi = 3600\pi = 11309.733552923255$. The bound is the tube with $\rho = 9 \cdot 2 \cdot 2^{-27}$
+over the bands of constant geometry. On Windows x86-64 with MinGW-w64 GCC 13.1 the error is 0.
+
+Listing~\ref{lst:ch17-replay-refusals} gives the refusals of the replay and of its cut.
+
+\begin{lstlisting}[caption={The refusals of a replay and of its cut},label={lst:ch17-replay-refusals}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+#include "../../examples/stock3d/fixtures3.h"
+using namespace camclip;
+using namespace stock3d;
+
+int main()
+{
+    LayeredSolid stock = *extrude(stockRegion(), kStockLow, kStockHigh).value;
+    const LayeredSolid before = stock;
+    const Frame3 frame = stock.frame();
+
+    Replay r = replay(frame, false, Point3{}, cutA().moves, 1e-3);
+    std::printf("no start position: %s\n", errorText(r.error));
+    std::vector<Move> m = {feed(4, 0, -4, true), arc(false, 4, 0, -4, 0, 0, 0, true)};
+    r = replay(frame, true, Point3{4, 0, 5}, m, 1e-3);
+    std::printf("full circle without P: %s (move %zu)\n", errorText(r.error), r.move);
+    m[1].x = std::nextafter(4.0, 5.0);            // one ulp out on the start's ray
+    r = replay(frame, true, Point3{4, 0, 5}, m, 1e-3);
+    std::printf("near ends without P: %s (move %zu)\n", errorText(r.error), r.move);
+    m = {Move{MoveKind::Rapid, 0, 0, -3, 0, 0, 0, true}};
+    r = replay(frame, true, Point3{0, 0, 5}, m, 1e-3);
+    std::printf("rapid flagged as cutting: %s\n", errorText(r.error));
+
+    // A cutting plunge, then a helix that descends 1 in one turn, flagged as cutting.
+    Program helix;
+    helix.cutter = flatCutter(3, 20);
+    helix.start = Point3{14, 0, 5};
+    helix.moves = {feed(14, 0, -1, true), arc(false, 14, 0, -2, 10, 0, 1, true)};
+    CutRun run = runProgram(stock, helix);
+    std::printf("helix with rise: replay %s, cutStock %s\n",
+                errorText(run.replay.error), statusText(run.result.status));
+    std::printf("  %s, segment %lld, stock unchanged: %s\n",
+                reasonText(run.result.reason), (long long)run.result.segment,
+                stock == before ? "yes" : "no");
+
+    // A feed through the stock that the program does not flag.
+    Program through;
+    through.cutter = flatCutter(3, 20);
+    through.start = Point3{-30, 0, -5};
+    through.moves = {feed(30, 0, -5, false)};
+    run = runProgram(stock, through);
+    std::printf("unflagged feed: cutStock %s, stock unchanged: %s\n",
+                statusText(run.result.status), stock == before ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output replay-refusals
+\begin{lstlisting}[language=console]
+no start position: no start position
+full circle without P: an arc with near planar ends and no turn word (move 1)
+near ends without P: an arc with near planar ends and no turn word (move 1)
+rapid flagged as cutting: a rapid flagged as cutting
+helix with rise: replay none, cutStock Unsupported
+  a cutting move whose tip level changes along it, segment 1, stock unchanged: yes
+unflagged feed: cutStock Ok, stock unchanged: yes
+\end{lstlisting}
+
+The replay keeps the helix as a helix, and \code{cutStock} refuses it with its index. The batch is one transaction,
+so the cutting plunge before the helix removes nothing either. The feed through the stock is a valid path, but no move
+of it is flagged, so the stock does not change.
+
+% =====================================================================================================================
+\section{The Release Fixtures}\label{sec:ch17-fixtures}
+
+Two fixtures in millimetres check the whole chain, from the moves to the volume, against closed forms that do not
+depend on the library. \file{examples/stock3d/fixtures3.h} holds them as plain numbers, and the release test
+\tname{r_release3} and the example \code{stock3d} run them.
+
+\begin{description}
+  \item[Stock] The disc of radius 20 about $(0, 0)$ over $Z \in [-10, 0)$.
+  \item[Cut A] The disc of radius 10 about $(0, 0)$ over $[-4, 0)$. A cutter of radius 6 plunges at $(4, 0)$ to
+    $Z = -4$ and goes once around the circle of radius 4 about $(0, 0)$, counter-clockwise, with $P = 1$.
+  \item[Cut B, concentric] The disc of radius 5 about $(0, 0)$ over $[-7, 0)$. A cutter of radius 5 plunges at
+    $(0, 0)$ to $Z = -7$.
+  \item[Cut B, offset] The disc of radius 5 about $(8, 0)$ over $[-7, 0)$. A cutter of radius 3 plunges at
+    $(10, 0)$ and goes once around the circle of radius 2 about $(8, 0)$, clockwise, with $P = 1$.
+\end{description}
+
+Each program starts above the stock at an explicit position, flags its cutting moves, and retracts with a move that it
+does not flag. Each cutter has the cutting length 20. B's circle meets A's circle at
+$(139/16, \pm\sqrt{6279}/16) = (8.6875, \pm 4.952508833914383)$. The lens of the two discs ($r_1 = 10$, $r_2 = 5$,
+$d = 8$) is
+\begin{equation}
+L = 100 \arccos\frac{139}{160} + 25 \arccos\left(-\frac{11}{80}\right) - \frac{1}{2}\sqrt{7 \cdot 13 \cdot 3 \cdot 23}
+  = 54.91062185967077.
+\end{equation}
+Figure~\ref{fig:ch17-fixtures} shows both fixtures.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.75mm,y=0.75mm,font=\sffamily\small]
+  % Plan views. Stock: circle r = 20 about (0,0). Cut A: circle r = 10 about (0,0); its centreline the circle r = 4.
+  % Cut B: r = 5 about (0,0) (concentric) or about (8,0) (offset; centreline the circle r = 2 about (8,0)).
+  % The lens of A and offset B: A's arc from -29.686 to 29.686 degrees (radius 10), then B's arc from 82.097 to
+  % 277.903 degrees about (8,0) (radius 5); the circles meet at (8.6875, +-4.9525).
+  \foreach \px/\bx/\name in {0/0/Concentric,52/8/Offset}{
+    \begin{scope}[shift={(\px,0)}]
+      \path[region] (0,0) circle[radius=20];
+      \draw[offsetpath] (0,0) circle[radius=10];
+      \draw[offsetpath,dashed] (\bx,0) circle[radius=5];
+      \draw[openpath] (0,0) circle[radius=4];
+      \fill[construct] (0,0) circle[radius=0.6];
+      \node[font=\sffamily\small\bfseries,text=navy] at (0,-25) {\name};
+    \end{scope}
+  }
+  \begin{scope}[shift={(52,0)}]
+    \fill[bandfill,draw=offsetline,line width=0.6pt] (8.6875,-4.9525) arc[start angle=-29.686,end angle=29.686,radius=10]
+      arc[start angle=82.097,end angle=277.903,radius=5] -- cycle;
+    \draw[openpath] (8,0) circle[radius=2];
+    \node[font=\sffamily\scriptsize] at (6.2,0) {$L$};
+    \fill[construct] (8,0) circle[radius=0.6];
+  \end{scope}
+  % Side view of the concentric fixture, the section y = 0 (x scale 1, z scale 2.5): the slab [-10,-7) is
+  % |x| <= 20; [-7,-4) is 5 <= |x| <= 20; [-4,0) is 10 <= |x| <= 20. Section levels -8, -5, -2 dashed.
+  \begin{scope}[shift={(118,10)},y=1.875mm]
+    \path[region] (-20,-10) rectangle (20,-7);
+    \path[region] (-20,-7) rectangle (-5,-4) (5,-7) rectangle (20,-4);
+    \path[region] (-20,-4) rectangle (-10,0) (10,-4) rectangle (20,0);
+    \foreach \z in {-8,-5,-2}{ \draw[constr] (-23,\z) -- (23,\z); \node[anchor=west,font=\sffamily\scriptsize] at (23,\z) {$\z$}; }
+    \foreach \z in {0,-4,-7,-10}{ \node[anchor=east,font=\sffamily\scriptsize] at (-21,\z) {$\z$}; }
+    \node[font=\sffamily\small\bfseries,text=navy] at (0,-13.3) {Side, concentric};
+  \end{scope}
+\end{tikzpicture}
+\caption{The release fixtures. Navy with a light fill: the stock. Teal: the boundary of cut A (solid) and of cut B
+(dashed). Amber: the centrelines of the cutters that go around a circle. Left and middle: plan views of the
+concentric and the offset fixture; the shaded lens $L$ is the overlap of A's and B's discs. Right: the section at
+$Y = 0$ of the concentric fixture after both cuts, with the levels $-10$, $-7$, $-4$ and $0$ on the left and the
+section levels $-8$, $-5$ and $-2$ dashed; the levels are drawn 2.5 times larger than $X$.}
+\label{fig:ch17-fixtures}
+\src{\file{examples/stock3d/fixtures3.h}}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\caption{The release fixtures: closed forms and measured errors}\label{tab:ch17-fixtures}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{2.4cm}P{3.4cm}P{2.8cm}@{}}
+\toprule
+\textbf{Quantity} & \textbf{Closed form} & \textbf{Value} & \textbf{Measured error} \\
+\midrule
+Stock & $4000\pi$ & $12566.370614359172$ & --- \\
+After A & $3600\pi$ & $11309.733552923255$ & 0 \\
+After A and B, concentric (either order) & $3525\pi$ & $11074.114103904021$ & 0 \\
+Sections at $Z = -8, -5, -2$, concentric & $400\pi$, $375\pi$, $300\pi$ & $1256.6370614359173$,
+  $1178.0972450961724$, $942.4777960769379$ & 0 \\
+After A and B, offset (either order) & $3425\pi + 4L$ & $10979.597325983725$ & 0 \\
+Sections at $Z = -8, -5$, offset & $400\pi$, $375\pi$ & as concentric & 0 \\
+Section at $Z = -2$, offset & $275\pi + L$ & $918.8486015968639$ & \num{1.1e-13} (A first), 0 (B first) \\
+\bottomrule
+\end{tabularx}
+\src{\tname{r_release3}, on Windows x86-64, MinGW-w64 GCC 13.1}
+\end{table}
+
+\subsection{The bounds}
+
+Let $m$ be the number of cutting moves of the chain: 3 for the concentric fixture and 4 for the offset fixture. The
+cuts report $\tol = 2^{-27}$, because the XY box of the work has a half diagonal below 32. The tube of V22 has the
+width $\rho = 9m\tol$: \num{2.0e-7}~mm for the concentric fixture and \num{2.7e-7}~mm for the offset fixture. The
+bound of a section at level $z$ is $2\rho P + \pi\rho^2 C$ over the exact circles present at $z$, plus G11 of the
+measured area. The bound of a volume is that of each band of constant geometry times its thickness, plus $2^{-52}V$.
+The volume bounds are about \num{7e-4}~mm\textsuperscript{3} (concentric) and \num{9e-4}~mm\textsuperscript{3}
+(offset). The section bounds are \num{5e-5} to \num{9e-5}~mm\textsuperscript{2}, and \num{1.2e-4}~mm\textsuperscript{2}
+for the offset section at $Z = -2$.
+
+Every section boundary is made of arcs of the input circles: 2 arcs at $Z = -8$, 4 at $Z = -5$, 4 (concentric) or 6
+(offset) at $Z = -2$, and no line. The two cut orders give the same solid. For the concentric fixture the slabs are
+equal bit for bit. For the offset fixture the slabs differ in their stored arcs, not in their point sets: the
+exclusive or of the two orders has the volume 0.
+
+A grid of cell centres over the offset section at $Z = -2$, refined from $64^2$ to $1024^2$ cells over
+$[-20.5, 20.5]^2$, agrees within its own sampling bound $2\sqrt{2}\,hP + 2\pi h^2 C$ (V25.2). The grid errors are
+2.09, 2.01, 0.089, 0.038 and 0.052~mm\textsuperscript{2}, at most 0.0100 of the sampling bound. A grid is a secondary
+check, not an oracle.
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-fixtures} cuts both fixtures in both orders. It prints each volume and each section against its
+closed form and bound, the edges of each section, and whether the exclusive or of the two orders is within the sum of
+their bounds.
+
+\begin{lstlisting}[caption={The release fixtures in both orders},label={lst:ch17-fixtures}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+#include "../../examples/stock3d/fixtures3.h"
+using namespace camclip;
+using namespace stock3d;
+
+// The stock cut by A and B in the order given; rho is 9 m eps (V22).
+bool cutBoth(bool offset, bool aFirst, LayeredSolid& stock, double& rho)
+{
+    stock = *extrude(stockRegion(), kStockLow, kStockHigh).value;
+    double eps = 0, m = 0;
+    for (int k = 0; k < 2; ++k) {
+        const Program p = (k == 0) == aFirst ? cutA() : cutB(offset);
+        const CutRun run = runProgram(stock, p);
+        if (!run.replay.ok() || run.result.status != Status3::Ok)
+            return false;
+        eps = std::fmax(eps, run.result.tolerance.length);
+        for (const bool c : run.replay.cutting)
+            m += c ? 1 : 0;
+    }
+    rho = 9 * m * eps;
+    return true;
+}
+
+// Prints the sections at Z = -8, -5 and -2 against their closed forms and bounds.
+void sections(bool offset, const LayeredSolid& solid, double rho)
+{
+    for (int k = 0; k < 3; ++k) {
+        const double z = kSectionLevels[k];
+        const Region s = *sectionAt(solid, z).value;
+        long arcs = 0, lines = 0;
+        for (const Contour& c : s.contours())
+            for (std::size_t i = 0; i < c.path.segmentCount(); ++i)
+                (c.path.isArc(i) ? arcs : lines) += 1;
+        const double b = sectionBound(offset, true, true, z, rho);
+        const bool in = std::fabs(s.area() - expected(offset).sections[k]) <= b;
+        std::printf("  Z %g: area %.10g, within bound: %s, %ld arcs, %ld lines\n",
+                    z, s.area(), in ? "yes" : "no", arcs, lines);
+    }
+}
+
+int main()
+{
+    for (const bool offset : {false, true}) {
+        LayeredSolid solid[2];
+        double rho[2];
+        for (int o = 0; o < 2; ++o) {
+            if (!cutBoth(offset, o == 0, solid[o], rho[o]))
+                return 1;
+            const double v = *volume(solid[o]).value;
+            const double vb = volumeBound(offset, true, true, rho[o], v);
+            const bool in = std::fabs(v - expected(offset).afterBoth) <= vb;
+            std::printf("%s, %s first: volume %.10g, within bound: %s\n",
+                        offset ? "offset" : "concentric", o == 0 ? "A" : "B", v,
+                        in ? "yes" : "no");
+            sections(offset, solid[o], rho[o]);
+        }
+        Result3<LayeredSolid> x = exclusiveOr(solid[0], solid[1]);
+        const double e = 4 * x.tolerance.length;   // its own planar operations
+        const double xb = volumeBound(offset, true, true, rho[0] + e, 0) +
+                          volumeBound(offset, true, true, rho[1] + e, 0);
+        const bool same = x.hasValue() && *volume(*x.value).value <= xb;
+        std::printf("  exclusive or of the orders within bound: %s\n",
+                    same ? "yes" : "no");
+    }
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output fixtures
+\begin{lstlisting}[language=console]
+concentric, A first: volume 11074.1141, within bound: yes
+  Z -8: area 1256.637061, within bound: yes, 2 arcs, 0 lines
+  Z -5: area 1178.097245, within bound: yes, 4 arcs, 0 lines
+  Z -2: area 942.4777961, within bound: yes, 4 arcs, 0 lines
+concentric, B first: volume 11074.1141, within bound: yes
+  Z -8: area 1256.637061, within bound: yes, 2 arcs, 0 lines
+  Z -5: area 1178.097245, within bound: yes, 4 arcs, 0 lines
+  Z -2: area 942.4777961, within bound: yes, 4 arcs, 0 lines
+  exclusive or of the orders within bound: yes
+offset, A first: volume 10979.59733, within bound: yes
+  Z -8: area 1256.637061, within bound: yes, 2 arcs, 0 lines
+  Z -5: area 1178.097245, within bound: yes, 4 arcs, 0 lines
+  Z -2: area 918.8486016, within bound: yes, 6 arcs, 0 lines
+offset, B first: volume 10979.59733, within bound: yes
+  Z -8: area 1256.637061, within bound: yes, 2 arcs, 0 lines
+  Z -5: area 1178.097245, within bound: yes, 4 arcs, 0 lines
+  Z -2: area 918.8486016, within bound: yes, 6 arcs, 0 lines
+  exclusive or of the orders within bound: yes
+\end{lstlisting}
+
+\begin{note}
+The areas and volumes come from \code{atan} through the bulges of the arcs, and the lens from \code{acos}. Their last
+digits can differ between platforms (chapter~\ref{ch:3d-overview}). The program therefore prints ten digits and
+compares each value with its bound. Table~\ref{tab:ch17-fixtures} keeps the measured errors of one platform.
+\end{note}
+
+% =====================================================================================================================
+\section{Accuracy}\label{sec:ch17-accuracy}
+
+Table~\ref{tab:ch17-accuracy} gives the guarantees of the cuts and of the release fixtures, the test and check that
+measure each, and the measured worst case. Section~\ref{sec:ch18-cases} gives the cases and the platforms.
+
+{\small
+\begin{longtable}{@{}P{1.2cm}P{6.0cm}P{2.6cm}P{3.2cm}@{}}
+\caption{The guarantees of the cuts: checks and measured worst cases}\label{tab:ch17-accuracy}\\
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Check} & \textbf{Measured worst} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Id} & \textbf{Guarantee} & \textbf{Check} & \textbf{Measured worst} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V20 & Validation: the cutter (numbers, then profile, then axis; an axis $2^{-1074}$ off $+z$ refused); the cutting
+  moves (14 kinds, each flagged and not); refused batches leave the stock unchanged and call nothing planar; frames,
+  flags and the domain; boxes of work down to $\sqrt{2}\,2^{-250}$; the reported tolerance; small cutters flagged &
+  \tname{t_sweep3} V20.1 to V20.7 & 0 wrong \\
+V21.1 to V21.4 & Footprints against closed forms: lines, full circles, quarter arcs, plunges and standing cutters;
+  the top exact; volumes over $[\mathit{low}, \mathit{top})$ & V21.1 to V21.4 (t21Closed) & 0.0031 of the bound;
+  top 0 wrong \\
+V21.5 & The centreline within $4E$; a collapsed centreline within $7E$ and within $\tol$ & V21.5 (t21Centreline,
+  t21Collapsed) & 0.0852 of $4E$; collapsed 0.0610 of $7E$, 0.0267 of $\tol$ \\
+V22 & Membership exact farther than $9m\tol$ from the exact curves (V22.1); result boundaries within $9m\tol$
+  (V22.2); levels outside every cut bit for bit (V22.3); fixed cases against closed forms (V22.4) & V22.1 to V22.4
+  (t22Random, t22Fixed) & V22.1 0 wrong; V22.2 0.1102 ($0.99\tol$ against
+  $9\tol$); V22.4 error 0 \\
+V23 & Transactions and reports: injected failures, caps, \code{removePrism}, determinism and threads & V23.1 to
+  V23.4 & 0 wrong \\
+V24 & The concentric fixture: volumes and sections, both orders; the exclusive or; arcs within $\rho$; the
+  separated-slab fixture made by \code{removePrism} & \tname{r_release3} V24.1 to V24.6 & error 0; boundary
+  \num{6.6e-9} of $\rho$ \\
+V25 & The offset fixture, the grid, and the rules of the replay with its refusals & \tname{r_release3} V25.1 to
+  V25.4 & \num{9.6e-10} of the bound (section at $Z = -2$); grid 0.0100; replay 0 wrong \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md}, sections 5.4 and 5.5}
+
+The bounds of V21, V22, V24 and V25 are chain bounds and are not sharp. The measured worst cases are about a tenth of
+them (V22.2 0.11) or less, because the planar results reuse the input arcs. Independent probes found wrong memberships only within
+$0.05\tol$ of an exact boundary. A regression of a few $\tol$ stays inside the bounds; the \code{WORST} lines of
+\tname{t_sweep3} and \tname{r_release3} show it. \tname{r_release3} also checks seeded random invariants of cuts
+(V28): the same data in a random frame give the same slabs bit for bit, rigid motions and subdivided moves give
+volumes within the sum of their bounds, and removal is monotonic. Chapter~\ref{ch:3d-guarantees} gives V28.
+
+% =====================================================================================================================
+\section{Cost}\label{sec:ch17-cost}
+
+A cut costs one planar sweep per flagged move and one planar Boolean for each slab that the move's prism meets. A
+slot through a stock of \num{4000} levels takes 0.48~s on one core of an Intel Core i9-14900T (Windows~11, MinGW-w64
+GCC~13.1, Release). The cost of a move with whole turns is that of one turn.
+
+A batch of $n$ separate features in one slab grows as about $n^{2.6}$: 18~ms for 10 slots, 0.37~s for 30, 12.8~s for
+100 and 104~s for 300. Each subtraction works on the whole region of the slab, whose contours grow with every feature
+that is cut. One slot cut \num{1000} times in one batch takes 0.25~s: repeated cuts cost linearly and leave the solid
+of one cut. Chapter~\ref{ch:3d-guarantees} gives the whole table of times.
+
+Your program can also cut separate features of one slab with one \code{removePrism} of their united footprint. The
+subtraction then makes one planar Boolean per slab for all of them.
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch17-summary}
+
+\begin{table}[htbp]
+\centering
+\caption{Guarantees of this chapter}\label{tab:ch17-guarantees}
+\small
+\begin{tabularx}{\linewidth}{@{}P{1.0cm}LP{4.2cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+V20 & The cutter, the cutting moves, frames, flags and the domain are checked before any planar work; unsupported
+  input is refused with its index, never flattened; small cutters are flagged & exact \\
+V21 & The footprint of a move against its closed form; the top the smallest double not below the exact
+  $z_{\max} + H$; the centreline within $\delta$ & area $2\rho P + \pi\rho^2 C$ plus G11, $\rho = 4\tol + \delta$;
+  top exact; $\delta = 4E$ \\
+V22 & Membership exact and boundaries within $9m\tol$ of the exact curves; levels outside every cut bit for bit &
+  $9m\tol$ \\
+V23 & \code{cutStock} and \code{removePrism} are transactions; every planar report is kept; same input, same bits &
+  exact \\
+V24, V25 & The release fixtures against closed forms, in both orders; the rules of the replay & the tube bound with
+  $\rho = 9m\tol$; replay exact \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/sweep3.h}, \file{docs/geometry3d.md}}
+\end{table}
+
+Chapter~\ref{ch:3d-solids} gives the solids that a cut changes and the queries that read them: use
+\code{materialAbove}, not \code{sectionAt}, before a tool goes down to a level. Chapter~\ref{ch:3d-guarantees} gives
+the chain of bounds, the platforms and the times.

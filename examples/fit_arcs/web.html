@@ -1,0 +1,906 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamClip Arc Fit</title>
+<style>
+:root{color-scheme:light dark;
+  --green:#2f9d5f;--green-dark:#23824c;--green-soft:rgba(47,157,95,.14);
+  --bg:light-dark(#eef1f4,#111315);--head:light-dark(#ffffff,#1a1c1e);--headrule:light-dark(rgba(45,50,56,.1),#2c3035);
+  --sheet:light-dark(#ffffff,#17191c);--grid:light-dark(#eef1f4,#202327);
+  --ink:light-dark(#1f2328,#e9ebee);--muted:light-dark(#5a6270,#a2a9b4);
+  --pencil:light-dark(#a3a9b2,#5f666f);--line:light-dark(#1f5fd1,#71a3ff);--arc:light-dark(#d45a12,#ff9a57);
+  --good:light-dark(#23824c,#5fd394);--bad:light-dark(#b3261e,#ff8a80);
+  --rail:#1a1c1e;--card:#222529;--card2:#2c3035;--rrule:#3d434b;--rink:#eef1f4;--rmuted:#a7aeb9;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;--ui:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",system-ui,sans-serif}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:lining-nums;display:grid;grid-template-rows:auto minmax(0,1fr);overflow:hidden}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding:10px max(20px,env(safe-area-inset-left,0px));background:var(--head);border-bottom:1px solid var(--headrule)}
+.brand{display:flex;align-items:center;gap:10px;margin-right:auto;color:var(--ink);text-decoration:none}
+.brand svg{width:34px;height:34px;flex:none}
+.brand b{font:700 24px/1 var(--ui);letter-spacing:.01em}
+.brand span{font:500 15px/1 var(--ui);color:var(--muted);letter-spacing:.04em;text-transform:uppercase;padding-left:10px;border-left:1px solid var(--headrule)}
+.btn{font:700 15px/1 var(--ui);letter-spacing:.05em;text-transform:uppercase;display:inline-flex;align-items:center;gap:8px;min-height:42px;padding:0 16px;border-radius:2px;border:2px solid var(--headrule);background:transparent;color:var(--ink);cursor:pointer;transition:background .2s,color .2s,border-color .2s,transform .2s}
+.btn:hover:not(:disabled){transform:translateY(-1px);border-color:var(--green);color:var(--green-dark)}
+.btn.primary{background:var(--green);border-color:var(--green);color:#fff}
+.btn.primary:hover{background:var(--green-dark);border-color:var(--green-dark);color:#fff}
+.btn:disabled{opacity:.4;cursor:default}
+.btn svg{width:17px;height:17px}
+:focus-visible{outline:2px solid var(--green);outline-offset:2px}
+.app{display:grid;grid-template-columns:minmax(300px,360px) minmax(0,1fr);min-height:0}
+.rail{background:var(--rail);color:var(--rink);overflow:auto;padding:20px;display:flex;flex-direction:column;gap:22px}
+.rail h2{font:700 13px/1 var(--ui);letter-spacing:.08em;text-transform:uppercase;color:var(--rmuted);margin:0 0 10px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--rrule);border:1px solid var(--rrule);border-radius:4px;overflow:hidden}
+.tile{background:var(--card);padding:11px 13px}
+.tile .k{font:600 13px/1.2 var(--ui);letter-spacing:.05em;text-transform:uppercase;color:var(--rmuted)}
+.tile .v{font:700 24px/1.15 var(--ui);margin-top:3px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.tile .n{font-size:13px;color:var(--rmuted);line-height:1.35}
+.tile.hero{grid-column:1/-1;background:var(--green);color:#fff;padding:16px 16px 14px}
+.tile.hero .k,.tile.hero .n{color:rgba(255,255,255,.85)}
+.tile.hero .v{font-size:clamp(46px,5vw,60px);line-height:1}
+.tile.hero.plain{background:var(--card2)}
+.msgs{font-size:14px;color:var(--rmuted);margin:10px 0 0;line-height:1.45}
+.msgs:empty{display:none}
+.msgs .err{color:#ff9b94}
+.tolrow{display:flex;align-items:center;gap:8px}
+.tolrow input{width:100%;font:700 24px/1 var(--ui);color:var(--rink);background:var(--card);border:1px solid var(--rrule);border-radius:2px;min-height:46px;padding:0 12px;font-variant-numeric:tabular-nums}
+.tolrow span{font:600 17px/1 var(--ui);color:var(--rmuted)}
+.chips{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px}
+.chip{font:600 15px/1 var(--ui);letter-spacing:.03em;min-height:36px;padding:0 11px;border-radius:2px;border:1px solid var(--rrule);background:transparent;color:var(--rmuted);cursor:pointer}
+.chip:hover{color:var(--rink);border-color:var(--rmuted)}
+.chip.on{background:var(--rink);border-color:var(--rink);color:var(--rail)}
+select{width:100%;font:500 16px/1 var(--font);color:var(--rink);background:var(--card);border:1px solid var(--rrule);border-radius:2px;min-height:44px;padding:0 10px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field label{display:flex;gap:6px;align-items:baseline;font:600 12px/1.2 var(--ui);letter-spacing:.05em;text-transform:uppercase;color:var(--rmuted);margin-bottom:4px}
+.field .in{display:flex;align-items:center;gap:6px}
+.field input{width:100%;font:700 18px/1 var(--ui);color:var(--rink);background:var(--card);border:1px solid var(--rrule);border-radius:2px;min-height:40px;padding:0 10px;font-variant-numeric:tabular-nums}
+.field.key input{border-color:var(--green)}
+.field label b{font:inherit}
+.field label span{font:500 12px/1 var(--ui);letter-spacing:.02em;text-transform:none;color:var(--rmuted);opacity:.8;margin-left:auto}
+.fields select{min-height:40px;font-size:15px}
+.size{font:700 24px/1.1 var(--ui);font-variant-numeric:tabular-nums;margin:0 0 12px;white-space:nowrap}
+.size small{font:600 15px/1 var(--ui);color:var(--rmuted);margin-left:4px}
+.chips.two{grid-template-columns:1fr 1fr}
+.xmsg{font-size:13px;color:var(--rmuted);margin:10px 0 0;line-height:1.45}
+.fields.laser .zonly{display:none}
+.gbtns{display:flex;gap:8px;margin-top:12px}
+.rail .btn{color:var(--rink);border-color:var(--rrule)}
+.rail .btn.primary{color:#fff;border-color:var(--green);flex:1;justify-content:center}
+.gnote{font-size:13px;color:var(--rmuted);margin:10px 0 0;line-height:1.45}
+.layers{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px}
+.layers label{display:flex;align-items:center;gap:9px;min-height:34px;font-size:14px;cursor:pointer;color:var(--rink)}
+.layers input{width:16px;height:16px;accent-color:var(--green);flex:none}
+.sw{width:18px;height:3px;border-radius:2px;flex:none}
+.dot{width:6px;height:6px;border-radius:50%;flex:none}.dot.big{width:9px;height:9px}
+details{border-top:1px solid var(--rrule);padding-top:14px;font-size:14px;color:var(--rmuted);line-height:1.5}
+summary{font:700 13px/1 var(--ui);letter-spacing:.08em;text-transform:uppercase;cursor:pointer;color:var(--rink)}
+details p{margin:10px 0 0}
+code{font:.92em ui-monospace,"Cascadia Code",Consolas,monospace;background:var(--green-soft);padding:.05em .3em;border-radius:3px;overflow-wrap:anywhere}
+.foot{margin-top:auto;font-size:13px;color:var(--rmuted);border-top:1px solid var(--rrule);padding-top:12px}
+.foot a{color:var(--green);text-decoration:none}
+.stage{position:relative;min-height:0;padding:14px}
+.sheet{position:relative;height:100%;background:var(--sheet);border:1px solid var(--headrule);border-radius:4px;overflow:hidden}
+.fig{position:absolute;inset:0;background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:24px 24px}
+.fig>canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+.fig>canvas.drag{cursor:grabbing}
+.status{position:absolute;left:12px;top:12px;font:600 15px/1.2 var(--ui);letter-spacing:.02em;color:var(--ink);background:color-mix(in srgb,var(--sheet) 88%,transparent);padding:6px 10px;border-radius:2px;border:1px solid var(--headrule);max-width:calc(100% - 200px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stamp{position:absolute;right:16px;top:14px;border:3px double var(--good);color:var(--good);border-radius:4px;padding:6px 12px 5px;font:700 17px/1 var(--ui);letter-spacing:.06em;text-transform:uppercase;background:var(--sheet);transform:rotate(-4deg)}
+.stamp.bad{border-color:var(--bad);color:var(--bad)}
+.zoom{position:absolute;right:12px;bottom:12px;display:flex;border:1px solid var(--headrule);border-radius:2px;background:var(--sheet);overflow:hidden}
+.zoom button{font:700 18px/1 var(--ui);min-width:42px;min-height:40px;border:0;background:transparent;color:var(--ink);cursor:pointer}
+.zoom button+button{border-left:1px solid var(--headrule)}
+.zoom button:hover{color:var(--green)}
+.zoom #fitView{font-size:14px;letter-spacing:.05em;text-transform:uppercase;padding:0 12px}
+.hint{position:absolute;left:12px;bottom:12px;font-size:13px;color:var(--muted)}
+.drop{position:absolute;inset:0;display:none;place-items:center;background:color-mix(in srgb,var(--sheet) 85%,transparent);border:3px dashed var(--green);font:700 22px/1 var(--ui);letter-spacing:.05em;text-transform:uppercase;color:var(--green-dark);z-index:2}
+.sheet.over .drop{display:grid}
+@media(max-width:860px){
+  body{display:block;overflow:auto;height:auto}
+  .app{display:flex;flex-direction:column}
+  .stage{order:1;height:62svh;min-height:340px;padding:10px}
+  .rail{order:2;overflow:visible}
+  .brand span{display:none}
+  .hint{display:none}
+  .status{top:auto;bottom:12px;font-size:14px;max-width:calc(100% - 160px)}
+  .stamp{font-size:15px;top:12px;right:12px}
+}
+@media(max-width:480px){header .btn{padding:0 11px}.btn .lbl{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <a class="brand" href="https://github.com/AGSweeney/CamClip" title="CamClip on GitHub">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="3" fill="#1a1c1e"/><polyline points="6,26 9,19 13,14 18,11 23,10" fill="none" stroke="#a3a9b2" stroke-width="2" stroke-linejoin="round"/><path d="M6 26 A 19 19 0 0 1 28 9" fill="none" stroke="#2f9d5f" stroke-width="3" stroke-linecap="round"/><circle cx="6" cy="26" r="2.4" fill="#fff"/><circle cx="28" cy="9" r="2.4" fill="#fff"/></svg>
+    <b>CamClip</b><span>Arc fit</span>
+  </a>
+  <button class="btn primary" id="open" type="button" aria-label="Open DXF"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 20h16M12 4v11m0-11-5 5m5-5 5 5"/></svg><span class="lbl">Open DXF</span></button>
+  <input id="file" type="file" accept=".dxf,.DXF" hidden>
+  <button class="btn" id="save" type="button" aria-label="Save DXF" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 20h16M12 15V4m0 11-5-5m5 5 5-5"/></svg><span class="lbl">Save DXF</span></button>
+  <button class="btn" id="copy" type="button" aria-label="Copy DXF" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="8" y="8" width="12" height="12" rx="1"/><path d="M16 8V4H4v12h4"/></svg><span class="lbl">Copy</span></button>
+</header>
+<div class="app">
+  <aside class="rail">
+    <section>
+      <h2>Inspection</h2>
+      <div class="tiles" id="tiles"></div>
+      <div class="msgs" id="msgs"></div>
+    </section>
+    <section>
+      <h2><label for="tol">Tolerance</label></h2>
+      <div class="tolrow"><input id="tol" type="number" min="0.0001" step="0.001" value="0.01" inputmode="decimal"><span>mm</span></div>
+      <div class="chips" id="presets"></div>
+    </section>
+    <section>
+      <h2><label for="units">Drawing units</label></h2>
+      <select id="units"><option value="auto">From the file</option><option value="1">Millimetres</option><option value="25.4">Inches</option></select>
+    </section>
+    <section>
+      <h2>Size and orientation</h2>
+      <div class="size" id="sizeOut">–</div>
+      <div class="fields">
+        <div class="field"><label for="xScale">Scale <span>×</span></label><div class="in"><input id="xScale" type="number" min="0" step="any" value="1" inputmode="decimal"></div></div>
+        <div class="field"><label for="xAnchor">Keep in place</label><select id="xAnchor"><option value="origin">Drawing origin</option><option value="ll">Lower-left corner</option><option value="centre">Centre</option></select></div>
+        <div class="field"><label for="xW">Width <span class="du">mm</span></label><div class="in"><input id="xW" type="number" min="0" step="any" inputmode="decimal"></div></div>
+        <div class="field"><label for="xH">Height <span class="du">mm</span></label><div class="in"><input id="xH" type="number" min="0" step="any" inputmode="decimal"></div></div>
+      </div>
+      <div class="chips" id="xScaleChips"><button class="chip" type="button" data-x="half">½×</button><button class="chip" type="button" data-x="double">2×</button><button class="chip" type="button" data-x="reset">Reset</button></div>
+      <div class="chips two" id="xOrient"><button class="chip" type="button" data-x="ccw" aria-label="Rotate 90° counter-clockwise">↺ 90°</button><button class="chip" type="button" data-x="cw" aria-label="Rotate 90° clockwise">↻ 90°</button><button class="chip" type="button" data-x="mx" aria-label="Mirror left to right">Mirror ↔</button><button class="chip" type="button" data-x="my" aria-label="Mirror top to bottom">Mirror ↕</button></div>
+      <p class="xmsg" id="xMsg"></p>
+    </section>
+    <section>
+      <h2>G-code</h2>
+      <div class="fields">
+        <div class="field"><label for="gHead">Head</label><select id="gHead"><option value="spindle">Spindle (M3)</option><option value="laser">Laser (M4)</option></select></div>
+        <div class="field zonly"><label for="gTool">Tool (T, M6)</label><div class="in"><input id="gTool" type="number" min="0" step="1" value="1" inputmode="numeric"></div></div>
+        <div class="field"><label for="gRpm"><b id="gRpmL">Spindle speed</b> <span id="gRpmU">rpm</span></label><div class="in"><input id="gRpm" type="number" min="0" step="any" value="18000" inputmode="numeric"></div></div>
+        <div class="field"><label for="gFeed">Feed <span class="gf">mm/min</span></label><div class="in"><input id="gFeed" type="number" min="0" step="any" value="600" inputmode="decimal"></div></div>
+        <div class="field key zonly"><label for="gSafe">Safe Z (retract) <span class="gu">mm</span></label><div class="in"><input id="gSafe" type="number" min="0" step="any" value="5" inputmode="decimal"></div></div>
+        <div class="field zonly"><label for="gDepth">Cut depth <span class="gu">mm</span></label><div class="in"><input id="gDepth" type="number" min="0" step="any" value="0.5" inputmode="decimal"></div></div>
+        <div class="field zonly"><label for="gPlunge">Plunge <span class="gf">mm/min</span></label><div class="in"><input id="gPlunge" type="number" min="0" step="any" value="150" inputmode="decimal"></div></div>
+      </div>
+      <div class="gbtns">
+        <button class="btn primary" id="gSave" type="button" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M4 20h16M12 15V4m0 11-5-5m5 5 5-5"/></svg>Save G-code</button>
+        <button class="btn" id="gCopy" type="button" disabled>Copy</button>
+      </div>
+      <div class="msgs" id="gMsg"></div>
+      <p class="gnote" id="gNote"></p>
+    </section>
+    <section>
+      <h2>Layers</h2>
+      <div class="layers">
+        <label><input type="checkbox" id="lIn" checked><span class="sw" style="background:var(--pencil)"></span>Input</label>
+        <label><input type="checkbox" id="lInV" checked><span class="dot" style="background:var(--pencil)"></span>Input points</label>
+        <label><input type="checkbox" id="lLine" checked><span class="sw" style="background:var(--line)"></span>Fitted lines</label>
+        <label><input type="checkbox" id="lArc" checked><span class="sw" style="background:var(--arc)"></span>Fitted arcs</label>
+        <label><input type="checkbox" id="lJoint" checked><span class="dot big" style="background:#fff"></span>Joints</label>
+        <label><input type="checkbox" id="lBox" checked><span class="sw" style="background:var(--green)"></span>Size box</label>
+      </div>
+    </section>
+    <details>
+      <summary>How it fits</summary>
+      <p>From each point it takes the longest span that is either a line, every vertex within the tolerance of the chord, or an arc through the span's first, middle and last vertex: vertices in order round the arc, at most half a turn, and the largest radial deviation plus len²/8r of the longest edge within the tolerance. Arc ends are input vertices, so closed loops stay closed.</p>
+      <p>The deviation is measured both ways: from every input vertex to the fitted path, and from points along every fitted segment back to the input. The pass stamp appears only when both are within the tolerance.</p>
+      <p>Reads LINE, ARC, CIRCLE, LWPOLYLINE and POLYLINE; splines, ellipses, blocks and text are skipped and listed. Saves an R12 DXF with arcs as polyline bulges. Your file is read in this browser and never uploaded. The fitter on this page is a JavaScript port of the prototype fitter in <code>examples/fit_arcs</code>, not the library's <code>fitArcs</code>; the library is not used here.</p>
+    </details>
+    <div class="foot">© 2026 Adam G Sweeney · CamClip · MIT License · <a href="https://github.com/AGSweeney/CamClip">GitHub</a></div>
+  </aside>
+  <main class="stage">
+    <div class="sheet" id="sheet">
+      <div class="fig" id="fig"><canvas id="cv" aria-label="Input and fitted paths"></canvas></div>
+      <div class="status" id="status"></div>
+      <div class="stamp" id="stamp" hidden></div>
+      <div class="hint">Scroll to zoom · drag to pan · drop a DXF anywhere</div>
+      <div class="zoom"><button id="zout" type="button" aria-label="Zoom out">−</button><button id="zin" type="button" aria-label="Zoom in">+</button><button id="fitView" type="button">Fit</button></div>
+      <div class="drop">Drop the DXF to fit it</div>
+    </div>
+  </main>
+</div>
+<script>
+{
+const $ = id => document.getElementById(id);
+const TAU = 2 * Math.PI, NS = "http://www.w3.org/2000/svg";
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const UNITS = { 1: 25.4, 2: 304.8, 4: 1, 5: 10, 6: 1000, 8: 0.0000254, 9: 0.0254, 10: 914.4 };
+
+// ---------- DXF reading ----------
+function parseDxf(text) {
+  if (text.startsWith("AutoCAD Binary DXF")) throw new Error("This is a binary DXF. Save it as an ASCII DXF and try again.");
+  const L = text.split(/\r\n|\r|\n/), pairs = [];
+  for (let i = 0; i + 1 < L.length; i += 2) {
+    const c = parseInt(L[i].trim(), 10);
+    if (Number.isNaN(c)) break;
+    pairs.push([c, L[i + 1].trim()]);
+  }
+  let insunits = 0;
+  for (let i = 0; i + 1 < pairs.length; i++) if (pairs[i][0] === 9 && pairs[i][1] === "$INSUNITS") insunits = parseInt(pairs[i + 1][1], 10) || 0;
+  let i = pairs.findIndex((p, k) => p[0] === 2 && p[1] === "ENTITIES" && k > 0 && pairs[k - 1][1] === "SECTION");
+  if (i < 0) throw new Error("This file has no ENTITIES section. Is it a DXF?");
+  const ents = [];
+  let cur = null;
+  for (i++; i < pairs.length; i++) {
+    const [c, v] = pairs[i];
+    if (c === 0) { if (cur) ents.push(cur); if (v === "ENDSEC") { cur = null; break; } cur = { type: v, g: [] }; }
+    else if (cur) cur.g.push([c, v]);
+  }
+  if (cur) ents.push(cur);
+  return { ents, insunits };
+}
+const reversed = v => v.map((p, k) => [v[v.length - 1 - k][0], v[v.length - 1 - k][1], k < v.length - 1 ? -v[v.length - 2 - k][2] : 0]);
+function geometry(ents, joinTol) {
+  const closed = [], open = [], skipped = {};
+  let poly = null;
+  const num = (g, c, d = 0) => { const e = g.find(x => x[0] === c); return e ? parseFloat(e[1]) : d; };
+  const lay = g => { const e = g.find(x => x[0] === 8); return e ? e[1] : "0"; };
+  const addPoly = (layer, v, isClosed) => {
+    if (v.length < 2) return;
+    const f = v[0], l = v[v.length - 1];
+    if (isClosed && v.length > 2 && f[0] === l[0] && f[1] === l[1]) v.pop();
+    (isClosed ? closed : open).push({ layer, closed: isClosed, v });
+  };
+  for (const e of ents) {
+    const g = e.g;
+    if (num(g, 67) === 1) continue;
+    const layer = lay(g), mir = num(g, 230, 1) < 0;
+    const P = (x, y, b) => mir ? [-x, y, -b] : [x, y, b];
+    if (e.type === "LINE") addPoly(layer, [P(num(g, 10), num(g, 20), 0), P(num(g, 11), num(g, 21), 0)], false);
+    else if (e.type === "ARC" || e.type === "CIRCLE") {
+      const cx = num(g, 10), cy = num(g, 20), r = num(g, 40);
+      const s = e.type === "ARC" ? num(g, 50) : 0, t = e.type === "ARC" ? num(g, 51) : 360;
+      let sw = (t - s) * Math.PI / 180;
+      while (sw <= 0) sw += TAU;
+      if (e.type === "CIRCLE" || s === t || Math.abs(sw - TAU) < 1e-12) {
+        const v = [P(cx - r, cy, 1), P(cx + r, cy, 1)];
+        closed.push({ layer, closed: true, v, circle: true });
+      } else {
+        const a = s * Math.PI / 180, b = a + sw;
+        addPoly(layer, [P(cx + r * Math.cos(a), cy + r * Math.sin(a), Math.tan(sw / 4)), P(cx + r * Math.cos(b), cy + r * Math.sin(b), 0)], false);
+      }
+    } else if (e.type === "LWPOLYLINE") {
+      const v = [];
+      for (const [c, val] of g) {
+        if (c === 10) v.push([parseFloat(val), 0, 0]);
+        else if (c === 20 && v.length) v[v.length - 1][1] = parseFloat(val);
+        else if (c === 42 && v.length) v[v.length - 1][2] = parseFloat(val);
+      }
+      addPoly(layer, v.map(p => P(p[0], p[1], p[2])), (num(g, 70) & 1) === 1);
+    } else if (e.type === "POLYLINE") {
+      const f = num(g, 70);
+      if (f & (16 | 64)) { skipped["POLYLINE mesh"] = (skipped["POLYLINE mesh"] || 0) + 1; poly = null; }
+      else poly = { layer, closed: (f & 1) === 1, v: [], mir };
+    } else if (e.type === "VERTEX") {
+      if (poly) { const x = num(g, 10), y = num(g, 20), b = num(g, 42); poly.v.push(poly.mir ? [-x, y, -b] : [x, y, b]); }
+    } else if (e.type === "SEQEND") {
+      if (poly) addPoly(poly.layer, poly.v, poly.closed);
+      poly = null;
+    } else skipped[e.type] = (skipped[e.type] || 0) + 1;
+  }
+  return { paths: closed.concat(chain(open, joinTol)), skipped };
+}
+// Joins open pieces of one layer whose ends are within tol.
+function chain(pieces, tol) {
+  const key = (x, y) => Math.round(x / tol) + "," + Math.round(y / tol), grid = new Map(), used = new Array(pieces.length).fill(false);
+  pieces.forEach((p, i) => [0, 1].forEach(end => {
+    const q = end ? p.v[p.v.length - 1] : p.v[0], k = key(q[0], q[1]);
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(i);
+  }));
+  const find = (q, layer) => {
+    const cx = Math.round(q[0] / tol), cy = Math.round(q[1] / tol);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const i of grid.get((cx + dx) + "," + (cy + dy)) || []) {
+      if (used[i] || pieces[i].layer !== layer) continue;
+      const v = pieces[i].v, a = v[0], b = v[v.length - 1];
+      if (Math.hypot(a[0] - q[0], a[1] - q[1]) <= tol) return { i, v };
+      if (Math.hypot(b[0] - q[0], b[1] - q[1]) <= tol) return { i, v: reversed(v) };
+    }
+    return null;
+  };
+  const out = [];
+  pieces.forEach((p, i) => {
+    if (used[i]) return;
+    used[i] = true;
+    let v = p.v.map(q => q.slice());
+    for (let pass = 0; pass < 2; pass++) {
+      for (let m; (m = find(v[v.length - 1], p.layer));) {
+        used[m.i] = true;
+        v[v.length - 1][2] = m.v[0][2];
+        for (let k = 1; k < m.v.length; k++) v.push(m.v[k].slice());
+      }
+      v = reversed(v);
+    }
+    const a = v[0], b = v[v.length - 1];
+    const segs = v.length - 1, hasArc = v.some(q => q[2] !== 0);
+    if (segs >= 2 && (segs >= 3 || hasArc) && Math.hypot(a[0] - b[0], a[1] - b[1]) <= tol) { v.pop(); out.push({ layer: p.layer, closed: true, v }); }
+    else out.push({ layer: p.layer, closed: false, v });
+  });
+  return out;
+}
+
+// ---------- fitting ----------
+const cross = (ax, ay, bx, by) => ax * by - ay * bx;
+const prog = (a0, a, s) => { let d = s > 0 ? a - a0 : a0 - a; while (d < 0) d += TAU; while (d >= TAU) d -= TAU; return d; };
+function lineFits(p, i, j, tol) {
+  const ax = p[i][0], ay = p[i][1], dx = p[j][0] - ax, dy = p[j][1] - ay, l2 = dx * dx + dy * dy;
+  if (l2 === 0) return false;
+  const l = Math.sqrt(l2);
+  let prev = 0;
+  for (let k = i + 1; k < j; k++) {
+    const vx = p[k][0] - ax, vy = p[k][1] - ay, t = (vx * dx + vy * dy) / l2;
+    if (t < prev || t > 1 || Math.abs(cross(dx, dy, vx, vy)) / l > tol) return false;
+    prev = t;
+  }
+  return true;
+}
+function arcFits(p, i, j, tol) {
+  if (j - i < 2) return null;
+  const a = p[i], m = p[(i + j) >> 1], e = p[j];
+  const bx = m[0] - a[0], by = m[1] - a[1], cx = e[0] - a[0], cy = e[1] - a[1];
+  const den = 2 * cross(bx, by, cx, cy);
+  if (Math.abs(den) <= 1e-12 * Math.hypot(bx, by) * Math.hypot(cx, cy)) return null;
+  const b2 = bx * bx + by * by, c2 = cx * cx + cy * cy;
+  const ux = (cy * b2 - by * c2) / den, uy = (bx * c2 - cx * b2) / den;
+  const ox = a[0] + ux, oy = a[1] + uy, r = Math.hypot(ux, uy);
+  const s = cross(m[0] - a[0], m[1] - a[1], e[0] - m[0], e[1] - m[1]) > 0 ? 1 : -1;
+  const a0 = Math.atan2(a[1] - oy, a[0] - ox), sweep = prog(a0, Math.atan2(e[1] - oy, e[0] - ox), s);
+  if (sweep <= 0 || sweep > Math.PI) return null;
+  let dev = 0, edge = 0, prev = 0;
+  for (let k = i; k <= j; k++) {
+    const qx = p[k][0] - ox, qy = p[k][1] - oy;
+    dev = Math.max(dev, Math.abs(Math.hypot(qx, qy) - r));
+    if (k > i && k < j) { const t = prog(a0, Math.atan2(qy, qx), s); if (t < prev || t > sweep) return null; prev = t; }
+    if (k < j) { const len = Math.hypot(p[k + 1][0] - p[k][0], p[k + 1][1] - p[k][1]); edge = Math.max(edge, len * len / (8 * r)); }
+  }
+  return dev + edge <= tol ? s * Math.tan(sweep / 4) : null;
+}
+function fitRun(p, tol) {
+  const spans = [], last = p.length - 1;
+  const fits = (i, j) => lineFits(p, i, j, tol) ? { i, j, b: 0 } : (b => b === null ? null : { i, j, b })(arcFits(p, i, j, tol));
+  for (let i = 0; i < last;) {
+    let best = { i, j: i + 1, b: 0 }, good = i + 1, bad = last + 1, step = 2, s;
+    while (good < last) { const j = Math.min(i + step, last); if (!(s = fits(i, j))) { bad = j; break; } good = j; best = s; step *= 2; }
+    while (bad <= last && bad - good > 1) { const mid = good + ((bad - good) >> 1); if ((s = fits(i, mid))) { good = mid; best = s; } else bad = mid; }
+    spans.push(best);
+    i = best.j;
+  }
+  return spans;
+}
+function arcGeom(a, b, bulge) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], c = Math.hypot(dx, dy), th = 4 * Math.atan(bulge);
+  const h = (c / 2) / Math.tan(th / 2), ox = (a[0] + b[0]) / 2 - dy / c * h, oy = (a[1] + b[1]) / 2 + dx / c * h;
+  return { ox, oy, r: Math.hypot(a[0] - ox, a[1] - oy), a0: Math.atan2(a[1] - oy, a[0] - ox), th };
+}
+function distToSeg(q, a, b, bulge) {
+  if (bulge === 0) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy);
+  }
+  const g = arcGeom(a, b, bulge), s = g.th > 0 ? 1 : -1;
+  if (prog(g.a0, Math.atan2(q[1] - g.oy, q[0] - g.ox), s) <= Math.abs(g.th)) return Math.abs(Math.hypot(q[0] - g.ox, q[1] - g.oy) - g.r);
+  return Math.min(Math.hypot(q[0] - a[0], q[1] - a[1]), Math.hypot(q[0] - b[0], q[1] - b[1]));
+}
+function measure(p, sp, st) {
+  const a = p[sp.i], b = p[sp.j];
+  for (let k = sp.i; k <= sp.j; k++) st.inToOut = Math.max(st.inToOut, distToSeg(p[k], a, b, sp.b));
+  const n = Math.max(8, 4 * (sp.j - sp.i)), g = sp.b ? arcGeom(a, b, sp.b) : null;
+  for (let k = 1; k < n; k++) {
+    const t = k / n, q = g ? [g.ox + g.r * Math.cos(g.a0 + t * g.th), g.oy + g.r * Math.sin(g.a0 + t * g.th)] : [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+    let d = Infinity;
+    for (let m = sp.i; m < sp.j; m++) d = Math.min(d, distToSeg(q, p[m], p[m + 1], 0));
+    st.outToIn = Math.max(st.outToIn, d);
+  }
+}
+function fitPath(src, tol, st) {
+  const v = src.v, n = v.length, segs = src.closed ? n : n - 1;
+  st.segIn += segs;
+  for (let k = 0; k < segs; k++) if (v[k][2]) st.arcsIn++;
+  if (src.circle) { st.segOut += 2; st.arcsOut += 2; return src; }
+  let start = 0;
+  if (src.closed) {
+    const ak = v.findIndex(q => q[2] !== 0);
+    if (ak >= 0) start = (ak + 1) % n;
+    else {
+      let sharp = -1;
+      for (let k = 0; k < n; k++) {
+        const p0 = v[(k + n - 1) % n], p1 = v[k], p2 = v[(k + 1) % n];
+        const ix = p1[0] - p0[0], iy = p1[1] - p0[1], ox = p2[0] - p1[0], oy = p2[1] - p1[1];
+        const turn = Math.abs(Math.atan2(cross(ix, iy, ox, oy), ix * ox + iy * oy));
+        if (turn > sharp) { sharp = turn; start = k; }
+      }
+    }
+  }
+  const out = [[v[start][0], v[start][1], 0]];
+  let run = [out[0]];
+  const flush = () => {
+    if (run.length >= 2) for (const sp of fitRun(run, tol)) {
+      out[out.length - 1][2] = sp.b;
+      out.push([run[sp.j][0], run[sp.j][1], 0]);
+      sp.b ? st.arcsOut++ : st.linesOut++;
+      measure(run, sp, st);
+    }
+    run = [out[out.length - 1]];
+  };
+  for (let c = 0; c < segs; c++) {
+    const k = (start + c) % n, e = v[(k + 1) % n];
+    if (v[k][2]) { flush(); out[out.length - 1][2] = v[k][2]; out.push([e[0], e[1], 0]); st.arcsOut++; run = [out[out.length - 1]]; }
+    else if (Math.hypot(e[0] - run[run.length - 1][0], e[1] - run[run.length - 1][1]) > tol * 1e-6) run.push([e[0], e[1], 0]);
+  }
+  flush();
+  if (src.closed) { const f = out[0], l = out[out.length - 1]; if (f[0] === l[0] && f[1] === l[1]) out.pop(); }
+  st.segOut += src.closed ? out.length : out.length - 1;
+  return { layer: src.layer, closed: src.closed, v: out };
+}
+
+// ---------- sample: a traced cam outline with a bore and a slot, in mm ----------
+function sample() {
+  const noise = k => 0.0015 * Math.sin(k * 12.9898) * Math.sin(k * 78.233);
+  const outer = [];
+  for (let k = 0; k < 4800; k++) {
+    const t = k / 4800 * TAU, r = 42 + 7 * Math.cos(t) + 2.5 * Math.cos(3 * t) + noise(k);
+    outer.push([r * Math.cos(t), r * Math.sin(t), 0]);
+  }
+  const bore = [];
+  for (let k = 0; k < 1600; k++) { const t = k / 1600 * TAU; bore.push([10 + 9 * Math.cos(t) + noise(k + 9e3), 9 * Math.sin(t) + noise(k + 7e3), 0]); }
+  const slot = [];
+  const cap = (cx, a0) => { for (let k = 0; k <= 200; k++) { const t = a0 + k / 200 * Math.PI; slot.push([cx + 4 * Math.cos(t), -24 + 4 * Math.sin(t), 0]); } };
+  for (let k = 0; k < 300; k++) slot.push([-18 + 36 * k / 300, -28, 0]);
+  cap(18, -Math.PI / 2);
+  for (let k = 0; k < 300; k++) slot.push([18 - 36 * k / 300, -20, 0]);
+  cap(-18, Math.PI / 2);
+  return { name: "sample-cam.dxf", sample: true, toMm: 1, unitsStated: true, paths: [outer, bore, slot].map(v => ({ layer: "0", closed: true, v })), skipped: {} };
+}
+
+// ---------- size and orientation ----------
+// Exact bounds: the vertices and every quadrant point an arc passes.
+function bounds(paths) {
+  const b = [Infinity, Infinity, -Infinity, -Infinity];
+  const add = (x, y) => { if (x < b[0]) b[0] = x; if (y < b[1]) b[1] = y; if (x > b[2]) b[2] = x; if (y > b[3]) b[3] = y; };
+  for (const p of paths) {
+    const n = p.v.length, m = p.closed ? n : n - 1;
+    for (const q of p.v) add(q[0], q[1]);
+    for (let i = 0; i < m; i++) {
+      const a = p.v[i], c = p.v[(i + 1) % n];
+      if (!a[2] || (a[0] === c[0] && a[1] === c[1])) continue;
+      const g = arcGeom(a, c, a[2]), s = g.th > 0 ? 1 : -1;
+      for (let k = 0; k < 4; k++) { const t = k * Math.PI / 2; if (prog(g.a0, t, s) <= Math.abs(g.th)) add(g.ox + g.r * Math.cos(t), g.oy + g.r * Math.sin(t)); }
+    }
+  }
+  return b;
+}
+// The transform: q = s T (p - A) + offset, T a signed permutation matrix [a b; c d] (rotations by
+// 90 degrees and mirrors). A uniform scale and a rotation keep each bulge; a mirror negates it.
+// Every arc stays an exact arc.
+const xf = { s: 1, T: [1, 0, 0, 1] };
+const xfIdentity = () => xf.s === 1 && xf.T.join() === "1,0,0,1";
+function applyXf() {
+  const b = doc.rawBox, anchor = $("xAnchor").value;
+  if (xfIdentity()) { doc.paths = doc.raw; doc.box = b; return; }
+  const { s, T } = xf, flip = T[0] * T[3] - T[1] * T[2] < 0;
+  const A = anchor === "centre" ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : anchor === "ll" ? [b[0], b[1]] : [0, 0];
+  const paths = doc.raw.map(p => ({ ...p, v: p.v.map(q => {
+    const dx = q[0] - A[0], dy = q[1] - A[1];
+    return [s * (T[0] * dx + T[1] * dy), s * (T[2] * dx + T[3] * dy), flip ? -q[2] : q[2]];
+  }) }));
+  let off = [0, 0];
+  if (anchor === "centre") off = A;
+  else if (anchor === "ll") { const nb = bounds(paths); off = [b[0] - nb[0], b[1] - nb[1]]; }
+  if (off[0] || off[1]) for (const p of paths) for (const q of p.v) { q[0] += off[0]; q[1] += off[1]; }
+  doc.paths = paths;
+  doc.box = bounds(paths);
+}
+function xfText() {
+  const T = xf.T, flip = T[0] * T[3] - T[1] * T[2] < 0;
+  const R = flip ? [-T[0], T[1], -T[2], T[3]] : T;            // the rotation after a left-right mirror
+  const deg = (Math.round(Math.atan2(R[2], R[0]) * 180 / Math.PI) + 360) % 360;
+  const parts = [];
+  if (xf.s !== 1) parts.push("scaled " + +xf.s.toPrecision(10) + "×");
+  if (flip && deg === 180) parts.push("mirrored top to bottom");   // the same as left to right and a half turn
+  else if (flip) parts.push("mirrored left to right");
+  if (deg && !(flip && deg === 180)) parts.push("rotated " + (deg === 270 ? "90° clockwise" : deg + "°" + (deg === 90 ? " counter-clockwise" : "")));
+  return parts.join(", ");
+}
+const dispK = () => toMm() === 25.4 ? 1 : toMm(), dispU = () => toMm() === 25.4 ? "in" : "mm";
+function syncSize() {
+  const k = dispK(), u = dispU(), b = doc.box, rb = doc.rawBox, f = x => +(x * k).toFixed(4);
+  const w = (b[2] - b[0]) * k, h = (b[3] - b[1]) * k;
+  $("sizeOut").innerHTML = `${esc(f(b[2] - b[0]))} × ${esc(f(b[3] - b[1]))}<small>${u}</small>`;
+  document.querySelectorAll(".du").forEach(e => e.textContent = u);
+  const set = (id, v) => { if (document.activeElement !== $(id)) $(id).value = v; };
+  set("xScale", +xf.s.toPrecision(10)); set("xW", +w.toFixed(4)); set("xH", +h.toFixed(4));
+  const t = xfText();
+  $("xMsg").textContent = t ? `${t[0].toUpperCase() + t.slice(1)}. As drawn: ${f(rb[2] - rb[0])} × ${f(rb[3] - rb[1])} ${u}.` : "As drawn.";
+}
+function retransform() { if (!doc) return; applyXf(); run(); }
+function setDoc(d) {
+  d.raw = d.paths; d.rawBox = bounds(d.raw);
+  xf.s = 1; xf.T = [1, 0, 0, 1];
+  doc = d; applyXf();
+}
+
+// ---------- state, drawing, export ----------
+let doc = null, fitted = [], orig = false;
+function toMm() { const u = $("units").value; return u === "auto" ? doc.toMm : parseFloat(u); }
+function run() {
+  if (!doc) return;
+  gUnits();
+  syncSize();
+  $("gSave").disabled = $("gCopy").disabled = false;
+  $("gMsg").textContent = "";
+  if (orig) { fitted = doc.paths; draw(); reportOriginal(); return; }
+  const tolMm = parseFloat($("tol").value);
+  if (!(tolMm > 0)) { $("status").textContent = "Enter a tolerance greater than 0."; return; }
+  $("status").textContent = "Fitting…";
+  setTimeout(() => {
+    const k = toMm(), tol = tolMm / k, st = { segIn: 0, segOut: 0, arcsIn: 0, arcsOut: 0, linesOut: 0, inToOut: 0, outToIn: 0 };
+    const t0 = performance.now();
+    fitted = doc.paths.map(p => fitPath(p, tol, st));
+    const ms = performance.now() - t0;
+    draw(); report(st, tolMm, k, ms);
+  }, 20);
+}
+function report(st, tolMm, k, ms) {
+  const f = (x, d = 0) => x.toLocaleString(undefined, { maximumFractionDigits: d });
+  const worst = Math.max(st.inToOut, st.outToIn) * k, ok = worst <= tolMm * (1 + 1e-9);
+  const tiles = [
+    ["Reduction", f(st.segIn / Math.max(1, st.segOut), 1) + "×", f(st.segIn) + " segments became " + f(st.segOut), ok ? "hero" : "hero plain"],
+    ["Worst deviation", (worst === 0 ? "0" : worst.toExponential(2)) + " mm", "measured both ways"],
+    ["Segments out", f(st.segOut), f(st.arcsOut) + " arcs, " + f(st.linesOut) + " lines"],
+    ["Segments in", f(st.segIn), st.arcsIn ? f(st.arcsIn) + " of them arcs" : "all lines"],
+    ["Time", f(ms, 0) + " ms", "fitting and measuring"],
+  ];
+  $("tiles").innerHTML = tiles.map(([a, b, c, h]) => `<div class="tile${h ? " " + h : ""}"><div class="k">${a}</div><div class="v">${esc(b)}</div><div class="n">${esc(c)}</div></div>`).join("");
+  const stamp = $("stamp");
+  stamp.hidden = false; stamp.className = "stamp" + (ok ? "" : " bad");
+  stamp.textContent = (ok ? "Pass · within " : "Over ") + tolMm + " mm";
+  $("status").textContent = (doc.sample ? "Sample part, made up for this page" : doc.name) + " · " + doc.paths.length + " paths";
+  const skipped = Object.entries(doc.skipped).map(([t, n]) => n + " " + t).join(", ");
+  const units = doc.sample ? "Open your own DXF to fit it." : $("units").value === "auto" ? (doc.unitsStated ? "Units from the file: " + (k === 1 ? "mm" : k === 25.4 ? "inch" : k + " mm per unit") + "." : "The file does not state its units, so inches are assumed. Change Drawing units if it is in millimetres.") : "";
+  $("msgs").innerHTML = [units, skipped ? "Skipped: " + skipped + "." : ""].filter(Boolean).map(esc).join(" ");
+  $("save").disabled = $("copy").disabled = false;
+}
+function reportOriginal() {
+  const f = x => x.toLocaleString();
+  let segs = 0, arcs = 0, verts = 0, shortest = Infinity;
+  const k = toMm();
+  for (const p of doc.paths) {
+    const n = p.v.length, m = p.closed ? n : n - 1;
+    verts += n; segs += m;
+    for (let i = 0; i < m; i++) { const a = p.v[i], b = p.v[(i + 1) % n]; if (a[2]) arcs++; shortest = Math.min(shortest, Math.hypot(b[0] - a[0], b[1] - a[1]) * k); }
+  }
+  const tiles = [
+    ["Original", f(segs), "segments, as the file has them", "hero plain"],
+    ["Lines", f(segs - arcs), "straight segments"],
+    ["Arcs", f(arcs), "already in the drawing"],
+    ["Vertices", f(verts), doc.paths.length + " paths"],
+    ["Shortest", (shortest === Infinity ? "–" : shortest.toPrecision(3)) + " mm", "segment length"],
+  ];
+  $("tiles").innerHTML = tiles.map(([a, b, c, h]) => `<div class="tile${h ? " " + h : ""}"><div class="k">${a}</div><div class="v">${esc(b)}</div><div class="n">${esc(c)}</div></div>`).join("");
+  $("stamp").hidden = true;
+  $("status").textContent = (doc.sample ? "Sample part, made up for this page" : doc.name) + " · original segmentation";
+  $("save").disabled = $("copy").disabled = true;
+}
+const cv = $("cv"), ctx = cv.getContext("2d"), ink = {};
+let L = null, view = null, raf = 0;
+function colors() {
+  const probe = document.createElement("span");
+  document.body.appendChild(probe);
+  for (const k of ["pencil", "line", "arc", "ink", "green"]) { probe.style.color = `var(--${k})`; ink[k] = getComputedStyle(probe).color; }
+  probe.remove();
+}
+// Builds the layers once per file or tolerance; coordinates relative to the drawing's middle.
+function draw() {
+  const [x0, y0, x1, y1] = doc.box;
+  const ox = (x0 + x1) / 2, oy = (y0 + y1) / 2, rel = q => [q[0] - ox, q[1] - oy];
+  const add = (P, a, b) => {
+    const A = rel(a), B = rel(b);
+    P.moveTo(A[0], A[1]);
+    if (a[2]) { const g = arcGeom(A, B, a[2]); P.arc(g.ox, g.oy, g.r, g.a0, g.a0 + g.th, g.th < 0); } else P.lineTo(B[0], B[1]);
+  };
+  const each = (p, fn) => { const n = p.v.length, m = p.closed ? n : n - 1; for (let i = 0; i < m; i++) fn(p.v[i], p.v[(i + 1) % n]); };
+  const pts = list => { let n = 0; for (const p of list) n += p.v.length; const out = new Float64Array(2 * n); let i = 0; for (const p of list) for (const q of p.v) { out[i++] = q[0] - ox; out[i++] = q[1] - oy; } return out; };
+  const inP = new Path2D(), lineP = new Path2D(), arcP = new Path2D();
+  for (const p of doc.paths) each(p, (a, b) => add(inP, a, b));
+  for (const p of fitted) each(p, (a, b) => add(a[2] ? arcP : lineP, a, b));
+  const fresh = !L || L.ox !== ox || L.oy !== oy || L.w !== x1 - x0 || L.h !== y1 - y0;
+  L = { inP, lineP, arcP, inV: pts(doc.paths), jV: pts(fitted), ox, oy, w: x1 - x0, h: y1 - y0, box: doc.box };
+  if (!view || fresh) fitView(); else requestRender();
+}
+function fitView() {
+  if (!L) return;
+  const W = cv.clientWidth || 800, H = cv.clientHeight || 500;
+  view = { cx: 0, cy: 0, s: Math.min(W / (L.w * 1.16 || 1), H / (L.h * 1.16 || 1)) };
+  requestRender();
+}
+function requestRender() { if (!raf) raf = requestAnimationFrame(render); }
+function render() {
+  raf = 0;
+  if (!L || !view) return;
+  const dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
+  const Wd = Math.round(W * dpr), Hd = Math.round(H * dpr);
+  if (cv.width !== Wd || cv.height !== Hd) { cv.width = Wd; cv.height = Hd; }
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, Wd, Hd);
+  const k = view.s * dpr, tx = Wd / 2 - view.cx * k, ty = Hd / 2 + view.cy * k;
+  ctx.setTransform(k, 0, 0, -k, tx, ty);
+  ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const stroke = (id, P, color, w) => { if (!$(id).checked) return; ctx.strokeStyle = color; ctx.lineWidth = w / view.s; ctx.stroke(P); };
+  stroke("lIn", L.inP, ink.pencil, 1.2);
+  if ($("lInV").checked) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = ink.pencil;
+    const r = 1.6 * dpr, v = L.inV;
+    for (let i = 0; i < v.length; i += 2) {
+      const x = v[i] * k + tx, y = ty - v[i + 1] * k;
+      if (x > -r && y > -r && x < Wd + r && y < Hd + r) ctx.fillRect(x - r, y - r, 2 * r, 2 * r);
+    }
+    ctx.setTransform(k, 0, 0, -k, tx, ty);
+  }
+  stroke("lLine", L.lineP, ink.line, 1.7);
+  stroke("lArc", L.arcP, ink.arc, 1.9);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if ($("lJoint").checked) {
+    ctx.fillStyle = ink.ink;
+    ctx.beginPath();
+    const r = 3.2 * dpr, v = L.jV;
+    for (let i = 0; i < v.length; i += 2) {
+      const x = v[i] * k + tx, y = ty - v[i + 1] * k;
+      if (x > -r && y > -r && x < Wd + r && y < Hd + r) { ctx.moveTo(x + r, y); ctx.arc(x, y, r, 0, TAU); }
+    }
+    ctx.fill();
+  }
+  if ($("lBox").checked) {
+    // The exact bounding box with its size, and the drawing origin (X0 Y0 of the G-code).
+    const b = L.box, X = x => (x - L.ox) * k + tx, Y = y => ty - (y - L.oy) * k;
+    const bx0 = X(b[0]), bx1 = X(b[2]), by0 = Y(b[3]), by1 = Y(b[1]);
+    ctx.strokeStyle = ink.green; ctx.lineWidth = 1.3 * dpr; ctx.setLineDash([6 * dpr, 4 * dpr]);
+    ctx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0); ctx.setLineDash([]);
+    const kd = dispK(), u = dispU(), f = v => +(v * kd).toFixed(3) + " " + u;
+    ctx.fillStyle = ink.green; ctx.font = `700 ${14 * dpr}px Rajdhani, Raleway, sans-serif`;
+    ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+    ctx.fillText(f(b[2] - b[0]), (bx0 + bx1) / 2, by0 - 4 * dpr);
+    ctx.save(); ctx.translate(bx1 + 4 * dpr, (by0 + by1) / 2); ctx.rotate(Math.PI / 2); ctx.fillText(f(b[3] - b[1]), 0, 0); ctx.restore();
+    const ox0 = X(0), oy0 = Y(0), r = 8 * dpr;
+    ctx.strokeStyle = ink.ink; ctx.lineWidth = 1.3 * dpr;
+    ctx.beginPath(); ctx.moveTo(ox0 - r, oy0); ctx.lineTo(ox0 + r, oy0); ctx.moveTo(ox0, oy0 - r); ctx.lineTo(ox0, oy0 + r); ctx.stroke();
+    ctx.beginPath(); ctx.arc(ox0, oy0, r * 0.5, 0, TAU); ctx.stroke();
+    ctx.fillStyle = ink.ink; ctx.textAlign = "left"; ctx.textBaseline = "top"; ctx.font = `600 ${12 * dpr}px Rajdhani, Raleway, sans-serif`;
+    ctx.fillText("X0 Y0", ox0 + r + 2 * dpr, oy0 + 2 * dpr);
+  }
+}
+function dxfText() {
+  const L = ["0", "SECTION", "2", "HEADER", "9", "$INSUNITS", "70", String(toMm() === 25.4 ? 1 : toMm() === 1 ? 4 : doc.insunits || 0), "0", "ENDSEC", "0", "SECTION", "2", "ENTITIES"];
+  const n = x => String(+x.toPrecision(15));
+  for (const p of fitted) {
+    L.push("0", "POLYLINE", "8", p.layer || "0", "66", "1", "10", "0", "20", "0", "30", "0", "70", p.closed ? "1" : "0");
+    for (const q of p.v) L.push("0", "VERTEX", "8", p.layer || "0", "10", n(q[0]), "20", n(q[1]), "30", "0", "42", n(q[2]));
+    L.push("0", "SEQEND", "8", p.layer || "0");
+  }
+  L.push("0", "ENDSEC", "0", "EOF");
+  return L.join("\r\n") + "\r\n";
+}
+const outName = () => doc.name.replace(/\.dxf$/i, "") + "-arcs.dxf";
+function saveText(name, text, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+$("save").addEventListener("click", () => saveText(outName(), dxfText(), "application/dxf"));
+
+// ---------- G-code: profile on the lines ----------
+// The tool centre runs on every fitted path; arcs become G2/G3 with I/J. Paths inside other loops
+// are cut first, and within a level the nearest path comes next, starting at its nearest vertex
+// (either end of an open path). Inch drawings give a G20 program, all others G21 in mm.
+const G_DEF = { mm: { gSafe: 5, gDepth: 0.5, gFeed: 600, gPlunge: 150 }, inch: { gSafe: 0.2, gDepth: 0.02, gFeed: 24, gPlunge: 6 } };
+const gTouched = new Set();
+let gSys = "mm";
+const gSystem = () => doc && toMm() === 25.4 ? "inch" : "mm";
+function gUnits() {
+  const s = gSystem();
+  if (s === gSys) return;
+  for (const [id, v] of Object.entries(G_DEF[s])) {
+    const cur = parseFloat($(id).value);
+    $(id).value = gTouched.has(id) && cur > 0 ? (s === "inch" ? +(cur / 25.4).toFixed(4) : +(cur * 25.4).toFixed(3)) : v;
+  }
+  gSys = s;
+  document.querySelectorAll(".gu").forEach(e => e.textContent = s === "inch" ? "in" : "mm");
+  document.querySelectorAll(".gf").forEach(e => e.textContent = s === "inch" ? "in/min" : "mm/min");
+}
+for (const id of [...Object.keys(G_DEF.mm), "gRpm"]) $(id).addEventListener("input", () => gTouched.add(id));
+const isLaser = () => $("gHead").value === "laser";
+function gHead() {
+  const laser = isLaser();
+  document.querySelector(".fields").classList.toggle("laser", laser);
+  $("gRpmL").textContent = laser ? "Laser power" : "Spindle speed";
+  $("gRpmU").textContent = laser ? "S" : "rpm";
+  if (!gTouched.has("gRpm")) $("gRpm").value = laser ? 1000 : 18000;
+  $("gNote").textContent = laser
+    ? "Laser on the lines, no offset; arcs as G2/G3. M4 S on before each path and M5 after it, so a traverse never burns; no Z moves, so set the focus height first. Inner paths first; X0 Y0 is the drawing's origin. Power 0 writes no M4/M5."
+    : "Tool centre on the lines, no offset; arcs as G2/G3. Inner paths first. Z0 is the top of the stock, X0 Y0 the drawing's origin. Tool 0 writes no tool change, speed 0 no M3/M5.";
+  $("gMsg").textContent = "";
+}
+$("gHead").addEventListener("change", () => { gTouched.delete("gRpm"); gHead(); });
+gHead();
+const gName = () => doc.name.replace(/\.dxf$/i, "") + "-profile.nc";
+function gcodeText() {
+  const inch = gSystem() === "inch", k = inch ? 1 : toMm(), dec = inch ? 5 : 4, u = inch ? "in" : "mm";
+  const val = id => parseFloat($(id).value);
+  const laser = isLaser();
+  const safe = val("gSafe"), depth = Math.abs(val("gDepth")), feed = val("gFeed"), plunge = val("gPlunge"), rpm = val("gRpm") || 0, tool = Math.round(val("gTool") || 0);
+  if (!(feed > 0)) throw new Error("Feed must be greater than 0.");
+  if (!(rpm >= 0)) throw new Error((laser ? "Laser power" : "Spindle speed") + " cannot be negative.");
+  if (!laser && !(safe > 0)) throw new Error("Safe Z must be above the stock: greater than 0.");
+  if (!laser && !(depth > 0 && plunge > 0)) throw new Error("Cut depth and plunge must be greater than 0.");
+  if (!laser && !(tool >= 0)) throw new Error("The tool number cannot be negative.");
+  const S = String(Math.round(rpm * 1000) / 1000);
+  const n = x => { let s = x.toFixed(dec); if (s.includes(".")) s = s.replace(/0+$/, "").replace(/\.$/, ""); return s === "-0" ? "0" : s; };
+  const r = x => parseFloat(n(x)), fr = x => String(+x.toFixed(1));
+  const paths = fitted.filter(p => p.v.length > 1).map(p => ({ closed: p.closed, v: p.v.map(q => [q[0] * k, q[1] * k, q[2]]) }));
+  // Nesting level: the closed loops around a path's first vertex (vertex polygons are enough to order).
+  const box = paths.map(p => { const b = [Infinity, Infinity, -Infinity, -Infinity]; for (const q of p.v) { b[0] = Math.min(b[0], q[0]); b[1] = Math.min(b[1], q[1]); b[2] = Math.max(b[2], q[0]); b[3] = Math.max(b[3], q[1]); } return b; });
+  const inside = (q, v) => { let c = false; for (let i = 0, j = v.length - 1; i < v.length; j = i++) { const a = v[i], b = v[j]; if ((a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0]) c = !c; } return c; };
+  const level = paths.map((p, i) => { const q = p.v[0]; let d = 0; paths.forEach((o, j) => { const b = box[j]; if (j !== i && o.closed && q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3] && inside(q, o.v)) d++; }); return d; });
+  const done = new Array(paths.length).fill(false), order = [];
+  let at = [0, 0];
+  for (let lvl = level.reduce((m, x) => Math.max(m, x), 0); lvl >= 0; lvl--) for (;;) {
+    let best = -1, bv = 0, bd = Infinity;
+    for (let i = 0; i < paths.length; i++) {
+      if (done[i] || level[i] !== lvl) continue;
+      const v = paths[i].v, step = paths[i].closed ? 1 : Math.max(1, v.length - 1);
+      for (let j = 0; j < v.length; j += step) { const d = Math.hypot(v[j][0] - at[0], v[j][1] - at[1]); if (d < bd) { bd = d; best = i; bv = j; } }
+    }
+    if (best < 0) break;
+    done[best] = true;
+    const p = paths[best], m = p.v.length;
+    let v = p.v;
+    if (p.closed && bv) v = v.slice(bv).concat(v.slice(0, bv));
+    else if (!p.closed && bv) v = v.map((_, i) => [p.v[m - 1 - i][0], p.v[m - 1 - i][1], i < m - 1 ? -p.v[m - 2 - i][2] : 0]);
+    order.push({ closed: p.closed, v });
+    at = p.closed ? v[0] : v[m - 1];
+  }
+  const L = [
+    `(CamClip Arc Fit: ${doc.name.replace(/[()]/g, "")}, profile on the lines)`,
+    laser ? `(${order.length} paths, laser on the line, inner paths first, no Z moves)`
+          : `(${order.length} paths, tool centre on the line, inner paths first, Z0 top of stock)`,
+    (b => `(size ${n(b[2] - b[0])} x ${n(b[3] - b[1])} ${u}${xfText() ? ", " + xfText().replace(/×/g, "x").replace(/°/g, " deg") : ""})`)(bounds(paths)),
+    laser ? `(feed ${fr(feed)} ${u}/min, ${rpm > 0 ? "laser M4 S" + S + " per path" : "no laser commands"})`
+          : `(${tool > 0 ? "tool " + tool + ", " : ""}depth ${n(depth)} ${u}, feed ${fr(feed)}, plunge ${fr(plunge)}, safe Z ${n(safe)}${rpm > 0 ? ", spindle " + S + " rpm" : ", no spindle"})`,
+    (inch ? "G20" : "G21") + " G90 G17 G94",
+  ];
+  if (laser) L.push("M5");
+  else {
+    L.push("G0 Z" + n(safe));
+    if (tool > 0) L.push(`T${tool} M6`, "G0 Z" + n(safe));
+    if (rpm > 0) L.push("M3 S" + S, "G4 P2");
+  }
+  let lines = 0, arcs = 0, worst = 0;
+  for (const p of order) {
+    const v = p.v, m = p.closed ? v.length : v.length - 1;
+    L.push(`G0 X${n(v[0][0])} Y${n(v[0][1])}`);
+    if (laser) { if (rpm > 0) L.push("M4 S" + S); }
+    else L.push(`G1 Z${n(-depth)} F${fr(plunge)}`);
+    let first = true;
+    for (let i = 0; i < m; i++) {
+      const a = v[i], b = v[(i + 1) % v.length];
+      if (r(a[0]) === r(b[0]) && r(a[1]) === r(b[1])) continue;
+      let s;
+      if (Math.abs(a[2]) > 1e-12) {
+        const g = arcGeom(a, b, a[2]), I = g.ox - a[0], J = g.oy - a[1];
+        s = `${g.th < 0 ? "G2" : "G3"} X${n(b[0])} Y${n(b[1])} I${n(I)} J${n(J)}`;
+        // The radius mismatch the controller sees, from the written numbers (grbl: error 33).
+        const cx = r(a[0]) + r(I), cy = r(a[1]) + r(J);
+        worst = Math.max(worst, Math.abs(Math.hypot(r(a[0]) - cx, r(a[1]) - cy) - Math.hypot(r(b[0]) - cx, r(b[1]) - cy)));
+        arcs++;
+      } else { s = `G1 X${n(b[0])} Y${n(b[1])}`; lines++; }
+      if (first) { s += " F" + fr(feed); first = false; }
+      L.push(s);
+    }
+    if (laser) { if (rpm > 0) L.push("M5"); }
+    else L.push("G0 Z" + n(safe));
+  }
+  if (!laser && rpm > 0) L.push("M5");
+  L.push("G0 X0 Y0", "M30");
+  $("gMsg").textContent = `${order.length} paths: ${lines.toLocaleString()} G1, ${arcs.toLocaleString()} G2/G3. Worst arc end-radius mismatch ${worst === 0 ? "0" : worst.toExponential(1)} ${u}.`;
+  return L.join("\n") + "\n";
+}
+const gTry = () => { try { return gcodeText(); } catch (e) { $("gMsg").innerHTML = `<span class="err">${esc(e.message)}</span>`; return null; } };
+$("gSave").addEventListener("click", () => { const t = gTry(); if (t) saveText(gName(), t, "text/plain"); });
+$("gCopy").addEventListener("click", async () => {
+  const t = gTry(); if (!t) return;
+  try { await navigator.clipboard.writeText(t); $("status").textContent = "G-code copied. Paste it into a file named " + gName() + "."; }
+  catch (e) { $("status").textContent = "The browser refused the copy."; }
+});
+$("copy").addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(dxfText()); $("status").textContent = "DXF copied. Paste it into a text file named " + outName() + "."; }
+  catch (e) { $("status").textContent = "The browser refused the copy."; }
+});
+
+function load(name, text) {
+  try {
+    const { ents, insunits } = parseDxf(text);
+    const k = UNITS[insunits] || 25.4;
+    const unitMm = $("units").value === "auto" ? k : parseFloat($("units").value);
+    const { paths, skipped } = geometry(ents, 0.06 / unitMm);
+    if (!paths.length) throw new Error("No lines, arcs or polylines were found in this file.");
+    setDoc({ name, toMm: k, unitsStated: !!UNITS[insunits], insunits, paths, skipped });
+    L = null; view = null; run();
+  } catch (e) { $("msgs").innerHTML = `<span class="err">${esc(e.message)}</span>`; }
+}
+function readFile(f) { if (!f) return; const r = new FileReader(); r.onload = () => load(f.name, String(r.result)); r.readAsText(f); }
+$("open").addEventListener("click", () => $("file").click());
+$("file").addEventListener("change", e => { readFile(e.target.files[0]); e.target.value = ""; });
+const sheet = $("sheet");
+document.addEventListener("dragover", e => { e.preventDefault(); sheet.classList.add("over"); });
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) sheet.classList.remove("over"); });
+document.addEventListener("drop", e => { e.preventDefault(); sheet.classList.remove("over"); readFile(e.dataTransfer.files[0]); });
+
+const presets = [0.005, 0.01, 0.025, 0.05, 0.1];
+$("presets").innerHTML = `<button class="chip" type="button" data-t="orig">Original</button>` + presets.map(p => `<button class="chip" type="button" data-t="${p}">${p}</button>`).join("");
+const markChips = () => document.querySelectorAll("#presets .chip").forEach(c => c.classList.toggle("on", c.dataset.t === "orig" ? orig : !orig && parseFloat(c.dataset.t) === parseFloat($("tol").value)));
+$("presets").addEventListener("click", e => { const t = e.target.closest(".chip"); if (!t) return; orig = t.dataset.t === "orig"; if (!orig) $("tol").value = t.dataset.t; markChips(); run(); });
+let timer = 0;
+$("tol").addEventListener("input", () => { orig = false; markChips(); clearTimeout(timer); timer = setTimeout(run, 350); });
+$("units").addEventListener("change", run);
+let xTimer = 0;
+const xLater = fn => { clearTimeout(xTimer); xTimer = setTimeout(fn, 400); };
+const setScale = s => { if (!(s > 0 && isFinite(s)) || s < 1e-6 || s > 1e6) { $("xMsg").textContent = "The scale must be between 0.000001 and 1,000,000."; return; } xf.s = s; retransform(); };
+$("xScale").addEventListener("input", () => xLater(() => setScale(parseFloat($("xScale").value))));
+for (const [id, i] of [["xW", 0], ["xH", 1]]) $(id).addEventListener("input", () => xLater(() => {
+  const v = parseFloat($(id).value) / dispK(), b = doc.box, cur = i ? b[3] - b[1] : b[2] - b[0];
+  if (v > 0 && cur > 0) setScale(xf.s * v / cur);
+}));
+$("xAnchor").addEventListener("change", retransform);
+const xOps = {
+  half: () => setScale(xf.s / 2), double: () => setScale(xf.s * 2),
+  reset: () => { xf.s = 1; xf.T = [1, 0, 0, 1]; retransform(); },
+  ccw: () => { const T = xf.T; xf.T = [-T[2], -T[3], T[0], T[1]]; retransform(); },
+  cw: () => { const T = xf.T; xf.T = [T[2], T[3], -T[0], -T[1]]; retransform(); },
+  mx: () => { const T = xf.T; xf.T = [-T[0], -T[1], T[2], T[3]]; retransform(); },
+  my: () => { const T = xf.T; xf.T = [T[0], T[1], -T[2], -T[3]]; retransform(); },
+};
+for (const id of ["xScaleChips", "xOrient"]) $(id).addEventListener("click", e => { const c = e.target.closest(".chip"); if (c && doc) xOps[c.dataset.x](); });
+for (const id of ["lIn", "lInV", "lLine", "lArc", "lJoint", "lBox"]) $(id).addEventListener("change", requestRender);
+$("fitView").addEventListener("click", () => doc && fitView());
+const zoomBy = f => { if (!view) return; view.s *= f; requestRender(); };
+$("zin").addEventListener("click", () => zoomBy(1.4));
+$("zout").addEventListener("click", () => zoomBy(1 / 1.4));
+
+const at = (cx, cy) => { const r = cv.getBoundingClientRect(); return { dx: cx - r.left - r.width / 2, dy: cy - r.top - r.height / 2 }; };
+cv.addEventListener("wheel", e => {
+  if (!view) return;
+  e.preventDefault();
+  const p = at(e.clientX, e.clientY), wx = view.cx + p.dx / view.s, wy = view.cy - p.dy / view.s;
+  view.s *= Math.exp(-e.deltaY * 0.0015);
+  view.cx = wx - p.dx / view.s; view.cy = wy + p.dy / view.s;
+  requestRender();
+}, { passive: false });
+let drag = null;
+cv.addEventListener("pointerdown", e => { if (!view) return; drag = { x: e.clientX, y: e.clientY }; cv.setPointerCapture(e.pointerId); cv.classList.add("drag"); });
+cv.addEventListener("pointermove", e => {
+  if (!drag) return;
+  view.cx -= (e.clientX - drag.x) / view.s; view.cy += (e.clientY - drag.y) / view.s;
+  drag = { x: e.clientX, y: e.clientY };
+  requestRender();
+});
+const endDrag = () => { drag = null; cv.classList.remove("drag"); };
+cv.addEventListener("pointerup", endDrag);
+cv.addEventListener("pointercancel", endDrag);
+const resizer = new ResizeObserver(requestRender);
+resizer.observe(cv);
+const recolor = () => { colors(); requestRender(); };
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", recolor);
+const themeWatch = new MutationObserver(recolor);
+themeWatch.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+colors();
+markChips();
+{ const s0 = sample(); s0.insunits = 4; setDoc(s0); }
+$("units").value = "auto";
+run();
+}
+</script>
+</body>
+</html>

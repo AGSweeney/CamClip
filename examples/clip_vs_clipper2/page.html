@@ -1,0 +1,226 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CamClip vs Clipper2</title>
+<style>
+:root{--sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;color-scheme:light dark;--bg:light-dark(#ffffff,#101418);--ink:light-dark(#101418,#e8ebef);--mute:light-dark(#5b6470,#9aa4b0);--rule:light-dark(#dde1e6,#2a313a);--panel:light-dark(#f6f7f9,#161b22);--cc:light-dark(#1f5fd1,#6ea0ff);--c2:light-dark(#d9480f,#ff8a4c);--part:light-dark(#101418,#cfd5dc);--ghost:light-dark(#b9c0c8,#4a525c);--hi:#ffd84a}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--sans);margin:0;overflow-x:clip}
+.band{padding-block:clamp(22px,3vw,44px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(30px,4vw,46px);line-height:1.05;letter-spacing:-.02em;font-weight:800;margin:0 0 10px}
+.lede{max-width:68ch;color:var(--mute);margin:0}
+.top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:28px;align-items:end}
+.figs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.fig-n{font-size:clamp(22px,2.4vw,32px);font-weight:800;letter-spacing:-.02em;line-height:1.15}
+.fig-n sup{font-size:.6em}
+td sup{font-size:.75em}
+.empty{padding:28px;border:1px dashed var(--rule);border-radius:10px;color:var(--mute)}
+.empty code{color:var(--ink)}
+.fig-n.key{background:var(--hi);color:#101418;display:inline-block;padding:0 6px;white-space:nowrap}
+.fig-l{font-size:13px;color:var(--mute)}
+.bar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin:22px 0 12px}
+.seg{display:inline-flex;border:1px solid var(--rule);border-radius:8px;overflow:hidden}
+.seg button{font:600 14px var(--sans);background:var(--bg);color:var(--ink);border:0;padding:9px 13px;min-height:40px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--rule)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button:focus-visible{outline:2px solid var(--cc);outline-offset:-2px}
+.lab{font-size:13px;color:var(--mute)}
+.views{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+.view{border:1px solid var(--rule);border-radius:10px;background:var(--panel);overflow:hidden}
+.vh{display:flex;justify-content:space-between;gap:10px;padding:10px 14px;border-bottom:1px solid var(--rule);font-size:14px}
+.vh b{font-weight:800}
+.vh .cc{color:var(--cc)}.vh .c2{color:var(--c2)}
+.vh span{color:var(--mute);white-space:nowrap}
+.plot{position:relative;height:min(52vh,460px);min-height:300px;touch-action:none;cursor:grab}
+.plot svg{position:absolute;inset:0;width:100%;height:100%}
+.scale{position:absolute;left:12px;bottom:10px;font-size:13px;color:var(--mute);background:color-mix(in srgb,var(--panel) 85%,transparent);padding:2px 6px;border-radius:4px}
+.hint{font-size:13px;color:var(--mute);margin-top:8px}
+h2{font-size:22px;letter-spacing:-.01em;margin:0 0 12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:right;padding:9px 10px;border-bottom:1px solid var(--rule);font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+thead th{font-size:13px;color:var(--mute);font-weight:600}
+td.cc{color:var(--cc);font-weight:700}td.c2{color:var(--c2);font-weight:700}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin-top:26px}
+.notes p{margin:0 0 10px}
+@media(max-width:860px){.top{grid-template-columns:minmax(0,1fr)}.views{grid-template-columns:minmax(0,1fr)}.plot{height:340px}.notes{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.figs{grid-template-columns:repeat(3,minmax(0,1fr))}.fig-n{font-size:20px}}
+</style>
+</head>
+<body>
+
+<div class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1>Arcs stay arcs, and cuts land on the true boundary</h1>
+      <p class="lede">The same 13 wavy toolpaths, each made of 8 arcs, clipped to the same pocket: a rounded rectangle with a round hole and a slot. Left, CamClip clips the arcs as they are. Right, Clipper2 2.0.1 clips them after both the paths and the pocket are flattened into chords.</p>
+    </div>
+    <div class="figs" id="figs"></div>
+  </div>
+
+  <div class="bar">
+    <span class="lab">Chord tolerance for Clipper2</span>
+    <div class="seg" id="tols"></div>
+    <span class="lab">View</span>
+    <div class="seg" id="presets"></div>
+  </div>
+
+  <div class="views">
+    <div class="view"><div class="vh"><b class="cc">CamClip (arc-native)</b><span id="hcc"></span></div><div class="plot" id="pcc"><svg></svg><div class="scale"></div></div></div>
+    <div class="view"><div class="vh"><b class="c2">Clipper2 (flattened)</b><span id="hc2"></span></div><div class="plot" id="pc2"><svg></svg><div class="scale"></div></div></div>
+  </div>
+  <p class="hint">Scroll or pinch to zoom, drag to pan; both views move together. Dots mark where segments start and end. The thin grey line is the true pocket edge.</p>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <h2>The numbers at each tolerance</h2>
+  <div class="scroll"><table id="tbl"></table></div>
+  <div class="notes">
+    <div>
+      <p><b>How it was measured.</b> The example program <code>examples/clip_vs_clipper2</code> links CamClip and Clipper2 2.0.1 at 4 decimal places, and wrote this page. Clipper2's time includes flattening, since an application has to pay for it. Times are the mean of 50 runs on the machine that ran it, so read them as rough.</p>
+      <p><b>End error</b> is the largest distance from a cut point to the true pocket edge, measured exactly by CamClip's distance query. <b>Path deviation</b> is how far Clipper2's chords stray from the toolpath the tool was meant to follow.</p>
+    </div>
+    <div>
+      <p><b>What this page compares.</b> Clipping open paths against a region. CamClip's Booleans, offsets and pockets keep arcs in the same way: the offset of an arc is an arc on the same centre, while a polygon library offsets the chords, so the flattening error is carried into every pass.</p>
+      <p>CamClip's numbers stay the same at every tolerance because it never flattens. Clipper2 trades points for error: ten times tighter costs about three times the points and the time.</p>
+    </div>
+  </div>
+</div></div>
+
+<script>
+{
+const TOLS = ['0.1', '0.01', '0.001'];
+const cache = /*CAMCLIP_DATA*/null || {};
+let tol = '0.01', data = null;
+const view = {cx: 60, cy: 35, w: 140};
+const plots = ['pcc', 'pc2'].map(id => document.getElementById(id));
+const pow10 = (v, d) => { const [m, e] = v.toExponential(d).split('e'); return `${m === '1' ? '' : m + ' × '}10<sup>${+e}</sup>`; };
+const fmtSci = v => v < 1e-6 ? pow10(v, 1) : v.toPrecision(2);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+function arcCmd(x0, y0, x1, y1, b) {
+  if (b === 0) return `L${x1} ${y1}`;
+  const c = Math.hypot(x1 - x0, y1 - y0), r = c * (1 + b * b) / (4 * Math.abs(b));
+  return `A${r} ${r} 0 ${Math.abs(b) > 1 ? 1 : 0} ${b > 0 ? 1 : 0} ${x1} ${y1}`;
+}
+function bulgePath(p) {
+  const v = p.v; let d = `M${v[0][0]} ${v[0][1]}`;
+  const n = p.closed ? v.length : v.length - 1;
+  for (let i = 0; i < n; i++) { const a = v[i], e = v[(i + 1) % v.length]; d += arcCmd(a[0], a[1], e[0], e[1], a[2]); }
+  return d + (p.closed ? 'Z' : '');
+}
+const ringPath = (r, close) => 'M' + r.map(p => p[0] + ' ' + p[1]).join('L') + (close ? 'Z' : '');
+const dots = pts => pts.map(p => `M${p[0]} ${p[1]}h0`).join('');
+
+function render() {
+  if (!data) return;
+  const region = data.region.map(bulgePath).join('');
+  const tools = data.tools.map(bulgePath).join('');
+  const ns = 'vector-effect="non-scaling-stroke" fill="none"';
+  const common = `<path d="${region}" ${ns} stroke="var(--ghost)" stroke-width="1"/>` +
+                 `<path d="${tools}" ${ns} stroke="var(--ghost)" stroke-width="1" stroke-dasharray="2 4" opacity=".7"/>`;
+  const ccEnds = data.cc.flatMap(p => p.v.map(v => v));
+  const ccSvg = common + `<path d="${data.cc.map(bulgePath).join('')}" ${ns} stroke="var(--cc)" stroke-width="2.5"/>` +
+                `<path d="${dots(ccEnds)}" ${ns} stroke="var(--cc)" stroke-width="6" stroke-linecap="round"/>`;
+  const flat = data.regionFlat.map(r => ringPath(r, true)).join('');
+  const c2Pts = data.c2.flat();
+  const c2Svg = common + `<path d="${flat}" ${ns} stroke="var(--part)" stroke-width="1" opacity=".55"/>` +
+                `<path d="${data.c2.map(r => ringPath(r, false)).join('')}" ${ns} stroke="var(--c2)" stroke-width="2.5"/>` +
+                `<path d="${dots(c2Pts)}" ${ns} stroke="var(--c2)" stroke-width="5" stroke-linecap="round"/>`;
+  [ccSvg, c2Svg].forEach((s, i) => { plots[i].querySelector('svg').innerHTML = `<g transform="scale(1,-1)">${s}</g>`; });
+  place();
+}
+
+function place() {
+  plots.forEach(pl => {
+    const W = pl.clientWidth, H = pl.clientHeight, h = view.w * H / W;
+    pl.querySelector('svg').setAttribute('viewBox', `${view.cx - view.w / 2} ${-(view.cy + h / 2)} ${view.w} ${h}`);
+    const mmPerPx = view.w / W, target = mmPerPx * 90;
+    const step = 10 ** Math.floor(Math.log10(target));
+    const len = [5, 2, 1].map(k => k * step).find(v => v <= target) || step;
+    const label = len >= 1 ? `${len} mm` : len >= 0.001 ? `${+(len * 1000).toPrecision(3)} µm` : `${+(len * 1e6).toPrecision(3)} nm`;
+    pl.querySelector('.scale').innerHTML = `<span style="display:inline-block;width:${len / mmPerPx}px;border-bottom:2px solid currentColor;margin-right:6px;vertical-align:middle"></span>${label}`;
+  });
+}
+
+function stats() {
+  const s = data.stats;
+  document.getElementById('figs').innerHTML = [
+    [`${s.ccSegs} <span style="font-weight:600;font-size:.6em">vs</span> ${s.c2Pts.toLocaleString()}`, 'segments out (CamClip) vs points out (Clipper2)', false],
+    [`${pow10(s.c2EndErr / s.ccEndErr, 0)}×`, 'how much closer CamClip\'s cut points sit to the true edge', true],
+    [`${(s.c2Ms / s.ccMs).toFixed(1)}×`, 'Clipper2 time over CamClip time, flattening included', false],
+  ].map(([n, l, k]) => `<div><div class="fig-n${k ? ' key' : ''}">${n}</div><div class="fig-l">${esc(l)}</div></div>`).join('');
+  document.getElementById('hcc').textContent = `${s.ccSegs} arcs in ${s.ccPieces} pieces`;
+  document.getElementById('hc2').textContent = `${s.c2Pts.toLocaleString()} points in ${s.c2Pieces} pieces`;
+}
+
+function table() {
+  const rows = TOLS.filter(t => cache[t]).map(t => {
+    const s = cache[t].stats;
+    return `<tr><td>${t} mm</td><td class="cc">${s.ccSegs}</td><td class="c2">${s.c2Pts.toLocaleString()}</td><td class="cc">${fmtSci(s.ccEndErr)}</td><td class="c2">${fmtSci(s.c2EndErr)}</td><td class="c2">${fmtSci(s.c2Dev)}</td><td class="cc">${s.ccMs.toFixed(2)}</td><td class="c2">${s.c2Ms.toFixed(2)}</td></tr>`;
+  }).join('');
+  document.getElementById('tbl').innerHTML = `<thead><tr><th>Chord tolerance</th><th>CamClip segments</th><th>Clipper2 points</th><th>CamClip end error, mm</th><th>Clipper2 end error, mm</th><th>Clipper2 path deviation, mm</th><th>CamClip ms</th><th>Clipper2 ms</th></tr></thead><tbody>${rows}</tbody>`;
+}
+
+const PRESETS = {
+  'Whole part': () => ({cx: 60, cy: 35, w: 140}),
+  'Worst cut point': () => ({cx: data.stats.worstX, cy: data.stats.worstY, w: Math.max(0.12, data.stats.c2EndErr * 14)}),
+  'Rounded corner': () => ({cx: 116.5, cy: 63.5, w: 9}),
+};
+function buttons(el, items, cur, on) {
+  el.innerHTML = items.map(x => `<button type="button" aria-pressed="${x === cur}">${esc(x)}</button>`).join('');
+  el.querySelectorAll('button').forEach((b, i) => b.addEventListener('click', () => { el.querySelectorAll('button').forEach(o => o.setAttribute('aria-pressed', o === b)); on(items[i]); }));
+}
+
+async function load(t) {
+  if (!cache[t]) {
+    document.querySelector('.views').innerHTML = '<p class="empty">This is the page template and holds no results. A ready page with the results is <code>clip_vs_clipper2.html</code> in this folder. To write a fresh one, build and run the example to write the page with its data (it needs Clipper2: configure with <code>-DCAMCLIP_FETCH_CLIPPER2=ON</code>): <code>cmake --build build --target clip_vs_clipper2</code>, then <code>build/bin/clip_vs_clipper2 clip_vs_clipper2.html</code>, and open <code>clip_vs_clipper2.html</code>.</p>';
+    return;
+  }
+  tol = t; data = cache[t]; stats(); render(); table();
+}
+
+buttons(document.getElementById('tols'), TOLS, tol, t => load(t));
+buttons(document.getElementById('presets'), Object.keys(PRESETS), 'Whole part', k => { if (data) { Object.assign(view, PRESETS[k]()); place(); } });
+
+plots.forEach(pl => {
+  pl.addEventListener('wheel', e => {
+    e.preventDefault();
+    const r = pl.getBoundingClientRect(), W = r.width, H = r.height, h = view.w * H / W;
+    const mx = view.cx - view.w / 2 + (e.clientX - r.left) / W * view.w, my = view.cy + h / 2 - (e.clientY - r.top) / H * h;
+    const k = Math.exp(e.deltaY * 0.0015), nw = Math.min(400, Math.max(0.005, view.w * k));
+    view.cx = mx + (view.cx - mx) * nw / view.w; view.cy = my + (view.cy - my) * nw / view.w; view.w = nw; place();
+  }, {passive: false});
+  const pts = new Map(); let last = null;
+  pl.addEventListener('pointerdown', e => { pl.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); last = null; });
+  pl.addEventListener('pointermove', e => {
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, [e.clientX, e.clientY]);
+    const W = pl.clientWidth, arr = [...pts.values()];
+    const c = arr.reduce((a, p) => [a[0] + p[0] / arr.length, a[1] + p[1] / arr.length], [0, 0]);
+    const d = arr.length > 1 ? Math.hypot(arr[0][0] - arr[1][0], arr[0][1] - arr[1][1]) : 0;
+    if (last && last.n === arr.length) {
+      view.cx -= (c[0] - last.c[0]) / W * view.w; view.cy += (c[1] - last.c[1]) / W * view.w;
+      if (arr.length > 1 && last.d > 0) view.w = Math.min(400, Math.max(0.005, view.w * last.d / d));
+      place();
+    }
+    last = {c, d, n: arr.length};
+  });
+  const up = e => { pts.delete(e.pointerId); last = null; };
+  pl.addEventListener('pointerup', up); pl.addEventListener('pointercancel', up);
+});
+const ro = new ResizeObserver(() => place());
+plots.forEach(p => ro.observe(p));
+
+load(tol);
+}
+</script>
+</body>
+</html>

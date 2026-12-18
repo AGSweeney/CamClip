@@ -1,0 +1,922 @@
+\chapter{The Numeric Model}\label{ch:tolerance}
+
+CamClip calculates in doubles. Each operation uses one length tolerance, $\tol$. This chapter tells you how CamClip
+gets $\tol$ from the size of the work, how you can change it, and which limits come from it. It then gives the local
+frame, the exact scaling by powers of two, the radius cap, the signed distance that all tests use, the status of a
+result, and the error budget behind each guarantee.
+
+\begin{keyresult}
+\textbf{The rules that a caller must know.}
+\begin{enumerate}
+  \item The tolerance is relative to the size of the work: $\tol = M \cdot 2^{-32}$, about $\num{2.33e-10}\,M$, where
+    $M$ is half the diagonal of the work box, rounded up to a power of two. Far from the origin, $\tol$ is at least
+    $32\,\mathrm{ulp}(X)$, the spacing of the doubles at the largest coordinate $X$, times 32.
+  \item You can set a larger tolerance with \code{Options::eps}. A tolerance under the floor is raised to the floor.
+    \code{Report::eps} and \code{Region::tolerance()} give the value that was used.
+  \item Input must be inside the input domain: coordinates within $2^{250}$, finite bulges, a half diagonal in
+    $[2^{-250}, 2^{250}]$. Input outside it is refused.
+  \item Results do not depend on where the drawing is relative to the origin while the drawing is less than
+    $2^{16} M$ from the origin. Farther out, $\tol$ grows with the distance.
+  \item If you scale the input by a power of two, the output scales by the same power of two, bit for bit.
+  \item An arc with a radius over $\tol \cdot 2^{44}$ is replaced by chords on entry.
+  \item Each bound in this manual is stated in the $\tol$ that the operation used.
+\end{enumerate}
+\end{keyresult}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Size of the Work and the Tolerance}\label{sec:ch04-eps}
+
+\subsection{The size \texorpdfstring{$M$}{M}}
+
+$M$ is half the diagonal of the joint bounding box of all inputs of the operation, arc extremes included, rounded up
+to a power of two. Thus $M = 2^k$ is the smallest power of two that is not below the half diagonal $h$:
+\begin{equation}\label{eq:ch04-M}
+  M = 2^k, \qquad 2^{k-1} < h \le 2^k, \qquad h = \tfrac12 \sqrt{(x_\mathrm{max} - x_\mathrm{min})^2 +
+  (y_\mathrm{max} - y_\mathrm{min})^2}.
+\end{equation}
+
+For an offset, $M$ also includes $\abs{\delta}$. For a sweep, the box is the box of the path plus the box of the
+shape.
+
+CamClip decides $M$ exactly. The half diagonal in doubles has a rounding error of a few units in the last place. Near
+a power of two, that error can give a power of two that is just below the true half diagonal. Thus the doubles decide
+only when their result is more than $2^{-40}$ (relative) from a power of two. Otherwise CamClip takes the extents as
+the whole numbers that they are and decides
+\begin{equation}
+  (x_\mathrm{max} - x_\mathrm{min})^2 + (y_\mathrm{max} - y_\mathrm{min})^2 \le (2 \cdot 2^k)^2
+\end{equation}
+by the number of binary digits of the left side, with no rounding. The same exact path serves boxes whose half
+diagonal overflows or underflows a double. $k$ goes from $-1075$ to $1025$.
+
+\subsection{The tolerance}
+
+The automatic tolerance is
+\begin{equation}\label{eq:ch04-eps}
+  \tol = M \cdot 2^{-32} \approx \num{2.33e-10}\,M .
+\end{equation}
+Because $h \le M < 2h$, this value is between $2^{-32}$ and $2^{-31}$ of the half diagonal. It is a power of two.
+Section~\ref{sec:ch04-grid} gives the one more term that applies far from the origin. Table~\ref{tab:ch04-eps} gives the
+value for usual sizes of work near the origin.
+
+\begin{table}[htbp]
+\centering
+\caption{The automatic tolerance and the radius cap}\label{tab:ch04-eps}
+\begin{tabularx}{\linewidth}{@{}LP{0.2\linewidth}P{0.2\linewidth}@{}}
+\toprule
+\textbf{Extent of the work} & \textbf{$\tol$} & \textbf{Radius cap $R_\mathrm{max}$} \\
+\midrule
+Up to 64 mm (a lathe half-section) & \SI{1.5e-8}{mm} & \SI{262}{m} \\
+Up to 1024 mm & \SI{2.4e-7}{mm} & \SI{4.2}{km} \\
+Up to 4096 mm & \SI{9.5e-7}{mm} & \SI{16.8}{km} \\
+Up to 64 in & \SI{1.5e-8}{in} & \num{21800} ft \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/options.h}; \file{src/core/pathops.h} (\code{radiusCap})}
+\end{table}
+
+For comparison: a usual Clipper2 grid is \SI{1e-4}{mm} or \SI{1e-5}{mm}, a usual G-code step is \SI{1e-3}{mm},
+and the error budget of a Clipper2 offset (table~\ref{tab:ch01-budget}) is \SI{2.7e-3}{mm}. The tolerance of CamClip is
+many orders of magnitude below each of them.
+
+\subsection{The functions \code{tolerance} and \code{minTolerance}}
+
+The header \file{include/camclip/options.h} declares two functions:
+\begin{lstlisting}
+double tolerance(const Box& bounds);      // the automatic eps for work inside bounds
+double minTolerance(const Box& bounds);   // the smallest eps that is honoured
+\end{lstlisting}
+Let $M$ be the size of the box and $X = \max(\abs{x_\mathrm{min}}, \abs{x_\mathrm{max}}, \abs{y_\mathrm{min}},
+\abs{y_\mathrm{max}})$ its largest coordinate size. Let $\mathrm{ulp}(X) = 2^{\operatorname{ilogb}(X) - 52}$ be the spacing
+of the doubles at $X$. Then
+\begin{equation}\label{eq:ch04-rule}
+  \begin{aligned}
+  \code{tolerance}(\mathit{box})    &= \max\bigl(M \cdot 2^{-32},\ 32\,\mathrm{ulp}(X),\ 2^{-1018}\bigr),\\
+  \code{minTolerance}(\mathit{box}) &= \max\bigl(M \cdot 2^{-36},\ 32\,\mathrm{ulp}(X),\ 2^{-1022}\bigr).
+  \end{aligned}
+\end{equation}
+Both values are powers of two. Near the origin the first term decides, and the floor is exactly $\tol/16$.
+
+\begin{itemize}
+  \item Both functions return 0 for an empty box, for a box of one point, and for a box with a coordinate that is
+    not finite. There is no size to scale a tolerance by.
+  \item The last term, $2^{-1018}$ and $2^{-1022}$ (the smallest normal double), applies only from a half diagonal of
+    $2^{-986}$ down. That is far below the input domain (section~\ref{sec:ch04-domain}).
+  \item The functions are the rule itself. They are defined for each finite box, inside the domain or not.
+\end{itemize}
+
+\begin{lstlisting}
+Box work = bounds(paths);              // exact, arc extremes included
+double eps   = tolerance(work);        // what an operation on these paths uses by default
+double floor = minTolerance(work);     // eps / 16
+\end{lstlisting}
+
+The test \code{t\_tolerance} checks these rules. Table~\ref{tab:ch04-t0} gives its results.
+
+\begin{table}[htbp]
+\centering
+\caption{Checks of the tolerance (\tname{t_tolerance})}\label{tab:ch04-t0}
+\begin{tabularx}{\linewidth}{@{}P{0.09\linewidth}LP{0.3\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Rule} & \textbf{Result} \\
+\midrule
+T0.1 & $\tol$ is a power of two & exact, \num{100000} cases \\
+T0.2 & $M$ is at least the half diagonal and less than twice it & half diagonal$/M$: worst 0.999999 (bound $\le 1$)
+  and 0.5 (bound $\ge 0.5$) \\
+T0.3 & scaling by a power of two & exact, \num{100000} cases \\
+T0.4 & position independence & exact, \num{100000} cases \\
+T0.5 & floor $= \tol/16$ & exact, \num{100000} cases \\
+T0.6 & $M$ decided exactly for boxes away from the origin, next to powers of two, and for each width $2^k$ from
+  $k = -1073$ to 1023 with its two neighbors; $\tol$ and floor by equation~\eqref{eq:ch04-rule} & 0 wrong; 2,610 of
+  \num{100000} boxes decided by the term $32\,\mathrm{ulp}(X)$ \\
+T0.8 & Two roundings at $X$, $\sqrt{2}\,\mathrm{ulp}(X)$, against $\tol/16$ and against the floor$/16$; boxes of half
+  diagonal $2^{-60}$ to $2^{60}$ moved $2^0$ to $2^{50}$ sizes & 0.7071 of the bound \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit/t\_tolerance.cpp}}
+\end{table}
+
+T0.4 moves \num{100000} boxes. $\tol$ is equal to its value at the origin for the \num{99995} boxes with $X < 2^{16} M$,
+and it is the rule of equation~\eqref{eq:ch04-rule} for all of them.
+
+\subsection{The floor at the spacing of the doubles}\label{sec:ch04-grid}
+
+The term $32\,\mathrm{ulp}(X)$ of equation~\eqref{eq:ch04-rule} is for work far from the origin. Without it, the doubles near a coordinate of size $X \ge 2^{20} M$ are farther apart than $M \cdot 2^{-32}$.
+No returned point can then be within a few $\tol$ of its correct position. Measured on drawings moved $2^{20}$ to
+$2^{40}$ times their size, a point with two roundings for each coordinate is then up to \num{7.4e5} times $M \cdot
+2^{-32}$ off, against an allowance of $1/16$.
+
+The proof that 32 is enough has four steps:
+\begin{enumerate}
+  \item Each point that CamClip returns is an input point, which is exact, or a calculated point. A calculated point is
+    formed in a frame, from differences of the size of the work, and then put into the coordinates. That placement is
+    at most two roundings for each coordinate (for example a midpoint and then an offset).
+  \item A rounding at a coordinate of size at most $X$ has an error of at most $\mathrm{ulp}(X)/2$. Two roundings give
+    at most $\mathrm{ulp}(X)$ for each coordinate, thus at most $\sqrt{2}\,\mathrm{ulp}(X)$ for a point.
+  \item A value in the frame is at most $2M$, so one rounding there has an error of at most $\mathrm{ulp}(2M)/2 =
+    M \cdot 2^{-52} \le 2^{-20}\tol$. A point formed with $n$ roundings in the frame is off by at most
+    $n \cdot 2^{-20}\tol$.
+  \item The error budget gives $\tol/16$ to the floating-point evaluation of a point (section~\ref{sec:ch04-budget}).
+    The smallest power of two above $16\sqrt{2}\,\mathrm{ulp}(X) \approx 22.6\,\mathrm{ulp}(X)$ is $32\,\mathrm{ulp}(X)$.
+    With it, the error is at most $0.0442\tol + n \cdot 2^{-20}\tol$, which is less than $\tol/16$ for each $n$ up to
+    \num{19000}. The value $16\,\mathrm{ulp}(X)$ is not enough: two roundings reach $0.088\tol$.
+\end{enumerate}
+
+$X$ must hold each point that the operation calculates. An offset by $\delta$ or a sweep by a shape of radius $r$ puts
+points outside its input box. For these operations, $X$ is that of the input box grown by $\abs{\delta}$ or $r$ on each
+side, as $M$ is. A point just above a power of two that bounds the input box is in the next binade, where one
+rounding has twice the error.
+
+The term decides $\tol$ only for $X \ge 2^{16} M$, and the floor only for $X \ge 2^{12} M$. Nearer the origin nothing
+changes, and $\tol$ does not depend on where the work is. Both terms scale exactly by a power of two. Each $\tol$ that
+CamClip forms from a box follows the rule: the automatic value, a floor, \code{normalized}, \code{nest}, the
+measures, the clip, and noding.
+
+\code{translated} and \code{transformed} of a region raise the stored tolerance to the floor of the box of the result.
+A region keeps the tolerance of the operation that made it beside this value. Thus a region that is moved far and
+back has its own tolerance again.
+
+The test \code{t\_far} runs the guarantees of the modules \code{core}, \code{geom}, \code{measure}, \code{polyline},
+\code{index}, and \code{query} on drawings moved $2^{20}$ to $2^{40}$ times their size, for sizes from $2^{-240}$ to
+$2^{200}$ (table~\ref{tab:ch04-far}).
+
+\begin{table}[htbp]
+\centering
+\caption{Checks far from the origin (test \code{t\_far})}\label{tab:ch04-far}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.1\linewidth}LP{0.3\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Rule} & \textbf{Worst case (bound)} \\
+\midrule
+F3.0 & A point with one and with two roundings for each coordinate & $0.022\tol$ and $0.0441\tol$ ($\tol/16$) \\
+F3.1 & \code{normalized}: vertices from the input curves & $0.032\tol$ ($\tol/16$) \\
+F3.3 & G11: area and length, relative & \num{2.3e-16} (\num{1e-13}) \\
+F3.6 & G10: \code{locate}, the \code{Locator}, and \code{windingNumber} against the reference; the distance & 0
+  mismatches; $0.031\tol$ ($\tol/16$) \\
+F3.7 & \code{distance(Path, Path)} and \code{nest} equal to their values at the origin; \code{nearest} & equal;
+  $0.021\tol$ ($\tol/16$) \\
+F3.9a & Two roundings in the frame and two in the coordinates, $2^{12}$ to $2^{26}$ sizes out & frame part
+  \num{2.75e-7}\,$\tol$ ($2 \cdot 2^{-20}\tol$); total $0.040\tol$ ($\tol/16$) \\
+F3.9b & Points of a box grown across a power of two, against $\tol$ of the grown box & $0.0331\tol$ ($\tol/16$) \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit/t\_far.cpp}}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Input Domain}\label{sec:ch04-domain}
+
+CamClip has a stated input domain, so that each guarantee can be proved and checked inside it.
+The header \file{include/camclip/options.h} states it, and \file{src/core/domain.cpp} decides it.
+
+\begin{keyresult}
+\textbf{The input domain.}
+\begin{itemize}
+  \item Each input coordinate (a vertex, a query point, a level) is finite, with $\abs{x} \le 2^{250}$.
+  \item Each bulge is finite. The bulge of the last vertex of an open path is not used and is not checked.
+  \item Each path, and each region, that has an extent has a box, arc extremes included, whose half diagonal $h$ is in
+    $[2^{-250}, 2^{250}]$. A path of one point or of no point has no extent. For a region, the box is that of all its
+    loops together: one loop of a region can be as small as necessary.
+  \item \code{Options::eps}, and the \code{tol} of \code{nest}, is 0 (automatic) or in $[2^{-250}, 2^{250}]$.
+  \item The \code{tol} of \code{fitArcs} and \code{simplify}, and the \code{minLength} and \code{minSagitta} of
+    \code{tidy}, are in $[0, 2^{250}]$. A value of 0 is exact. The header \file{polyline.h} states these four.
+\end{itemize}
+Inside the domain, each guarantee holds as stated, including exact scaling by each power of two that keeps the input
+inside. Outside it, each public function refuses the input. It never hangs, never returns NaN, and never returns a
+wrong result.
+\end{keyresult}
+
+\subsection{Why the domain has these limits}
+
+Inside the domain, each length that a formula forms is of the size $M$ of the work, and a product of up to four
+such lengths stays inside the normal doubles, $2^{-1000}$ to $2^{1000}$. Outside such a domain, a guarantee is not a
+number but a list of cases of overflow and underflow. The refusal closes each such case. The internal code of the
+module \code{geom} also handles sizes beyond the doubles, and its tests check it there.
+
+\subsection{How the domain is decided}
+
+The function \code{inDomain} makes the decision. It has forms for a point, a path, a set of paths (each path on its
+own), a region, and an \code{Options} value:
+\begin{lstlisting}
+bool inDomain(Point p);
+bool inDomain(const Path& path);
+bool inDomain(const Paths& paths);
+bool inDomain(const Region& region);
+bool inDomain(const Options& opt);
+\end{lstlisting}
+The half diagonal is decided exactly. The doubles decide where the half diagonal is more than $2^{-40}$ (relative)
+from the limit. Otherwise whole numbers decide, as for $M$ (section~\ref{sec:ch04-eps}). A half diagonal that is under
+$2^{-250}$ by about $2^{-60}$, whose value in doubles rounds to exactly $2^{-250}$, is outside.
+
+\code{arcOf} looks at one segment. It checks only that segment: the coordinates, a finite bulge, and the box of the arc
+within $2^{250}$. It has no lower limit, because a segment of a path inside the domain can be as small as necessary.
+
+\subsection{What a refusal returns}
+
+Outside the domain, a function whose result carries a status returns \code{Status::InvalidInput}. The status is
+in \code{Region::status()} or in \code{Report::status}. Each other function returns its result for an empty input:
+\begin{itemize}
+  \item an empty path, region, list, or box;
+  \item an area or a length of 0;
+  \item \code{false}, a winding number of 0, or \code{Outside};
+  \item a \code{Nearest} with path $-1$ and an infinite distance, an infinite distance, or an empty \code{Nesting}.
+\end{itemize}
+The clip predicates \code{within}, \code{avoids}, and \code{crosses} return \code{false}. This is the safe answer, not
+the answer \code{true} of an empty path.
+
+\begin{caution}
+A refusal can look like an empty answer. Where an empty answer is possible for valid input, call \code{inDomain} first
+and treat a \code{false} as an error.
+\end{caution}
+
+\subsection{Which functions check}
+
+Each public entry point that calculates from coordinates checks its input: the functions of \code{core}
+(\code{reversed}, \code{stamped}, \code{splitArcs}, \code{normalized}, \code{transformed}, \code{translated},
+\code{dropSmall}, \code{arcOf}), all twelve functions of \code{measure}, the queries (\code{locate},
+\code{windingNumber}, \code{nearest}, \code{distance}, \code{nest}, the \code{Locator} and each point or path given to
+it), \code{flatten}, the clip functions, and noding.
+
+\begin{itemize}
+  \item \code{transformed} and \code{translated} also refuse a result outside the domain, and \code{dropSmall} refuses
+    when what it keeps is outside. A transformed region is checked after it is complete, because the split of a full
+    circle adds vertices.
+  \item \code{clipOpen} refuses a region or an \code{Options} value outside the domain. A path outside the domain has no
+    piece. A level beyond $2^{250}$ gives no interval.
+  \item The builders (\code{moveTo} to \code{close}) and the shapes \code{circle}, \code{rect}, and \code{polyline} only
+    store what you give them. They do not check. A path is checked when it goes into a function.
+  \item A part of a path or a region (\code{splitAt}, \code{rotateStart}, a clip piece, \code{Region::subtree}) is
+    exact and can be smaller than $2^{-250}$. It is checked when it goes into a function.
+  \item The library makes its own regions without the check, because an operation can make a region slightly beyond
+    the domain from its own calculated points. Such a region is refused by each public function that it goes into.
+  \item \code{tolerance()} and \code{minTolerance()} are the rule itself and stay defined for each finite box.
+\end{itemize}
+
+\subsection{Checks of the domain}
+
+The test \code{t\_domain} checks the domain at its edges, just inside and just outside (table~\ref{tab:ch04-domain}).
+
+\begin{table}[htbp]
+\centering
+\caption{Checks of the input domain (test \code{t\_domain})}\label{tab:ch04-domain}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.07\linewidth}LP{0.25\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Cases} & \textbf{Result} \\
+\midrule
+D1 & 45 decisions of \code{inDomain} at the edges: $2^{250}$ and the next double, half diagonals of exactly $2^{250}$ and
+  $2^{-250}$ and the doubles beside them, bulges that are NaN or infinite, arcs whose box passes the edge, $\tol$ at
+  and beyond both edges, a region with a hole of $2^{-300}$ & 0 wrong \\
+D2 & 42 checks of the entry points of \code{core}, \code{measure}, \code{query}, \code{polyline}, the clip, and noding at
+  the upper and the lower edge, against closed forms, and the refusal one double beyond & 0 failed \\
+D3 & 12 random corpora at scales $2^{-262}$ to $2^{262}$: 546 corpus scales inside the domain, $2^{-246}$ to
+  $2^{249}$; each answer the answer at scale 1, scaled & 0 differences; 174 scales beyond, all refused \\
+D4 & Corpora of size $2^{200}$ moved to $1.5 \cdot 2^{248}$: G11 area and length, relative; G10 \code{locate} of 480
+  points & \num{1.5e-16} and \num{3.2e-16} (\num{1e-13}); 0 mismatches \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit/t\_domain.cpp}}
+\end{table}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Setting the Tolerance}\label{sec:ch04-options}
+
+The struct \code{Options} has one field:
+\begin{lstlisting}
+struct Options {
+    double eps = 0.0;      // 0: automatic. In [2^-250, 2^250]: honoured down to
+                           // minTolerance(). Anything else is outside the domain.
+};
+\end{lstlisting}
+
+\begin{itemize}
+  \item With \code{eps} 0, the operation uses \code{tolerance()} of its work box.
+  \item A larger value is honoured as given. Use it when you know that the input is less accurate, for example a
+    drawing with points rounded to a coarse grid.
+  \item A smaller value is honoured down to the floor \code{minTolerance()}. A value under the floor is raised to the
+    floor.
+  \item A value that is not 0 and not in $[2^{-250}, 2^{250}]$ is outside the input domain. The operation refuses it.
+\end{itemize}
+
+\begin{procedure}{Set a tolerance for sloppy input}
+\begin{enumerate}
+  \item Find the largest error of the input, for example the rounding step of the file.
+  \item Set \code{opt.eps} to a value larger than that error.
+  \item Give \code{opt} to the operation.
+  \item After the operation, read \code{report.eps} or \code{result.tolerance()}. This is the value that the
+    operation used.
+\end{enumerate}
+\end{procedure}
+
+\begin{lstlisting}
+Options opt;
+opt.eps = 1e-6;                          // mm: the points of the drawing are good to 1e-6
+std::vector<ClipPiece> pieces = clipOpen(toolMoves, material, opt);
+\end{lstlisting}
+
+\subsection{Why there is a floor}
+
+Below the floor, rounding errors are not small compared with $\tol$. There is a second reason. The radius cap
+$\tol \cdot 2^{44}$ (section~\ref{sec:ch04-cap}) goes down with $\tol$. Under the floor, it falls below ordinary radii,
+and normalization changes each arc into chords at a sagitta of $\tol/2$: without the floor, a unit circle at a
+tolerance of \num{1e-14} becomes 31 million vertices. With the floor, the same circle stays two half arcs. Far from the origin, the floor also
+holds the term $32\,\mathrm{ulp}(X)$ (section~\ref{sec:ch04-grid}), because a tolerance under the spacing of the
+doubles cannot be met by a returned point.
+
+\begin{note}
+\code{nest} raises a \code{tol} under \code{minTolerance()} of the box of its loops to the floor, in the same way
+(chapter~\ref{ch:measure}).
+\end{note}
+
+\subsection{Which box sets the tolerance}
+
+\begin{itemize}
+  \item \code{normalized(path, eps)} uses the box of the path.
+  \item The noding of the arrangement uses the joint box of all inputs of the operation.
+  \item \code{clipOpen}, \code{clipInside}, and \code{clipOutside} clip each path with the tolerance of the box of
+    that path joined with the box of the region. Thus the pieces of a path do not depend on the other paths of the
+    call.
+  \item \code{levelIntervalsX} and \code{levelIntervalsY} use the tolerance of the box of the region.
+    \code{boundsInWindow} uses that of the region and the window.
+  \item The \code{Locator} forms use the automatic tolerance and give the same answers as the plain forms, bit for
+    bit.
+  \item An offset grows the box by $\abs{\delta}$, for $M$ and for $X$. A sweep adds the box of the shape to
+    the box of the path, and uses a tolerance that you give down to the floor of that box.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Constants That Come from the Tolerance}\label{sec:ch04-constants}
+
+The kernel has no other length constant than those in table~\ref{tab:ch04-constants}. Each is a fixed multiple of
+$\tol$. CamClip changes each angle and each parameter into a distance before it compares it: an angle times a radius,
+a parameter times a length.
+
+\begin{table}[htbp]
+\centering
+\caption{The constants of the kernel}\label{tab:ch04-constants}
+\begin{tabularx}{\linewidth}{@{}P{0.2\linewidth}P{0.22\linewidth}L@{}}
+\toprule
+\textbf{Name} & \textbf{Value} & \textbf{Meaning} \\
+\midrule
+Weld radius & $\tol/2$ & A new point within this distance of a vertex is that vertex. \\
+Vertex cell, $\rho$ & $11\tol/16$ & The radius of the cell of a vertex. A piece visits each vertex whose cell its
+  curve meets. \\
+Vertex separation & $\tol/4 - \tol \cdot 2^{-48}$ & A vertex is at least this far from each drawing that does not
+  end at it (K6). \\
+Strut reach, $\delta_M$ & $3\tol/2$ & Noding adds a strut between an input point and an input point or segment within
+  this distance. A copy within it of a chain of lower rank is merged as Theorem 11 says. \\
+Move region, $R$ & $4\tol$ & An owner moves only onto edges within this distance of its own input segment. \\
+Contact residual & $\tol/8$ & The largest distance of a calculated contact point from either curve (the clip). \\
+$R_\mathrm{max}$ & $\tol \cdot 2^{44}$ ($4096\,M$ at the automatic value) & The largest arc radius that stays an
+  arc. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/noding.h}; \file{src/core/pathops.h} (\code{radiusCap})}
+\end{table}
+
+Figure~\ref{fig:ch04-ladder} puts these values on one scale of powers of two.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\footnotesize]
+  % Left part: exponents -37 .. -30 at 0.95 cm per power of two. Right part after a break: M (2^0) and R_max (2^12).
+  \def\u{0.95}
+  \draw[construct,line width=0.6pt] (0,0) -- (7.0,0);
+  \draw[construct,line width=0.6pt] (7.6,0) -- (13.6,0);
+  \draw[construct,line width=0.6pt] (7.0,-0.12) -- (7.15,0.12) (7.45,-0.12) -- (7.6,0.12);
+  \foreach \e in {-37,...,-30} {
+    \draw[construct] ({(\e+37)*\u},-0.08) -- ({(\e+37)*\u},0.08);
+    \node[construct,below,font=\scriptsize] at ({(\e+37)*\u},-0.1) {$2^{\e}$};
+  }
+  \draw[construct] (9.0,-0.08) -- (9.0,0.08) node[below=3pt,construct,font=\scriptsize] {$2^{0}$};
+  \draw[construct] (12.9,-0.08) -- (12.9,0.08) node[below=3pt,construct,font=\scriptsize] {$2^{12}$};
+  \node[construct,anchor=west,font=\scriptsize] at (13.65,-0.32) {$\times M$};
+  % marks
+  \foreach \e/\txt/\h in {-36/{floor $=\tol/16$}/1.55, -35/{residual $\tol/8$}/0.95, -33/{weld $\tol/2$}/1.55,
+                          -32/{$\tol$}/0.95, -30/{move $4\tol$}/1.55} {
+    \draw[offsetline,line width=0.6pt] ({(\e+37)*\u},0.1) -- ({(\e+37)*\u},\h-0.15);
+    \node[vtx,fill=offsetline] at ({(\e+37)*\u},0) {};
+    \node[anchor=south,text=navy] at ({(\e+37)*\u},\h-0.15) {\txt};
+  }
+  \draw[offsetline,line width=0.6pt] (9.0,0.1) -- (9.0,0.8);
+  \node[vtx,fill=offsetline] at (9.0,0) {};
+  \node[anchor=south,text=navy,align=center] at (9.0,0.8) {$M$: half diagonal,\\rounded up};
+  \draw[offsetline,line width=0.6pt] (12.9,0.1) -- (12.9,0.8);
+  \node[vtx,fill=offsetline] at (12.9,0) {};
+  \node[anchor=south,text=navy,align=center] at (12.9,0.8) {$R_\mathrm{max} = \tol\cdot 2^{44}$};
+\end{tikzpicture}
+\caption{The tolerance and the values that come from it, on a scale of powers of two of the size $M$ of the work, for
+work near the origin. Each step of the left part is a factor of 2. The break hides the 29 powers of two between
+$2^{-30}M$ and $M$.}\label{fig:ch04-ladder}
+\end{figure}
+
+\subsection{The noding contract}
+
+The noding step makes the contract K1 to K12 true (chapter~\ref{ch:arrangement}). All later decisions use it. The
+items that the tolerance sets are these:
+\begin{description}[style=nextline,leftmargin=2.2em,font=\normalfont\sffamily\bfseries]
+  \item[R1] Vertex separation. Any two vertices are more than $\tol/2$ apart. A vertex has one coordinate and never
+    moves after it exists.
+  \item[K1] Planarity. Each edge has a \term{drawing}: a spoke from its first vertex to a joint on its piece, the part
+    of the piece, and a spoke to its second vertex. Two drawings meet only at a common end vertex.
+  \item[K6] Separation. A vertex is at least $\tol/4 - \tol \cdot 2^{-48}$ from each drawing that does not end at it.
+  \item[K9] Labels. Every point farther than $4\tol$ from the input has the winding number of the input.
+  \item[K11] Merge. An input segment that meets Q1 to Q3 of Theorem 11 (within $3\tol/2$ of a chain $\Pi$ of input
+    segments of lower rank, the part of $\Pi$ between the points nearest to its ends within $3\tol/2$ of it, and no
+    segment of $\Pi$ moved before its turn) moves if its walk is not empty, rides only on edges of lower key within
+    $4\tol$ of it, and the edges that it alone carried are removed. Thin faces can still stay between near-coincident
+    inputs; their labels obey K9.
+\end{description}
+These items are proven, not measured: every decision of noding is exact. The tolerance does not
+protect a comparison from rounding; it sets the scale of the weld, the cells, the struts and the moves.
+\code{Report::maxWeld} is at most $\tol/2$. Section~\ref{sec:ch09-rules} gives the contract in full, and
+section~\ref{sec:ch09-open} gives what stays open in the merge.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Local Frame}\label{sec:ch04-frame}
+
+An operation subtracts the centre of its joint bounding box from all input, does its work there, and adds the centre
+back. Thus results do not depend on where the drawing is relative to the origin. A drawing far from the origin gets
+the same answer as the same drawing at the origin.
+
+The round trip $(x - o) + o$ is not exact in doubles. CamClip does not use it for points that already exist:
+\begin{itemize}
+  \item It keeps each input point in a table of original coordinates.
+  \item A vertex of the arrangement whose representative is an input point remembers its row.
+  \item The output copies the row. Only the points that the library calculated are moved back.
+\end{itemize}
+Thus an input point that is a vertex of the result keeps its input coordinates, bit for bit (guarantee G15).
+
+The weld compares two input points by their original coordinates. Between original points, two input points are more
+than $\tol/2$ apart. In the local frame their distance is different from that by the rounding of the translation, at
+most about $\tol \cdot 2^{-20}$.
+
+The same idea applies inside the measures and the queries. A distance from a point to a segment is calculated in the
+frame of the segment, and a gap between two segments in the frame of the pair. A distance is then rounded to the last
+place of the size of the work, not of the coordinates. In the coordinates, a gap between two segments at $2^{40}$
+from the origin can be about \num{2000}\,$\tol$ off its value at the origin.
+
+The local frame keeps the digits of the differences. It cannot make the coordinates finer than the doubles. Beyond
+$2^{16} M$ from the origin, the tolerance therefore grows with the distance (section~\ref{sec:ch04-grid}), and the
+results follow their own $\tol$.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{Exact Scaling by Powers of Two}\label{sec:ch04-scale}
+
+The tolerance is a power of two. If you multiply all coordinates by $2^j$, then $M$ and $\tol$ are multiplied by
+$2^j$, and each comparison in the kernel gets the same answer. The output is the output at scale 1, multiplied by
+$2^j$, bit for bit (guarantee G14). To keep this true far from scale 1, the kernel divides each difference by $\tol$
+(or by the weld cell) before it squares it, and scales vectors by a power of two before it forms the squares of their
+lengths.
+
+G14 holds for each scale that keeps the input inside the input domain. Table~\ref{tab:ch04-scale} gives the ranges that
+the tests measured.
+
+\begin{table}[htbp]
+\centering
+\caption{Ranges of exact scaling, as measured}\label{tab:ch04-scale}
+\begin{tabularx}{\linewidth}{@{}P{0.27\linewidth}P{0.22\linewidth}L@{}}
+\toprule
+\textbf{Part} & \textbf{Range} & \textbf{Test} \\
+\midrule
+Tolerance & each box & \code{t\_tolerance} T0.3: exact on \num{100000} cases. \\
+Public functions & $2^{-246}$ to $2^{249}$ & \code{t\_domain} D3: area, length, bounds, \code{flatten},
+  \code{windingNumber}, \code{locate}, \code{nearest}, \code{distance} of paths, \code{nest}, the \code{Locator},
+  \code{clipOpen}, \code{transformed(Region)}, and the vertex and edge counts of noding; 546 corpus scales,
+  0 differences. \\
+Regions & $2^{-255}$ to $2^{247}$ & \code{t\_region} F1: \num{1019} cases bit for bit, 311 beyond the domain refused. \\
+Point queries & $2^{-260}$ to $2^{260}$ & \code{t\_query} Q3.7: 663 scaled cases inside the domain, \num{5251} refused,
+  0 wrong. \\
+Contacts (internal) & $2^{-960}$ to $2^{1000}$ & \code{t\_contacts} K11x: \num{35028} comparisons at 14 scales,
+  0 differences. \\
+Noding & $2^{-251}$ to $2^{248}$ & \code{t\_noding}: the circle and the corner case bit for bit at $2^{-251}$,
+  $2^{240}$, and $2^{248}$; $2^{-600}$ and $2^{600}$ refused. \\
+Clip & $2^{-40}$ to $2^{40}$ & \code{t\_clip} C4.3: each piece at $2^k$ equals the piece at $2^0$ times $2^k$, 280
+  cases. \\
+Regions under rotation & scales $2^{-10}$ to $2^{10}$ & \code{t\_region} T3.1: the tolerance stays exactly a power of
+  two over \num{1000} rotations. \\
+\bottomrule
+\end{tabularx}
+\src{the tests named in the table}
+\end{table}
+
+\begin{note}
+The contact kernel is internal. Its pieces can be smaller than the domain, so its own tests run wider than the
+domain. The test of the circle and the corner case runs at $2^{-251}$ because a noding input can be one loop of a
+region that is inside the domain.
+\end{note}
+
+Translation is not exact in doubles. A translated input gives the translated output, to the rounding of the
+translation (guarantee G14), while the work stays less than $2^{16} M$ from the origin before and after the move.
+Farther out, $\tol$ grows with the distance (section~\ref{sec:ch04-grid}).
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Radius Cap}\label{sec:ch04-cap}
+
+CamClip calculates intersection points from centres. With $\abs{\vect{c}} < 2 R_\mathrm{max}$, the unit in the last
+place of a centre coordinate is at most $\tol/256$. Each formula of the contact kernel is a small number of
+operations, so a calculated point is within $\tol/16$ of both curves before the residual check. An arc with a radius
+over $R_\mathrm{max}$ cannot meet this bound.
+
+\begin{keyresult}
+\textbf{Radius cap.} $R_\mathrm{max} = \tol \cdot 2^{44}$, which is $4096\,M$ at the automatic tolerance. On entry,
+normalization replaces each arc with a radius over $R_\mathrm{max}$ by chords. The chords have their ends on the arc
+and a sagitta of at most $\tol/2$. Each chord has the tag of the arc. \code{Report::chordedArcs} counts the arcs that
+are replaced.
+\end{keyresult}
+
+An arc over the cap is nearly straight compared with the work. For a chord as long as the work, normalization makes at
+most about \num{1000} chords, and fewer as the radius increases. Table~\ref{tab:ch04-eps} gives the cap for usual sizes of work.
+
+The test \code{t\_path} \code{radiusCapRule} checks radii at $R_\mathrm{max}/2$, just under $R_\mathrm{max}$,
+$2R_\mathrm{max}$, and $1000R_\mathrm{max}$: the largest sagitta of the chords is 0.9965 of $\tol/2$, the count is
+that of the formula, and the corners are on the arc. \code{t\_clip} has arcs at
+$R_\mathrm{max}/2$, $R_\mathrm{max}(1 \mp 2^{-30})$, $R_\mathrm{max}$, and $2R_\mathrm{max}$, and clips 1,632 cases
+with an arc over the cap.
+
+Two more rules of normalization (section~\ref{sec:ch03-normal}) also come from $\tol$: an arc with a sagitta less than
+$\tol$ becomes a line, and a segment with a chord of $\tol/2$ or less is removed.
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Signed Distance}\label{sec:ch04-sd}
+
+Each normalized input segment gets one \term{supporting curve} when it goes into an operation. The curve does not
+change during the operation. CamClip stores it in the curvature form:
+\begin{itemize}
+  \item $\vect{a}$, the anchor: the start point of the segment, in the local frame;
+  \item $\vect{t}$, the unit tangent at $\vect{a}$, and $\vect{n}$, its left normal;
+  \item $k$, the signed curvature: 0 for a line, $+1/r$ for a counter-clockwise arc, $-1/r$ for a clockwise arc.
+\end{itemize}
+For an arc, the centre and the radius are also kept, but no test uses them.
+
+\subsection{The formula}
+
+The signed distance of a point $\vect{p}$ from the curve is positive on the right of the direction of the curve. With
+$\vect{d} = \vect{p} - \vect{a}$,
+\begin{equation}\label{eq:ch04-sd}
+  f = \frac{k \norm{\vect{d}}^2}{2} - \vect{d}\cdot\vect{n}, \qquad
+  \operatorname{sd}(\vect{p}) = \frac{2 f}{1 + \sqrt{1 + 2 k f}} .
+\end{equation}
+For a line, $k = 0$ and $\operatorname{sd} = -\vect{d}\cdot\vect{n}$. For a circle, $1 + 2kf = \norm{k\vect{d} -
+\vect{n}}^2 = (\norm{\vect{p} - \vect{c}}/r)^2$, and equation~\eqref{eq:ch04-sd} is $\norm{\vect{p} - \vect{c}} - r$
+for $k > 0$ written without the difference.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.15,font=\small]
+  % Circle: centre c = (0, 2), radius 2, counter-clockwise, so k = +1/2. Anchor a = (0, 0) at the bottom:
+  % t = (1, 0), left normal n = (0, 1) towards the centre. p = (2.2, -1.2): |p - c| = 3.8833, sd = 1.8833 > 0.
+  % Check with the formula: |d|^2 = 6.28, f = 0.5 * 6.28 / 2 + 1.2 = 2.77, 1 + 2 k f = 3.77,
+  % sd = 5.54 / (1 + 1.9417) = 1.8833. Nearest point q = c + 2 (p - c) / |p - c| = (1.1331, 0.3520).
+  \coordinate (C) at (0,2);
+  \coordinate (A) at (0,0);
+  \coordinate (P) at (2.2,-1.2);
+  \coordinate (Q) at (1.1331,0.3520);
+  \fill[regionfill] (C) circle (2);
+  \draw[constr] (C) -- (Q);
+  \draw[offsetpath,dirmark=0.55] ($(C)+(-90:2)$) arc[start angle=-90,end angle=-10,radius=2];
+  \draw[constr] ($(C)+(-10:2)$) arc[start angle=-10,end angle=270,radius=2];
+  % vectors at the anchor
+  \draw[regionline,line width=0.8pt,-{Stealth[length=2mm]}] (A) -- ++(1.0,0) node[below=1pt] {$\vect{t}$};
+  \draw[regionline,line width=0.8pt,-{Stealth[length=2mm]}] (A) -- ++(0,1.0) node[left=1pt] {$\vect{n}$};
+  \draw[openline,line width=0.8pt,-{Stealth[length=2mm]}] (A) -- (P) node[midway,below left=-1pt] {$\vect{d}$};
+  % the signed distance
+  \draw[dim] (Q) -- (P);
+  \node[construct,right] at ($(Q)!0.5!(P)$) {$\operatorname{sd}(\vect{p}) > 0$};
+  \node[vtx] at (A) {};
+  \node[vtx,fill=construct] at (C) {};
+  \node[vtx,fill=openline] at (P) {};
+  \node[vtx,fill=construct] at (Q) {};
+  \node[below left] at (A) {$\vect{a}$};
+  \node[above] at (C) {$\vect{c}$};
+  \node[right] at (P) {$\vect{p}$};
+  \node[construct] at (-0.9,2.5) {$\operatorname{sd} < 0$};
+  \node[construct] at (-2.6,-0.7) {$\operatorname{sd} > 0$};
+  \node[construct] at ($(C)+(0.55,0.55)$) {$r = 1/k$};
+\end{tikzpicture}
+\caption{The curvature form of a counter-clockwise arc and the signed distance of a point $\vect{p}$. The anchor
+$\vect{a}$ is the start of the segment, $\vect{t}$ is the unit tangent, and $\vect{n}$ is its left normal. The
+distance is positive on the right of the direction of the curve: here outside the circle.}\label{fig:ch04-sd}
+\end{figure}
+
+\subsection{Why this form is well conditioned}
+
+The plain form $\norm{\vect{p} - \vect{c}} - r$ subtracts two numbers of the size of the radius. For a flat arc of a
+large radius, it loses the digits that a test at $\tol$ needs. In equation~\eqref{eq:ch04-sd}, each value is of the
+size of the work, whatever the radius. The formula is that of the embedded-motion paper for the distance of a point
+from a circle without the square root of a difference. Every side test and every distance test in the kernel uses
+$\operatorname{sd}$. Nothing there compares centres or radii.
+
+Deep inside a circle, $1 + 2kf$ is near 0, and its square root makes its rounding error larger. Thus, where $1 + 2kf
+< 1/4$ (inside half the radius), CamClip uses
+\begin{equation}\label{eq:ch04-sd-inner}
+  \operatorname{sd}(\vect{p}) = \frac{\norm{k\vect{d} - \vect{n}} - 1}{k}.
+\end{equation}
+$k\vect{d} - \vect{n}$ is $k(\vect{p} - \vect{c})$. Its length has the same absolute error, but the square root does not
+magnify it. CamClip also uses equation~\eqref{eq:ch04-sd-inner} where $1 + 2kf$ is above
+$2^{900}$, and where it is not finite. Such a point is more than about $2^{450}$ radii from the circle.
+
+\begin{table}[htbp]
+\centering
+\caption{Checks of $\operatorname{sd}$ (\tname{t_geom})}\label{tab:ch04-sd}
+\begin{tabularx}{\linewidth}{@{}P{0.09\linewidth}LP{0.3\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Against} & \textbf{Worst} \\
+\midrule
+Q1.1 & $\bigl|\norm{\vect{p} - \vect{c}} - r\bigr|$ in long double, radii up to $R_\mathrm{max}$ & 0.0002 of
+  $\tol/16$ \\
+Q1.2, Q1.3 & the chord form in long double, radii up to $10^6 R_\mathrm{max}$ & 4.4 units in the last place of $M$ \\
+Q1.4 & \num{24327} points from the radius down to \num{1e-17} of it from the centre & 7.4 units in the last place of
+  the radius \\
+\bottomrule
+\end{tabularx}
+\src{\code{t\_geom}}
+\end{table}
+
+\subsection{Curves made from other curves}
+
+A curve that an operation makes from another curve refers to its base curve and stores a signed offset $D$: for
+example the offset of a segment, or a translated copy in a sweep. Its signed distance is $\operatorname{sd}_\mathrm{base}
+(\vect{p}) - D$. Thus two concentric curves are concentric by definition and cannot move apart, and an offset arc
+reports the radius $r + D$ of its base to rounding. The curvature of the offset curve is $k/(1 + kD)$, with the same
+centre. If $1 + kD \le 0$, the offset passes the centre and there is no such curve.
+
+The curve type is \code{offsetCurve}. The offsets make each offset piece on the same center as its source arc, so an
+untouched offset arc reports the radius $r + \offd$ to rounding (G7).
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Status of a Result}\label{sec:ch04-status}
+
+Each operation gives a \code{Status}. A region keeps it in \code{Region::status()}.
+
+\begin{table}[htbp]
+\centering
+\caption{Values of \code{Status}}\label{tab:ch04-status}
+\begin{tabularx}{\linewidth}{@{}P{0.17\linewidth}L@{}}
+\toprule
+\textbf{Value} & \textbf{Meaning} \\
+\midrule
+\code{Ok} & Each internal check passed. \\
+\code{Repaired} & The result holds its guarantees. A doubtful face or a rejected edge was moved to the safe side, or a
+  later attempt was necessary. The \code{Report} tells which. \\
+\code{Fallback} & The result is the documented safe substitute. \\
+\code{InvalidInput} & Input outside the input domain (section~\ref{sec:ch04-domain}), an open path where a closed one
+  is necessary, and similar. The result is empty. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/options.h}}
+\end{table}
+
+\subsection{The report}
+
+An operation that takes a \code{Report*} fills it. Table~\ref{tab:ch04-report} gives the fields.
+
+\begin{table}[htbp]
+\centering
+\caption{The fields of \code{Report}}\label{tab:ch04-report}
+\begin{tabularx}{\linewidth}{@{}P{0.22\linewidth}L@{}}
+\toprule
+\textbf{Field} & \textbf{Meaning} \\
+\midrule
+\code{status} & The status of the result. \\
+\code{eps} & The tolerance that was used. \\
+\code{bias} & Offsets: the amount added to $\abs{\delta}$ ($4\tol$, or 0). \\
+\code{attempt} & 0 to 3: how far the fixed order of attempts went. 0 on each tested corpus. \\
+\code{maxWeld} & The largest distance by which welding moved an input point. \\
+\code{chordedArcs} & Input arcs over the radius cap, replaced by chords. \\
+\code{chordEdges} & Sub-edges treated as straight. Always 0: noding fills no chord edge. \\
+\code{fanTies} & Fan comparisons decided by the tie rule. The exact fan order of noding has no tie, so it is 0
+  (K5). \\
+\code{kernelResiduals} & Contact points of the clip that failed the residual check. \\
+\code{droppedSlivers} & Loops with $\abs{\area} \le \tol \cdot \mathrm{length}$ that hold no kept loop, and input
+  paths whose points all weld
+  to one vertex in noding. \\
+\code{bypassedContours} & Booleans: contours that took the fast path. \\
+\code{doubtfulFaces} & Offsets: faces treated as covered on evidence that does not agree. \\
+\code{rejectedEdges} & Offsets: result edges that failed the distance check. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/options.h}}
+\end{table}
+
+\subsection{Attempts and the safe result}
+
+Noding itself never fails inside the input domain. When the checks of an arrangement fail, the operation tries
+again in a fixed order (\file{src/arr/driver.cpp}). The proofs of chapter~\ref{ch:arrangement} exclude a
+failure of C2 to C4. They do not exclude a failure of C5 at the output: the repairs of the output are proven only
+in part, for example for circles tangent at one point with near-equal radii, and where a repair fails, a later
+attempt gives the result (sections~\ref{sec:ch09-open6} and~\ref{sec:ch09-open7}). Attempt 0 nodes at $\tol$ and
+labels by propagation. Attempt 1 uses the same noding and labels by a ray sum at each vertex. Attempt 2 nodes again
+at $16\tol$ and labels by propagation. Attempt 3 uses that noding and labels by ray sums. All bounds are then stated in the tolerance
+that was used, which \code{Report::eps} gives. If attempt 3 fails, the operation returns its safe result with
+\code{Status::Fallback}: for example the first operand of a boolean, unchanged, or an empty result for an offset that
+shrinks. Each safe result is chosen so that it is safe to use when you do not read the status.
+Chapter~\ref{ch:booleans} gives the safe result of each operation.
+
+\begin{warning}
+Read the status of each result before you make a tool path from it. A \code{Fallback} result is safe, but it is not
+the result that you asked for. A result with \code{Status::InvalidInput} is empty.
+\end{warning}
+
+% ---------------------------------------------------------------------------------------------------------------
+\section{The Error Budget}\label{sec:ch04-budget}
+
+Each guarantee of CamClip is the sum of a small number of bounds inside one operation. Table~\ref{tab:ch04-budget}
+gives them. All are in the tolerance that the operation used.
+
+\begin{table}[htbp]
+\centering
+\caption{The budget inside one operation}\label{tab:ch04-budget}
+\begin{tabularx}{\linewidth}{@{}LP{0.3\linewidth}@{}}
+\toprule
+\textbf{Source} & \textbf{Bound} \\
+\midrule
+A calculated point moved by welding & $\tol/2$ \\
+A crossing, rounded to the nearest double and welded & $\tol/2 + \tol/45$ \\
+An end vertex of an edge, from its joint on the piece & $11\tol/16$ \\
+An output edge, from its own piece & $1.5\tol$ \\
+An edge that an owner rides on, from the owner's input segment & $4\tol$ \\
+Contact residual & $\tol/8$ (checked) \\
+Offset validity threshold & $\tol$ \\
+Construction of a raw offset end point & $\tol/16$ \\
+Floating-point evaluation of a point, of $\operatorname{sd}$, and of the contact formulas under the radius cap,
+  including the placement of a point in the coordinates & $\tol/16$ \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/arr/noding.h}}
+\end{table}
+
+A touch of two curves that are $g$ apart (a touch is accepted for $g \le \tol$) is placed at the middle of the closest
+pair of points of the two curves. Its residual bound is $g/2 + \tol/8$, not $\tol/8$: no point is nearer than $g/2$ to
+both curves.
+
+\subsection{The offset budget}
+
+A point of an offset result is within $1.5\tol$ of the curve of its edge, and within $\tfrac{11}{16}\tol$ if the edge
+is on a line. The output check (C8) rejects each edge whose curve comes closer to the source than
+$\offd - \tfrac52\tol$ with \code{safeSide}, or $\offd - \tfrac32\tol$ without, and $\tfrac{13}{16}\tol$ less for an
+edge on a line. With \code{safeSide}, the distance used is
+$\offd = \abs{\delta} + 4\tol$, so no output point is closer than $\offd - 4\tol = \abs{\delta}$ (G4). Without it, no
+output point is closer than $\abs{\delta} - 3\tol$ (G6). The upper bound $\abs{\delta} + 6\tol$ (G5) is checked by P9.
+In the guarantee report, the result points lie between $\abs{\delta} + 3.171\tol$ and $\abs{\delta} + 4.052\tol$ with
+\code{safeSide} (section~\ref{sec:ch11-offset}).
+
+\section{The Guarantees}\label{sec:ch04-guarantees}
+
+Table~\ref{tab:ch04-guarantees} gives each guarantee and its bound. Chapter~\ref{ch:verification} tells how the tests
+check each one.
+
+{\small
+\begin{longtable}{@{}P{0.07\linewidth}P{0.62\linewidth}P{0.23\linewidth}@{}}
+\caption{The guarantees}\label{tab:ch04-guarantees}\\
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+G1 & Each result loop is closed: neighbor segments share one stored point. & exact \\
+G2 & Both ends of an output arc are at the same distance from its centre (\code{arcOf}). & $2\,\mathrm{ulp}(r) +
+  4\,\mathrm{ulp}(x)$ \\
+G3 & Boolean, \code{makeRegion}, \code{clipOpen}, \code{sweep}: each point of a result boundary or piece end is within
+  the bound of an input curve that it comes from. A point farther than the bound from all input curves is inside the
+  result if and only if the fill rule and the operation say so. & $4\tol$ \\
+G4 & Offset with \code{safeSide}: no point of the result boundary is closer to the input boundary than the distance
+  asked. & $\ge \abs{\delta}$ \\
+G5 & Offset with \code{safeSide}: no point of the result boundary is farther from the input boundary than the bound.
+  & $\abs{\delta} + 6\tol$ \\
+G6 & Offset as sets: a grown result contains the exact $\operatorname{grow}(R, \abs{\delta})$ and lies inside
+  $\operatorname{grow}(R, \abs{\delta} + 6\tol)$ up to holes under the sliver size; a shrunk result lies inside the
+  exact $\operatorname{shrink}(R, \abs{\delta})$ and contains $\operatorname{shrink}(R, \abs{\delta} + 6\tol)$ up to
+  loops under the sliver size. Without \code{safeSide} both bounds are $\abs{\delta} \pm 3\tol$. The sliver size: a
+  hole of that grown set, or a loop of that shrunk set, in which no disc of radius $2\tol$ fits; such a hole may be
+  filled and such a loop missing. & as stated \\
+G7 & The offset of an arc is an arc on the same centre; a join is an arc about the source vertex. & $1.5\tol$ \\
+G8 & An offset that must be empty is empty: a region no wider than $2\abs{\delta}$, shrunk by $\abs{\delta}$. & exact
+  \\
+G9 & Identities that the bias shifts, for example a slot passes a tool only above $2\abs{\delta} + 8\tol$. & as
+  stated \\
+G10 & \code{locate} with $\mathit{tol} \ge \tol$: \code{OnBoundary} if and only if the distance to the boundary is
+  at most $\mathit{tol}$; otherwise the exact winding answer. & rounding of one distance, under $\tol/16$ \\
+G11 & \code{area}, \code{length}, \code{bounds} of a path. & area: \num{1e-13} of the sum of the sizes of the arc
+  terms; bounds: 8 ulp of the largest coordinate \\
+G12 & No result loop has $\abs{\area} \le \tol \cdot \mathrm{length}$ unless a loop lies inside it; nothing larger is
+  removed, except that an offset may fill a hole under the sliver size of G6 (such a hole has
+  $\abs{\area}/\mathrm{length}$ of up to $1.5\tol$). & exact \\
+G13 & \code{flatten}: chords within \code{chordTol} of the arc, on the side asked. \code{fitArcs}, \code{simplify},
+  \code{tidy}: within the tolerance of the caller. For a region, \code{simplify} holds it in one direction only
+  (section~\ref{sec:ch07-polyline-limits}). & as given \\
+G14 & The same input gives the same output bit for bit on the same build. Scaling by a power of two that keeps the
+  input inside the domain scales the output exactly. Translating translates the output to the rounding of the
+  translation, while the work stays less than $2^{16} M$ from the origin. & exact; for \code{makeRegion}, a translated
+  bulge within \num{1e-9} (stated) \\
+G15 & An input point that is a vertex of the result keeps its input coordinates; an input segment that is a whole
+  segment of the result keeps its input bulge. & bit for bit \\
+G16 & A result with \code{Ok} or \code{Repaired} holds G1 to G15 in the reported $\tol$. A \code{Fallback} result holds
+  G1, G2, and G12 only. & --- \\
+\end{longtable}
+}
+
+Each guarantee holds for input inside the input domain (section~\ref{sec:ch04-domain}), in the $\tol$ that the
+operation used. Table~\ref{tab:ch04-measured} gives measured worst cases from the guarantee report.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured worst cases of the guarantees}\label{tab:ch04-measured}
+\begin{tabularx}{\linewidth}{@{}P{0.07\linewidth}LP{0.2\linewidth}P{0.2\linewidth}@{}}
+\toprule
+\textbf{No.} & \textbf{Measure} & \textbf{Bound} & \textbf{Worst} \\
+\midrule
+G2 & arcs with the chord middle at the origin & $2\,\mathrm{ulp}(r)$ & 0.73 ulp \\
+G3 & points of \code{Boundary} pieces of \code{clipOpen} & $4\tol$ & $1.06\tol$ \\
+G3 & cut points of \code{clipOpen} & $4\tol$ & $1.1\tol$ \\
+G10 & distance against the oracle, scales $2^{-20}$ to $2^{20}$ & $\tol/16$ & \num{5.9e-7}\,$\tol$ \\
+G10 & regions moved by $2^{12}$ to $2^{40}$ & $\tol/16$ & \num{3.3e-7}\,$\tol$ \\
+G11 & bounds, sectors against a search & 8 ulp & 1.02 ulp \\
+G11 & area, sectors & \num{1e-13} & \num{1.1e-15} relative \\
+G3 & cut points of \code{clipOpen}, drawings moved $2^{20}$ to $2^{40}$ sizes & $4\tol$ & $2\tol$ \\
+G10 & distance, drawings moved $2^{20}$ to $2^{40}$ sizes & $\tol/16$ & $0.031\tol$ \\
+G11 & area and length at the upper edge of the domain & \num{1e-13} & \num{3.2e-16} relative \\
+G3 & \code{makeRegion}: an output part from the input segment of its piece (\tname{t_label} L7, sampled) &
+  $1.5\tol$ & $1.461\tol$ \\
+G3 & \code{makeRegion}: points farther than $4\tol$ from the input with a wrong membership (L5) & 0 & 0 \\
+G14 & \code{makeRegion}, translated: a point, in ulp of the translated coordinate & 1 ulp & 1 ulp \\
+G14 & \code{makeRegion}, translated: a bulge & \num{1e-9} & \num{2.23e-12} \\
+G3 & booleans: points farther than $4\tol$ from the input classified wrong (\tname{p_boolean} P3) & 0 & 0 \\
+G3 & booleans: the input distance of a point classified wrong (P3) & $4\tol$ & $0.36\tol$ \\
+G3 & booleans: the result boundary from the input (P3) & $4\tol$ & $0.95\tol$ \\
+G14 & booleans, scaled by $2^k$ (P5, 72 cases) & bit for bit & bit for bit \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: \tname{t_path}, \tname{t_clip}, \tname{t_query}, \tname{t_measure}, \tname{t_far},
+\tname{t_domain}, \tname{t_label}, \tname{p_region}, \tname{p_boolean}}
+\end{table}
+
+\begin{note}
+The input domain bounds the numbers that a caller gives, not the $\tol$ that an operation forms. For $M$ in the
+domain, the $\tol$ of the work reaches $2^{-282}$, and an output loop can be smaller than the floor of the domain.
+Internal calls do not judge such a $\tol$ by the domain of a caller's numbers. \code{makeRegion} and the booleans
+work at every scale of the domain, and \tname{t_boolean} B13 tests them at $2^k$ for $k = -250$ to 249
+(section~\ref{sec:ch09-open6}).
+\end{note}
+
+\subsection{A limit that no method can remove}
+
+Where two curves cross at a small angle $\varphi$, the position of the crossing along the curves is known only to
+$\tol / \sin\varphi$. Near tangency it is known only to $\sqrt{2 r \tol}$. The crossing point still obeys G3. No
+floating-point method can do better, and no guarantee in table~\ref{tab:ch04-guarantees} depends on it.
+
+\subsection{Determinism}
+
+An operation uses no threads. It does not iterate over hash containers in an order that gets to the output, and it does
+not depend on addresses. The compiler flags \code{-ffp-contract=off} and no \code{-ffast-math} are part of the
+contract, so results are the same with and without fused multiply-add. Results are the same on each thread: each
+public function that can reach the computations of the library sets the floating-point environment for its call:
+rounding to nearest, no flush to zero and, on the x87, a precision of 64 bits (section~\ref{sec:platforms-env}). This
+holds also on a Windows thread that starts at 53 bits and in a program built with \code{-ffast-math}. The exception
+masks of the caller are not set by the library; G14 holds only with masked exceptions. The output depends on the order of the input
+paths only through ties between coincident contributors (section~\ref{sec:ch03-tags}). Chapter~\ref{ch:building}
+gives the build flags.

@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arc Fitting</title>
+<style>
+:root {
+  --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --rule: #e2e1dc;
+  --input: #a9a8a2; --line: #2f6fdb; --arc: #d9631e; --joint: #1d1d1b; --good: #2e7d4f;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #171716; --panel: #212120; --ink: #ecebe6; --muted: #a3a29b; --rule: #34332f;
+    --input: #6f6e68; --line: #6ea0ff; --arc: #ff9a5c; --joint: #ecebe6; --good: #6fcf97;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #171716; --panel: #212120; --ink: #ecebe6; --muted: #a3a29b; --rule: #34332f;
+  --input: #6f6e68; --line: #6ea0ff; --arc: #ff9a5c; --joint: #ecebe6; --good: #6fcf97;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink);
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 40px; }
+h1 { font-size: 22px; margin: 0 0 4px; font-weight: 650; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin: 0 0 20px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; padding: 12px 14px; }
+.tile .k { color: var(--muted); font-size: 12.5px; }
+.tile .v { font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }
+.tile .n { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.ok { color: var(--good); }
+.bar { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; margin: 4px 0 10px; color: var(--muted); font-size: 13.5px; }
+.bar label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.sw { display: inline-block; width: 18px; height: 3px; border-radius: 2px; vertical-align: middle; }
+button { font: inherit; font-size: 13px; color: var(--ink); background: var(--panel); border: 1px solid var(--rule);
+  border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+.view { background: var(--panel); border: 1px solid var(--rule); border-radius: 10px; overflow: hidden; }
+svg { display: block; width: 100%; height: min(70vh, 720px); touch-action: none; cursor: grab; }
+svg.drag { cursor: grabbing; }
+.note { color: var(--muted); font-size: 13px; margin-top: 14px; }
+.empty { padding: 60px 20px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Arc fitting</h1>
+  <p class="sub" id="sub">Dense polylines from a DXF, refitted as lines and arcs.</p>
+  <div class="tiles" id="tiles"></div>
+  <div class="bar">
+    <label><input type="checkbox" id="showIn" checked><span class="sw" style="background:var(--input)"></span>input polyline</label>
+    <label><input type="checkbox" id="showLines" checked><span class="sw" style="background:var(--line)"></span>fitted lines</label>
+    <label><input type="checkbox" id="showArcs" checked><span class="sw" style="background:var(--arc)"></span>fitted arcs</label>
+    <label><input type="checkbox" id="showJoints" checked>joints</label>
+    <button id="reset">Fit to view</button>
+    <span>Scroll to zoom, drag to pan.</span>
+  </div>
+  <div class="view" id="view"></div>
+  <p class="note">The fitting is a prototype written for this example, not the library's
+  <code>fitArcs</code>, which has its own checks. The deviations are
+  measured with CamClip's exact distance queries: from every input vertex to the fitted path,
+  and from points along every fitted segment back to the input.</p>
+</main>
+<script>
+const DATA = /*FIT_DATA*/null;
+const NS = "http://www.w3.org/2000/svg";
+const view = document.getElementById("view");
+if (!DATA) {
+  view.innerHTML = '<div class="empty">No data. This file is the template; run <code>fit_arcs &lt;file.dxf&gt;</code> to write a page with results.</div>';
+} else {
+  const f = (v, d) => Number(v).toLocaleString(undefined, { maximumFractionDigits: d });
+  const sci = v => v === 0 ? "0" : v.toExponential(2);
+  document.getElementById("title").textContent = "Arc fitting: " + DATA.file;
+  document.getElementById("sub").textContent =
+    `${DATA.input.length} paths, tolerance ${DATA.tolMm} mm.`;
+  const worst = Math.max(DATA.inToOut, DATA.outToIn);
+  const tiles = [
+    ["Segments in", f(DATA.segIn, 0), DATA.arcsIn ? `${f(DATA.arcsIn, 0)} of them arcs` : "all lines"],
+    ["Segments out", f(DATA.segOut, 0), `${f(DATA.arcsOut, 0)} arcs, ${f(DATA.linesOut, 0)} lines`],
+    ["Reduction", f(DATA.segIn / Math.max(1, DATA.segOut), 1) + "×", "fewer segments"],
+    ["Worst deviation", sci(worst) + " mm", `<span class="${worst <= DATA.tolMm ? "ok" : ""}">${worst <= DATA.tolMm ? "within" : "over"} ${DATA.tolMm} mm</span>`],
+    ["Time", f(DATA.ms, 1) + " ms", "fitting and measuring"],
+  ];
+  document.getElementById("tiles").innerHTML = tiles.map(([k, v, n]) =>
+    `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="n">${n}</div></div>`).join("");
+
+  const svg = document.createElementNS(NS, "svg");
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("transform", "scale(1,-1)");
+  svg.appendChild(g);
+  view.appendChild(svg);
+
+  const arcCmd = (a, b, bulge) => {
+    const ch = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const r = ch * (1 + bulge * bulge) / (4 * Math.abs(bulge));
+    return `M${a[0]} ${a[1]}A${r} ${r} 0 ${Math.abs(bulge) > 1 ? 1 : 0} ${bulge > 0 ? 1 : 0} ${b[0]} ${b[1]}`;
+  };
+  const segs = p => {
+    const out = [], n = p.v.length, m = p.closed ? n : n - 1;
+    for (let i = 0; i < m; i++) out.push([p.v[i], p.v[(i + 1) % n], p.v[i][2]]);
+    return out;
+  };
+  let inD = "", lineD = "", arcD = "", jointD = "";
+  for (const p of DATA.input)
+    for (const [a, b, bl] of segs(p)) inD += bl ? arcCmd(a, b, bl) : `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
+  for (const p of DATA.fitted) {
+    for (const [a, b, bl] of segs(p)) {
+      if (bl) arcD += arcCmd(a, b, bl); else lineD += `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
+    }
+    for (const v of p.v) jointD += `M${v[0]} ${v[1]}h0`;
+  }
+  const layer = (d, color, width, extra) => {
+    const e = document.createElementNS(NS, "path");
+    e.setAttribute("d", d);
+    e.setAttribute("fill", "none");
+    e.setAttribute("stroke", color);
+    e.setAttribute("stroke-width", width);
+    e.setAttribute("vector-effect", "non-scaling-stroke");
+    e.setAttribute("stroke-linecap", "round");
+    if (extra) for (const k in extra) e.setAttribute(k, extra[k]);
+    g.appendChild(e);
+    return e;
+  };
+  const layers = {
+    showIn: layer(inD, "var(--input)", 4, { "stroke-opacity": 0.55 }),
+    showLines: layer(lineD, "var(--line)", 1.4),
+    showArcs: layer(arcD, "var(--arc)", 1.6),
+    showJoints: layer(jointD, "var(--joint)", 4),
+  };
+  for (const id in layers)
+    document.getElementById(id).addEventListener("change", e => { layers[id].style.display = e.target.checked ? "" : "none"; });
+
+  let xmin = Infinity, ymin = Infinity, xmax = -Infinity, ymax = -Infinity;
+  for (const p of DATA.input) for (const v of p.v) {
+    xmin = Math.min(xmin, v[0]); xmax = Math.max(xmax, v[0]);
+    ymin = Math.min(ymin, v[1]); ymax = Math.max(ymax, v[1]);
+  }
+  let vb;
+  const apply = () => svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  const reset = () => {
+    const pad = 0.04 * Math.max(xmax - xmin, ymax - ymin, 1e-9);
+    vb = { x: xmin - pad, y: -ymax - pad, w: xmax - xmin + 2 * pad, h: ymax - ymin + 2 * pad };
+    apply();
+  };
+  reset();
+  document.getElementById("reset").addEventListener("click", reset);
+  const toView = (cx, cy) => {
+    const r = svg.getBoundingClientRect();
+    const s = Math.max(vb.w / r.width, vb.h / r.height);
+    const ox = vb.x + (vb.w - s * r.width) / 2, oy = vb.y + (vb.h - s * r.height) / 2;
+    return { x: ox + (cx - r.left) * s, y: oy + (cy - r.top) * s, s };
+  };
+  svg.addEventListener("wheel", e => {
+    e.preventDefault();
+    const k = Math.exp(e.deltaY * 0.0015), p = toView(e.clientX, e.clientY);
+    vb = { x: p.x - (p.x - vb.x) * k, y: p.y - (p.y - vb.y) * k, w: vb.w * k, h: vb.h * k };
+    apply();
+  }, { passive: false });
+  let drag = null;
+  svg.addEventListener("pointerdown", e => { drag = { x: e.clientX, y: e.clientY }; svg.setPointerCapture(e.pointerId); svg.classList.add("drag"); });
+  svg.addEventListener("pointermove", e => {
+    if (!drag) return;
+    const s = toView(e.clientX, e.clientY).s;
+    vb.x -= (e.clientX - drag.x) * s; vb.y -= (e.clientY - drag.y) * s;
+    drag = { x: e.clientX, y: e.clientY };
+    apply();
+  });
+  svg.addEventListener("pointerup", () => { drag = null; svg.classList.remove("drag"); });
+}
+</script>
+</body>
+</html>

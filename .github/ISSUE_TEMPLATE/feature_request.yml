@@ -1,0 +1,27 @@
+name: Feature request
+description: An operation, option or improvement you need for 2D CAM work.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The API of `include/camclip` is frozen for 1.0, so new features are additions. Please check
+        ROADMAP.md first; it also lists what is not planned for version 1.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you are trying to do in your CAM program, and why the current API does not do it well.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: The call or option you would like, with its inputs, outputs and the guarantee you would expect.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What you do today instead (another library, a workaround).

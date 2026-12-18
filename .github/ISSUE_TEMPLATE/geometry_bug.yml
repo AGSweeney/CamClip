@@ -1,0 +1,73 @@
+name: Geometry bug
+description: A wrong result, a crash or hang, a broken guarantee, or an unexpected status from a CamClip operation.
+title: "[geometry] "
+labels: ["bug", "geometry"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. The smallest input that shows the problem helps most:
+        a captured case (`.ccl`, see CONTRIBUTING.md), a few lines of code, or a small DXF.
+  - type: input
+    id: operation
+    attributes:
+      label: Operation
+      description: The function called, e.g. `offset`, `subtract`, `makeRegion`, `clipOpen`, `sweep`, `fitArcs`.
+    validations:
+      required: true
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: |
+        The input as code (paths with coordinates and bulges, written with 17 significant digits),
+        or attach a `.ccl` or `.dxf` file by dragging it here. Attach only drawings you may share.
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: options
+    attributes:
+      label: Options
+      description: Every argument and option, e.g. the offset distance, `OffsetOptions` (join, miterLimit, safeSide), the fill rule, `Options::eps`.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: What you got. A picture helps.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Report fields
+      description: From the `Report*` of the call (or `Region::status()` and `Region::tolerance()`).
+      value: |
+        status:
+        attempt:
+        eps:
+        other counters (if not 0):
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: CamClip version or commit
+      description: "`camclip::versionString()`, and the commit if built from the repository."
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform and compiler
+      description: e.g. Linux x86-64, GCC 13.3, Release; macOS arm64, Apple clang.
+    validations:
+      required: true

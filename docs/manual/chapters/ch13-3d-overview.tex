@@ -1,0 +1,1073 @@
+\chapter{The 3D Geometry: Overview, Results, and Tolerances}\label{ch:3d-overview}\label{ch:geometry3d}
+
+This chapter tells you what the 3D geometry of CamClip is for, when to use it, and when the planar interface is
+sufficient. It also tells you how to read the result of every 3D call, which tolerance each call uses, which input
+the 3D functions accept, and which guarantees hold for all of them. Chapters~\ref{ch:3d-frames} to~\ref{ch:3d-guarantees}
+give each header in detail. The contracts, with every bound and its reasoning, are in \file{docs/geometry3d.md}.
+
+The 3D geometry is in four opt-in headers. Table~\ref{tab:ch13-headers} gives their contents and the chapter of each.
+Table~\ref{tab:ch13-functions} lists the types and functions that this chapter gives in full. All of them are in
+\file{camclip/geometry3.h}.
+
+\begin{table}[htbp]
+\centering
+\caption{Headers of the 3D geometry}\label{tab:ch13-headers}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.3cm}LP{1.5cm}@{}}
+\toprule
+\textbf{Header} & \textbf{Contents} & \textbf{Chapter} \\
+\midrule
+\file{geometry3.h} & \code{Point3}, \code{Vector3}, \code{Box3}, \code{Line3}, \code{Plane3}, \code{Frame3},
+  \code{RigidTransform3}; \code{lift}, \code{project}, \code{compose}, \code{inverse}, \code{apply}; the exact
+  predicates \code{sideOf}, \code{parallel}, \code{handedness}, \code{relation}; the result type \code{Result3};
+  \code{Options3}, \code{Limits3} and the 3D tolerances & \ref{ch:3d-frames}; this chapter \\
+\file{path3.h} & \code{Segment3} (line, arc, helix) and \code{Path3}; builders, evaluation, length, split, trim,
+  join, bounds, contacts with a plane, planar paths in a frame, tessellation & \ref{ch:3d-paths} \\
+\file{layered\_solid.h} & \code{Slab3} and \code{LayeredSolid}; \code{extrude}, \code{sectionAt},
+  \code{sectionBelow}, \code{materialAbove}, \code{airAbove}, \code{volume}, the Booleans, \code{applyBoolean} &
+  \ref{ch:3d-solids} \\
+\file{sweep3.h} & \code{removePrism}; \code{Cutter3}, \code{Removal3}, \code{removal}, \code{cutStock} &
+  \ref{ch:3d-cuts} \\
+\file{camclip3d.h} & \file{camclip.h} and the four headers above & this chapter \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/camclip3d.h}}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of this chapter}\label{tab:ch13-functions}
+\small
+\begin{tabularx}{\linewidth}{@{}P{4.6cm}LP{1.5cm}@{}}
+\toprule
+\textbf{Function} & \textbf{Result} & \textbf{Section} \\
+\midrule
+\code{Result3<T>}, \code{Result3Info} & The value of a 3D call and its status, reason, tolerances, failing indices
+  and planar reports & \ref{sec:ch13-result} \\
+\code{statusText}, \code{reasonText} & The text of a \code{Status3} and of a \code{Reason3} &
+  \ref{sec:ch13-reasons} \\
+\code{NestedReport} & A planar \code{Report} with its slab and operation & \ref{sec:ch13-nested} \\
+\code{tolerance3}, \code{minTolerance3} & The automatic and the smallest length tolerance of a box &
+  \ref{sec:ch13-tolfunctions} \\
+\code{tolerances3} & The length, angle and parameter tolerances for your \code{Options3} &
+  \ref{sec:ch13-tolfunctions} \\
+\code{Options3}, \code{Limits3} & Your tolerance and your caps & \ref{sec:ch13-tolfunctions},
+  \ref{sec:ch13-result} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/geometry3.h}}
+\end{table}
+
+In this chapter, $u = 2^{-53}$ is the unit roundoff of a double, and $\operatorname{ulp}(X) = 2^{\lfloor\log_2
+X\rfloor - 52}$ is the spacing of the doubles at the size $X$.
+
+% =====================================================================================================================
+\section{What the 3D Geometry Is For}\label{sec:ch13-purpose}
+
+The 3D geometry has two jobs in a CAM program.
+
+\begin{description}
+  \item[The spatial moves of a program] A program moves the tool along lines and arcs. An arc with a change of $Z$
+    is a helix, and a turn word repeats whole turns. The arcs of the three principal planes are arcs about three
+    axes: G17 turns about $z$, G18 about $y$ and G19 about $x$. A \code{Segment3} holds each of these moves exactly:
+    a line, a circular arc or a constant-pitch helix about one axis of a frame, with an integer count of whole
+    turns. A \code{Path3} is a chain of such segments in one frame.
+  \item[Prismatic stock] Much work of a mill is 2.5D: flat floors, pockets, steps, through holes, and overhangs
+    with gaps below them. A \code{LayeredSolid} holds such stock exactly. It is a list of slabs. Each slab is one
+    planar \code{Region} over a half-open interval of levels $[z_\mathrm{low}, z_\mathrm{high})$. A gap between
+    slabs is air, so material can lie above air.
+\end{description}
+
+The two jobs meet in one chain:
+
+\begin{enumerate}
+  \item The moves of your program become a \code{Path3} (chapter~\ref{ch:3d-paths}).
+  \item Each cutting move of a vertical flat-ended cutter becomes a removal volume: a planar footprint over a
+    half-open interval of levels (chapter~\ref{ch:3d-cuts}).
+  \item The removal volumes are subtracted from a \code{LayeredSolid}, the stock (chapters~\ref{ch:3d-solids}
+    and~\ref{ch:3d-cuts}).
+  \item The stock gives its sections, the material above a level, the air in a window, and its volume
+    (chapter~\ref{ch:3d-solids}).
+\end{enumerate}
+
+Each step is exact, or it has a stated bound. Each slab is a planar region, so the arcs of a pocket or of a cutter
+path stay true arcs in every section. Nothing in the chain changes an arc into chords. Only \code{tessellate}
+makes chords, and only when you call it.
+
+% =====================================================================================================================
+\section{When to Use It and When to Use the Planar API}\label{sec:ch13-when}
+
+Use the planar interface for work at one depth. Use the 3D geometry when a level, a frame or a spatial move is part
+of the question. Table~\ref{tab:ch13-tasks} gives usual tasks and the function for each.
+
+\begin{table}[htbp]
+\centering
+\caption{Tasks and the interface for each}\label{tab:ch13-tasks}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.6cm}LP{1.3cm}@{}}
+\toprule
+\textbf{Task} & \textbf{Interface} & \textbf{Chapter} \\
+\midrule
+Offset a profile at one depth & The planar \code{offset} & \ref{ch:booleans} \\
+Clip a 2D tool path against a boundary & The planar \code{clip} & \ref{ch:clip} \\
+Put a planar profile on a tilted face & \code{makeFrame}, then \code{liftPath} & \ref{ch:3d-frames},
+  \ref{ch:3d-paths} \\
+Hold a G18 arc or a G19 arc & \code{arc3} with \code{Axis3::Y} or \code{Axis3::X} & \ref{ch:3d-paths} \\
+Hold a helical entry with three turns & \code{arc3} with \code{turns} $= 3$ and a change of $Z$ & \ref{ch:3d-paths} \\
+Find where a helical entry crosses the floor & \code{intersect(Segment3, Plane3)} & \ref{ch:3d-paths} \\
+Split a helix at a depth & \code{splitAtLevel} & \ref{ch:3d-paths} \\
+The remaining stock after a pocket and a drill pattern & \code{removePrism} for each footprint, or
+  \code{cutStock} for the moves of a flat-ended cutter & \ref{ch:3d-cuts} \\
+The material that a tool meets when it goes down to a level & \code{materialAbove} & \ref{ch:3d-solids} \\
+The air where a tool can move at a level, in a window & \code{airAbove} & \ref{ch:3d-solids} \\
+The volume of the remaining stock & \code{volume} & \ref{ch:3d-solids} \\
+A sloped floor, a ramp as a cut, a ball-end or bull-nose finish & Not supported; refused &
+  \ref{ch:3d-guarantees} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/camclip3d.h}, \file{docs/geometry3d.md} section~1}
+\end{table}
+
+The planar interface does not depend on the 3D headers. No planar type has a 3D member. \code{Status} and
+\code{Report} are those of the planar interface, with their values and fields. A program that uses only the planar
+interface does not change when the 3D geometry is in the library.
+
+% =====================================================================================================================
+\section{The Opt-In Headers and the Names}\label{sec:ch13-optin}
+
+\file{camclip/camclip.h} does not include the 3D headers. A program that includes only \file{camclip.h} sees none
+of the 3D names and calls none of the 3D code. To use the 3D geometry, include \file{camclip/camclip3d.h}, or one
+of the four headers of table~\ref{tab:ch13-headers}:
+
+% listing: header camclip/camclip3d.h
+\begin{lstlisting}
+// The planar API and the 3D geometry (docs/geometry3d.md). camclip/camclip.h alone does not
+// include the 3D headers: a program that uses only the planar API sees no 3D names.
+#pragma once
+#include "camclip.h"
+#include "geometry3.h"
+#include "path3.h"
+#include "layered_solid.h"
+#include "sweep3.h"
+\end{lstlisting}
+
+\begin{itemize}
+  \item Each 3D header compiles alone, and it compiles when you include it twice. The build checks each header of
+    \file{include/} this way.
+  \item The 3D names are in the namespace \code{camclip}. Most 3D types end in \code{3} (\code{Point3},
+    \code{Status3}, \code{Result3}); the others are \code{LayeredSolid}, \code{NestedReport} and
+    \code{Result3Info}. No 3D type shadows a planar name. Some 3D functions have the name of a planar function, for
+    example \code{length}, \code{reversed}, \code{intersect} and \code{subtract}. Each such 3D overload takes at
+    least one 3D type, so the overloads never collide. Other 3D functions take planar inputs as well:
+    \code{extrude} and \code{removePrism} take a planar \code{Region}, \code{liftPath} a planar \code{Path}.
+  \item The CMake package keeps \code{SameMajorVersion} compatibility. \code{find\_package(CamClip 1.0)} finds the
+    package of version 1.1.0. The installed-package check (\tname{config_install}) builds one consumer that
+    includes only \file{camclip.h} and one that includes \file{camclip3d.h}.
+\end{itemize}
+
+Figure~\ref{fig:ch13-layers} shows how the four headers use each other and the planar operations.
+
+\begin{figure}[htbp]
+\centering
+% The layers: the #include graph of include/camclip (sweep3.h includes path3.h and layered_solid.h; both include
+% geometry3.h) and the planar calls of the sources: src/layered/layered.cpp calls the planar boolean for each
+% interval of levels where both operands have material, unite for materialAbove and subtract for airAbove;
+% src/sweep3/sweep3.cpp calls makeRegion for the cutter disc and sweep for each footprint, and subtracts through
+% layered_solid.h. path3.h and geometry3.h call no planar operation. Every
+% planar Report comes back into Result3::nested (rules 2 to 5 of docs/geometry3d.md section 3).
+\begin{tikzpicture}[
+    hdr/.style={draw=navy,fill=regionfill,line width=0.8pt,rounded corners=2pt,align=center,
+      font=\sffamily\small,text width=3.4cm,minimum height=1.15cm,inner sep=3pt},
+    pln/.style={draw=teal,fill=bandfill,line width=0.8pt,rounded corners=2pt,align=center,
+      font=\sffamily\small,text width=3.0cm,minimum height=1.15cm,inner sep=3pt},
+    uses/.style={draw=navy,line width=0.8pt,-{Stealth[length=2mm]}},
+    calls/.style={draw=teal,line width=0.8pt,dashed,-{Stealth[length=2mm]}},
+    back/.style={draw=amber,line width=0.8pt,dashed,-{Stealth[length=2mm]}},
+    lbl/.style={font=\sffamily\scriptsize,text=muted}]
+  \node[hdr] (g3) at (0,0) {\textbf{geometry3.h}\\frames, transforms,\\\texttt{Result3}, tolerances};
+  \node[hdr] (p3) at (-2.2,2.0) {\textbf{path3.h}\\\texttt{Segment3}, \texttt{Path3}};
+  \node[hdr] (ls) at (2.2,2.0) {\textbf{layered\_solid.h}\\\texttt{Slab3}, \texttt{LayeredSolid}};
+  \node[hdr] (s3) at (0,4.0) {\textbf{sweep3.h}\\\texttt{removePrism}, \texttt{Cutter3},\\\texttt{cutStock}};
+  \node[pln] (pb) at (8.4,2.0) {\textbf{planar API}\\\texttt{boolean}, \texttt{unite},\\\texttt{subtract}};
+  \node[pln] (ps) at (8.4,4.0) {\textbf{planar API}\\\texttt{makeRegion}, \texttt{sweep}};
+  \begin{scope}[on background layer]
+    \node[draw=rule,fill=soft,rounded corners=3pt,inner sep=7pt,fit=(g3)(p3)(ls)(s3)] (box) {};
+  \end{scope}
+  \node[lbl,anchor=south west] at (box.north west) {\textbf{camclip3d.h} (with \textbf{camclip.h})};
+  \draw[uses] (s3) -- (p3);
+  \draw[uses] (s3) -- (ls);
+  \draw[uses] (p3) -- (g3);
+  \draw[uses] (ls) -- (g3);
+  \draw[calls] ([yshift=3mm]ls.east) -- node[lbl,above]{each slab interval} ([yshift=3mm]pb.west);
+  \draw[back] ([yshift=-3mm]pb.west) -- node[lbl,below]{\texttt{Report}: \texttt{nested}} ([yshift=-3mm]ls.east);
+  \draw[calls] ([yshift=3mm]s3.east) -- node[lbl,above]{each footprint} ([yshift=3mm]ps.west);
+  \draw[back] ([yshift=-3mm]ps.west) -- node[lbl,below]{\texttt{Report}: \texttt{nested}} ([yshift=-3mm]s3.east);
+\end{tikzpicture}
+\caption{The layers of the 3D geometry. The blue boxes are the four 3D headers; a navy arrow points to a header that
+  the header at its tail uses. \file{geometry3.h} holds the frames, the result type and the tolerances for all of
+  them. The teal boxes are planar operations. A dashed teal arrow is a planar call: \file{layered\_solid.h} calls the
+  planar Boolean for each interval of levels where both operands have material, and the planar union and difference
+  for \code{materialAbove} and \code{airAbove}; \file{sweep3.h} makes the cutter disc, calls the planar sweep for
+  each footprint, and subtracts through \file{layered\_solid.h}. A dashed amber arrow carries the
+  planar \code{Report} of each call back into \code{Result3::nested}.}
+\label{fig:ch13-layers}
+\src{\file{include/camclip/camclip3d.h}, \file{src/layered/layered.cpp}, \file{src/sweep3/sweep3.cpp}}
+\end{figure}
+
+% =====================================================================================================================
+\section{A First 3D Program}\label{sec:ch13-first}
+
+Listing~\ref{lst:ch13-first} makes a plate of $60 \times 40$, 20 thick, with its top face at $z = 0$. It then removes
+a round pocket of radius 10 and depth 8, and compares the volume with the closed form $60 \cdot 40 \cdot 20 -
+\pi\,10^2 \cdot 8 = 48000 - 800\pi$. It checks the status of each call before it uses the value.
+
+\begin{lstlisting}[caption={A first 3D program: a plate with a round pocket},label={lst:ch13-first}]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // A plate 60 x 40, 20 thick, its top face at z = 0.
+    Result3<LayeredSolid> plate = extrude(makeRegion(rect(0, 0, 60, 40)), -20, 0);
+    std::printf("extrude: %s, tolerance %.17g\n", statusText(plate.status),
+                plate.tolerance.length);
+    if (!plate.hasValue())
+        return 1;
+    LayeredSolid stock = *plate.value;
+    std::printf("plate: slabs %zu\n", stock.size());
+
+    // A round pocket: radius 10 about (30, 20), 8 deep.
+    Region disc = makeRegion(circle(Point{30, 20}, 10));
+    Result3<std::size_t> pocket = removePrism(stock, disc, -8, 0);
+    std::printf("removePrism: %s, reason %s\n", statusText(pocket.status),
+                reasonText(pocket.reason));
+    if (!pocket.hasValue())
+        return 1;
+    for (const Slab3& s : stock.slabs())
+        std::printf("slab [%g, %g): contours %zu\n", s.zLow, s.zHigh, s.region.size());
+
+    Result3<double> v = volume(stock);
+    if (!v.hasValue())
+        return 1;
+    const double exact = 48000 - 800 * 3.14159265358979323846;   // 60 40 20 - pi 10^2 8
+    std::printf("volume %.10g, closed form %.10g\n", *v.value, exact);
+    std::printf("within 1e-9 of the closed form: %s\n",
+                std::fabs(*v.value - exact) <= 1e-9 ? "yes" : "no");
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch13-first
+\begin{lstlisting}[language=console]
+extrude: Ok, tolerance 1.4901161193847656e-08
+plate: slabs 1
+removePrism: Ok, reason none
+slab [-20, -8): contours 1
+slab [-8, 0): contours 2
+volume 45486.72588, closed form 45486.72588
+within 1e-9 of the closed form: yes
+\end{lstlisting}
+
+\begin{itemize}
+  \item \code{extrude} gives one slab that holds the region bit for bit. Its tolerance is $2^{-26}$: the box of work
+    of a solid is the XY box of its regions, $60 \times 40$, whose half diagonal $36.06$ rounds up to $M = 64$, and
+    $64 \cdot 2^{-32} = 2^{-26}$ (section~\ref{sec:ch13-tolerance}). The levels $-20$ and $0$ do not enter.
+  \item \code{removePrism} subtracts the prism of the disc over $[-8, 0)$ in place. The value is the slab count of
+    the result: the slab $[-20, -8)$ keeps the plate, and the slab $[-8, 0)$ holds the plate with a hole. The level
+    $-8$ is your level, bit for bit. No level is computed.
+  \item The volume is $45486.72588$. The area of the hole goes through the arc measures, which use \code{std::atan},
+    so the last bits can differ between platforms. The program therefore prints 10 digits and compares the
+    difference with a bound. It does not print the last bits.
+\end{itemize}
+
+% =====================================================================================================================
+\section{The Result of a 3D Call}\label{sec:ch13-result}
+
+Every 3D function that can refuse its input returns a \code{Result3<T>}. Read its \code{status} before you use the
+value. The vector arithmetic (the operators of \code{Point3} and \code{Vector3}, \code{dot}, \code{cross},
+\code{norm}, \code{distance}) and the accessors of stored data (\code{Frame3::toWorld} among them) return bare
+values: they are defined for all finite input and refuse nothing. \code{reversed(Segment3)} also returns a bare
+value and checks nothing.
+
+\code{Status3} has six values:
+
+\begin{description}
+  \item[\code{Ok}] Every check passed. The value is present and holds its guarantees.
+  \item[\code{Repaired}] The value is present and holds its guarantees. A planar operation inside the call repaired
+    its input. Its \code{Report} is in \code{nested}.
+  \item[\code{Unsupported}] The input is valid, but the representation cannot hold the result. Examples are a cut
+    along a ramp, a ball-end cutter, and a path of more than one whole turn sent back to a planar \code{Path}. There
+    is no value.
+  \item[\code{InvalidInput}] The input is outside the domain (section~\ref{sec:ch13-domain}), or it breaks a stated
+    precondition. There is no value.
+  \item[\code{NumericFailure}] A decision could not be made within its error bound, or a planar operation inside the
+    call fell back. There is no value.
+  \item[\code{ResourceLimit}] A cap of \code{Limits3} was reached. There is no value.
+\end{description}
+
+The value and everything else that the call reports are in one structure:
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}
+struct NestedReport {
+    Report       report;
+    std::int64_t slab = -1;
+    std::int64_t operation = -1;
+};
+
+// Everything of a Result3 except its value.
+struct Result3Info {
+    Status3      status = Status3::InvalidInput;   // a default Result3 holds no value
+    Reason3      reason = Reason3::None;
+    Tolerance3   tolerance;
+    std::int64_t segment = -1;      // the failing segment of a path, or -1
+    std::int64_t slab = -1;         // the failing slab of a solid, or -1
+    std::int64_t operation = -1;    // the failing operation of a batch, or -1
+    double       tLow = 0.0, tHigh = 0.0;   // an unresolved contact: its parameter interval
+    Report       totals;            // every nested Report summed; status the worst of them
+    std::vector<NestedReport> nested;   // every nested Report, in order
+};
+
+// value is present if and only if status is Ok or Repaired. A valid empty answer is Ok with an
+// empty value (an empty box, an empty list); an invalid request is InvalidInput with none.
+template <class T>
+struct Result3 : Result3Info {
+    std::optional<T> value;
+    bool hasValue() const noexcept { return value.has_value(); }
+};
+\end{lstlisting}
+
+The comments of the header give each field. Three fields name the place of a failure. \code{segment} is the
+segment of a path or the move of a cut. \code{slab} is your slab for \code{makeLayeredSolid} and \code{extrude}, the
+interval of the common refinement of the levels for a Boolean and for the subtraction of a cut, and for
+\code{materialAbove} and \code{airAbove} the slab whose region is outside the planar domain. \code{operation}
+is the move of \code{cutStock}. Each is $-1$ when it does not apply. \code{tolerance} holds the tolerances that the
+call used (section~\ref{sec:ch13-tolerance}). A result with a value has the reason \code{None}, except a cut with
+\code{CutterBelowTolerance}.
+
+\subsection{The Reasons}\label{sec:ch13-reasons}
+
+\code{Reason3} has 26 values, grouped by the header that gives them. Table~\ref{tab:ch13-reasons} gives each value,
+its meaning, and the functions that give it. \code{reasonText(r)} gives the reason as a short English text, for
+example \code{"an arc or helix of zero radius"} for \code{ZeroRadius}, and \code{statusText(s)} gives the name of a
+status, for example \code{"InvalidInput"}. Both texts are static: do not free them. The status of a refusal is
+\code{InvalidInput} unless the table names another. A cap of \code{Limits3} gives
+\code{ResourceLimit} with the reason \code{None}, except a cap on turns, which gives \code{TooManyTurns}.
+
+{\small
+\begin{longtable}{@{}P{3.7cm}P{5.0cm}P{5.3cm}@{}}
+\caption{The reasons of a 3D result}\label{tab:ch13-reasons}\\
+\toprule
+\textbf{Reason} & \textbf{Meaning} & \textbf{Given by} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Reason} & \textbf{Meaning} & \textbf{Given by} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{3}{@{}l}{\textit{All headers (\file{geometry3.h})}} \\
+\code{None} & No refusal & Every result with a value \\
+\code{NonFinite} & A NaN or an infinity & Every entry point \\
+\code{OutsideDomain} & Input or a result outside the 3D domain & Every entry point; \code{toLocal},
+  \code{tolerance3}, \code{cutStock} \\
+\code{ZeroVector} & A zero normal, axis or hint & \code{makeFrame}, \code{unitVector}, \code{rotation3}, the cutter \\
+\code{CollinearAxes} & A collinear hint; axes or a matrix of determinant 0 & \code{makeFrame},
+  \code{rigidTransform3} \\
+\code{LeftHanded} & Axes or a matrix of negative determinant & \code{makeFrame}, \code{rigidTransform3} \\
+\code{NotOrthonormal} & Not orthonormal within $2^{-32}$ & \code{makeFrame}, \code{rigidTransform3} \\
+\code{PlanarDomain} & A planar input outside the planar domain & Solid Booleans, \code{materialAbove}, \code{airAbove}, cuts,
+  \code{planarPath} \\
+\code{NestedFallback} & A nested \code{Fallback} (\code{NumericFailure}) & As \code{PlanarDomain}, without \code{planarPath} \\
+\code{NestedInvalidInput} & A nested \code{InvalidInput} after the domain check (\code{NumericFailure}) & As
+  \code{NestedFallback} \\
+\multicolumn{3}{@{}l}{\textit{Paths (\file{path3.h})}} \\
+\code{ZeroLength} & A curve of one point & \code{line3}, \code{arc3}, \code{makePath3}, \code{split}, \code{trim} \\
+\code{ZeroRadius} & A centre at the start or the end & \code{arc3}; \code{split} (\code{NumericFailure}) \\
+\code{TooManyTurns} & Turns outside $[0, 2^{14})$, or above a cap & \code{arc3}; \code{join} (the joined
+  turn count reaches $2^{14}$); \code{makePath3}, \code{intersect} (\code{ResourceLimit}) \\
+\code{Discontinuous} & A gap between segments & \code{makePath3} \\
+\code{BadParameter} & A parameter, level, deviation or count out of range & Evaluation, \code{split},
+  \code{splitAtLevel}, \code{trim}, \code{tessellate}, solids, the cutter, \code{cutStock} \\
+\code{NotCoplanar} & Off the plane of a planar path (\code{Unsupported}) & \code{planarPath} \\
+\code{NotRepresentable} & The target form cannot hold the curve (\code{Unsupported}) & \code{liftPath},
+  \code{planarPath} \\
+\code{NotJoinable} & Not pieces of one segment & \code{join} \\
+\code{UnresolvedContact} & An undecided contact (\code{NumericFailure}) & \code{intersect} of an oblique helix \\
+\multicolumn{3}{@{}l}{\textit{Layered solids (\file{layered\_solid.h})}} \\
+\code{FrameMismatch} & Operands in different frames & Booleans, \code{applyBoolean}, \code{cutStock} \\
+\code{NotSorted} & Slabs out of order or overlapping & \code{makeLayeredSolid} \\
+\code{UnusableRegion} & A region of status \code{Fallback} or \code{InvalidInput} & \code{makeLayeredSolid},
+  \code{extrude}, \code{airAbove}, \code{removePrism} \\
+\multicolumn{3}{@{}l}{\textit{Cuts (\file{sweep3.h}); \code{Unsupported} except the last}} \\
+\code{NotConstantLevel} & A cutting move that changes level and is not a plunge & \code{removal}, \code{cutStock} \\
+\code{UnsupportedProfile} & A profile other than a flat end & \code{removal}, \code{cutStock} \\
+\code{TiltedAxis} & An axis other than $+z$ of the frame & \code{removal}, \code{cutStock} \\
+\code{CutterBelowTolerance} & With a value: radius $\le 2\tol$ & \code{removal}, \code{cutStock} \\
+\end{longtable}
+}
+\src{\file{include/camclip/geometry3.h}, \file{src/geometry3/result3.cpp}}
+
+\subsection{The Rules of a Result}\label{sec:ch13-rules}
+
+Every 3D call follows these seven rules. The library applies rules 2 to 5 through one internal routine, which every
+3D operation that calls a planar one uses.
+
+\begin{enumerate}
+  \item \textbf{A value only with success.} A failure never carries a value. A valid empty result is \code{Ok} with
+    an empty value: a plane that misses a path, a section above the top of a solid, the intersection of two disjoint
+    solids. An invalid request is \code{InvalidInput} with no value. The status alone tells the two apart.
+  \item \textbf{Every planar report is kept.} The \code{Report} of each planar operation inside the call is in
+    \code{nested}, with the slab and the operation that it belongs to. Repair details, attempts and chord counts are
+    kept. \code{totals} sums the counters.
+  \item \textbf{Repairs are carried.} A nested \code{Ok} or \code{Repaired} result is used. A nested
+    \code{Repaired} makes the 3D status \code{Repaired}.
+  \item \textbf{A fallback is never used.} A nested \code{Fallback} is refused before its geometry is used. A planar
+    safe result, for example a box grown by the shape radius in place of a sweep, could remove stock that the cutter
+    never reached. The 3D status is \code{NumericFailure} with the reason \code{NestedFallback} and the index of the
+    slab or the operation.
+  \item \textbf{Planar input is checked first.} Before each planar call, the 3D operation checks the planar input
+    that it formed with the planar domain check. An input outside the planar domain gives \code{InvalidInput} with
+    \code{PlanarDomain} and the slab. A nested \code{InvalidInput} after that check is a library defect: the 3D
+    status is \code{NumericFailure} with \code{NestedInvalidInput}. The first failure keeps its reason, slab and
+    operation. Later reports are still recorded.
+  \item \textbf{The strong guarantee.} An operation that changes a solid builds a complete temporary result. It
+    publishes the result only when every slab has passed. A failed update, also one that ends with
+    \code{std::bad\_alloc}, leaves the solid unchanged bit for bit, names the failing operation and slab, and stops
+    the batch.
+  \item \textbf{Caps.} The caps of \code{Limits3} give \code{ResourceLimit}. A count cap is checked before
+    allocation. The byte cap of a solid is checked against \code{storedBytes} of the temporary result after each
+    slab, so no published result exceeds it. The byte cap of \code{materialAbove} and \code{airAbove} is checked on
+    the inputs before any planar work and on the results. Memory that a planar operation allocates inside itself is
+    not capped. The limits of the domain give \code{InvalidInput}: they are not caps.
+\end{enumerate}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}
+struct Options3 {
+    double eps = 0.0;               // 0: automatic. In [2^-250, 2^250]: honoured down to
+                                    // minTolerance3() of the box of work
+};
+
+// Caps of the caller (0: no cap). Exceeding one gives Status3::ResourceLimit; count caps are
+// checked before allocation.
+struct Limits3 {
+    std::int64_t segments = 0;
+    std::int64_t turns = 0;
+    std::int64_t contacts = 0;
+    std::int64_t slabs = 0;
+    std::int64_t bytes = 0;
+};
+\end{lstlisting}
+
+% =====================================================================================================================
+\section{Nested Planar Reports}\label{sec:ch13-nested}
+
+A 3D call that changes or queries a solid does its planar work through the planar operations of
+chapter~\ref{ch:booleans}. Each planar operation fills a planar \code{Report}. The 3D call keeps each one as a
+\code{NestedReport}: the \code{Report} unchanged, the slab that it belongs to, and the operation of a batch that it
+belongs to ($-1$ for none). The indices follow the operation:
+
+\begin{itemize}
+  \item A Boolean of solids: the slab is the interval of the common refinement of the levels; the operation is
+    $-1$.
+  \item \code{materialAbove} and \code{airAbove}: the slab is $-1$; the operation is the index of the planar call,
+    in order.
+  \item \code{cutStock}: the disc of the cutter has slab $-1$ and operation $-1$. The footprint of move $i$ has
+    slab $-1$ and operation $i$. The subtraction of move $i$ has the interval of the refinement as slab and
+    operation $i$.
+\end{itemize}
+
+\code{totals} sums the reports. Its \code{status} is the worst of theirs, in the order \code{Ok}, \code{Repaired},
+\code{Fallback}, \code{InvalidInput}. Its counters (\code{chordedArcs}, \code{chordEdges}, \code{fanTies},
+\code{kernelResiduals}, \code{droppedSlivers}, \code{bypassedContours}, \code{doubtfulFaces},
+\code{rejectedEdges}) are the sums. Its \code{eps}, \code{bias}, \code{attempt} and \code{maxWeld} are the largest
+of theirs. Check V5.3 of \tname{t_geometry3} sets every counter of injected reports to a distinct nonzero value and
+checks each sum and each maximum: 0 wrong.
+
+\begin{procedure}{Log the result of a 3D call}
+\begin{enumerate}
+  \item Log \code{statusText(status)} and \code{reasonText(reason)}.
+  \item If \code{segment}, \code{slab} or \code{operation} is not $-1$, log it with the move or the slab of your
+    program that it names.
+  \item Log \code{tolerance.length}. It tells you the size of the smallest feature that the call can keep.
+  \item If \code{totals.status} is not \code{Ok}, log each entry of \code{nested} with its slab, its operation and
+    its planar status. A \code{Repaired} entry says which slab or move had input that the planar operation
+    repaired.
+  \item For \code{NestedFallback} or \code{NestedInvalidInput}, keep the input of the call. Report it as a defect.
+\end{enumerate}
+\end{procedure}
+
+Listing~\ref{lst:ch13-failure} shows an invalid request, a valid empty answer, and the nested reports of a cut. The
+arc has its centre at its start. The section is taken above the top of the plate of listing~\ref{lst:ch13-first}.
+The slot is a plunge of a cutter of radius 3 to $z = -5$ at $(10, 20)$ and a feed to $(50, 20)$, both flagged as
+cutting.
+
+\begin{lstlisting}[caption={Reading a failure and the nested reports},label={lst:ch13-failure}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+const char* planarText(Status s)
+{
+    if (s == Status::Ok) return "Ok";
+    if (s == Status::Repaired) return "Repaired";
+    return s == Status::Fallback ? "Fallback" : "InvalidInput";
+}
+
+int main()
+{
+    // An arc whose centre is its start: an invalid request, with no value.
+    Result3<Segment3> arc = arc3(Point3{10, 0, 0}, Point3{0, 10, 0}, Point3{10, 0, 0}, false);
+    std::printf("arc3: %s, %s, value %s\n", statusText(arc.status), reasonText(arc.reason),
+                arc.hasValue() ? "yes" : "no");
+
+    // A section above the top of the plate: a valid empty answer.
+    Result3<LayeredSolid> plate = extrude(makeRegion(rect(0, 0, 60, 40)), -20, 0);
+    if (!plate.hasValue())
+        return 1;
+    LayeredSolid stock = *plate.value;
+    Result3<Region> above = sectionAt(stock, 5);
+    std::printf("sectionAt(5): %s, value %s, contours %zu\n", statusText(above.status),
+                above.hasValue() ? "yes" : "no", above.hasValue() ? above.value->size() : 0);
+
+    // A slot: a cutter of radius 3 plunges at (10, 20) to z = -5, then moves to (50, 20).
+    Result3<Segment3> plunge = line3(Point3{10, 20, 5}, Point3{10, 20, -5});
+    Result3<Segment3> feed = line3(Point3{10, 20, -5}, Point3{50, 20, -5});
+    if (!plunge.hasValue() || !feed.hasValue())
+        return 1;
+    Result3<Path3> path = makePath3(stock.frame(), {*plunge.value, *feed.value});
+    if (!path.hasValue())
+        return 1;
+    Cutter3 cutter;
+    cutter.radius = 3;
+    cutter.length = 20;
+    Result3<std::size_t> cut = cutStock(stock, *path.value, {true, true}, cutter);
+    std::printf("cutStock: %s, tolerance %.17g, worst %s\n", statusText(cut.status),
+                cut.tolerance.length, planarText(cut.totals.status));
+    for (const NestedReport& n : cut.nested)
+        std::printf("  slab %lld, operation %lld: %s\n", static_cast<long long>(n.slab),
+                    static_cast<long long>(n.operation), planarText(n.report.status));
+    return cut.hasValue() ? 0 : 1;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch13-failure
+\begin{lstlisting}[language=console]
+arc3: InvalidInput, an arc or helix of zero radius, value no
+sectionAt(5): Ok, value yes, contours 0
+cutStock: Ok, tolerance 1.4901161193847656e-08, worst Ok
+  slab -1, operation -1: Ok
+  slab -1, operation 0: Ok
+  slab 1, operation 0: Ok
+  slab -1, operation 1: Ok
+  slab 1, operation 1: Ok
+\end{lstlisting}
+
+The refused arc has no value. The empty section has a value, an empty region. The cut has five nested reports: the
+disc of the cutter (operation $-1$), the footprint and the subtraction of the plunge (operation 0), and the sweep and
+the subtraction of the feed (operation 1). Each subtraction has material on both sides in one interval only, the
+interval $[-5, 0)$ of the refinement $-20, -5, 0, \ldots$, which has the index 1. The other intervals are decided
+without a planar call, so they have no report. The planar status has no text function, so the program has its own.
+
+% =====================================================================================================================
+\section{The Tolerance Model}\label{sec:ch13-tolerance}
+
+Each 3D call uses one length tolerance $\tol$ for all of its work. The rule of the planar interface
+(section~\ref{sec:ch04-eps}) applies unchanged to a box of work. Let $M$ be half the diagonal of the box rounded up
+to a power of two, and $X$ the largest size of a coordinate of the box. Then the automatic tolerance and the
+smallest tolerance that the call honours are
+\begin{align}
+  \tol &= \max\bigl(M\,2^{-32},\ 32\operatorname{ulp}(X),\ 2^{-1018}\bigr), \label{eq:ch13-eps}\\
+  \tol_{\min} &= \max\bigl(M\,2^{-36},\ 32\operatorname{ulp}(X),\ 2^{-1022}\bigr). \label{eq:ch13-epsmin}
+\end{align}
+Both are powers of two. $M$ is decided exactly: near a power of two, the sum of the squared extents is compared with
+$2^{2k+2}$ in integers. For work up to 64~mm across near the origin, $\tol = 2^{-26} \approx \num{1.5e-8}$~mm.
+
+The term $32\operatorname{ulp}(X)$ is the floor of the doubles. A point computed with one final rounding per coordinate
+at the size $X$ errs by up to $\tfrac{\sqrt3}{2}\operatorname{ulp}(X)$, and by $\sqrt3\operatorname{ulp}(X)$ if
+the sum crosses into the next binade. That is inside $\tol/16$. A small feature far from the origin thus gets a
+tolerance that the doubles there can honour. Near the origin, $\tol$ does not depend on where the work is.
+
+\subsection{The box of work}\label{sec:ch13-box}
+
+\begin{description}
+  \item[A path or a primitive] The box of work is the 3D world box of the work, arc and helix extremes included,
+    together with its local box in the frame of the path. A frame far from the work, or work far from the origin
+    of its frame, makes $X$ large, and the small feature gets the tolerance of the large coordinates.
+  \item[A solid or a cut] The box of work is the XY box of the operands in the frame of the solid. Levels are exact
+    and never enter. For a Boolean, the operands are all regions of both solids. For \code{materialAbove}, they are
+    the regions of the selected slabs, and for \code{airAbove} those and the window. For \code{makeLayeredSolid}
+    and \code{extrude}, they are your regions. For \code{removePrism}, they are the regions of the stock and the
+    footprint. For \code{removal}, the box is the box of the move grown by the cutter radius. For \code{cutStock},
+    it is the box of the regions of the stock and of every cutting move (\code{bounds3}, arc extremes included),
+    grown by the cutter radius: one tolerance for the whole call.
+\end{description}
+
+A solid operation reports \code{tolerances3} of its XY box at $z = 0$. \code{sectionAt}, \code{sectionBelow} and
+\code{volume} do no planar work and report no tolerance (0). Figure~\ref{fig:ch13-boxes} shows the two kinds of box
+for the helix of listing~\ref{lst:ch13-tolerances} and for the slot of listing~\ref{lst:ch13-failure}.
+
+\begin{figure}[htbp]
+\centering
+% Left: the helix of listing 13.2 (and 15.1): radius 10 about z through the origin, from (10, 0, 0), three turns
+% counter-clockwise, rise -12; drawn at 0.12 cm per mm. Its world box (the frame is the world) is x and y in
+% [-10, 10] (the helix passes every angle), z in [-12, 0]: 20 x 20 x 12, half diagonal sqrt(10^2 + 10^2 + 6^2) =
+% 15.36, rounded up to M = 16, eps = 16 2^-32 = 2^-28.
+% Right: the slot of listing 13.3 in the plate of listing 13.1, drawn at 0.055 cm per mm. The XY box of the stock is
+% [0, 60] x [0, 40]; the plunge at (10, 20) and the feed to (50, 20) of a cutter of radius 3 have the grown boxes
+% [7, 13] x [17, 23] and [7, 53] x [17, 23], inside it. Half diagonal of [0, 60] x [0, 40]: sqrt(30^2 + 20^2) =
+% 36.06, rounded up to M = 64, eps = 2^-26. The levels -20, -5, 0 and the top of the cutter do not enter.
+\begin{tikzpicture}[x={(1cm,0)},y={(0.45cm,0.3cm)},z={(0,1cm)},
+    lbl/.style={font=\sffamily\scriptsize,text=muted},
+    nums/.style={font=\sffamily\scriptsize,text=navy,align=left}]
+  % ---- left: the helix and its 3D box
+  \begin{scope}[scale=0.12]
+    \draw[constr] (-10,-10,-12) -- (10,-10,-12) -- (10,10,-12) -- (-10,10,-12) -- cycle;
+    \draw[constr] (-10,-10,0) -- (10,-10,0) -- (10,10,0) -- (-10,10,0) -- cycle;
+    \foreach \x/\y in {-10/-10,10/-10,10/10,-10/10}{ \draw[constr] (\x,\y,-12) -- (\x,\y,0); }
+    \draw[openpath] plot[domain=0:1080,samples=220,smooth,variable=\t]
+      ({10*cos(\t)},{10*sin(\t)},{-12*\t/1080});
+    \node[vtx,fill=openline] at (10,0,0) {};
+    \node[vtx,fill=brand] at (0,0,-6) {};
+    \draw[brand,line width=0.9pt,-{Stealth[length=1.6mm]}] (0,0,-6) -- (10,10,0);
+    \node[nums,anchor=west] at (11,10,1.5) {$h = 15.36$\\$M = 16$, $\tol = 2^{-28}$};
+    \node[lbl,anchor=north] at (0,-10,-13.5) {helix: 3D world box $20 \times 20 \times 12$};
+  \end{scope}
+  % ---- right: the slot in the plate; only the XY boxes count
+  \begin{scope}[shift={(5.6,-1.1)},scale=0.07]
+    \draw[draw=rule,fill=soft] (0,0,-20) -- (60,0,-20) -- (60,0,0) -- (0,0,0) -- cycle;
+    \draw[draw=rule,fill=soft] (60,0,-20) -- (60,40,-20) -- (60,40,0) -- (60,0,0) -- cycle;
+    \draw[draw=offsetline,fill=regionfill,line width=1.1pt] (0,0,0) -- (60,0,0) -- (60,40,0) -- (0,40,0) -- cycle;
+    \draw[openpath,dashed,line width=0.7pt] (7,17,0) -- (53,17,0) -- (53,23,0) -- (7,23,0) -- cycle;
+    \draw[openpath] (10,20,8) -- (10,20,0);
+    \draw[openpath] (10,20,0) -- (50,20,0);
+    \node[vtx,fill=brand] at (30,20,0) {};
+    \draw[brand,line width=0.9pt,-{Stealth[length=1.6mm]}] (30,20,0) -- (60,40,0);
+    \node[nums,anchor=west] at (62,40,1) {$h = 36.06$\\$M = 64$, $\tol = 2^{-26}$};
+    \node[lbl,anchor=east] at (-1,0,0) {$z = 0$};
+    \node[lbl,anchor=east] at (-1,0,-20) {$z = -20$};
+    \node[lbl,anchor=north west] at (0,0,-21) {levels: not used};
+    \node[lbl,anchor=north] at (30,0,-27) {cut: XY box of the stock and the grown moves};
+  \end{scope}
+\end{tikzpicture}
+\caption{The box of work. Left: the helix of listing~\ref{lst:ch13-tolerances} (amber) and its 3D world box (dashed);
+  the frame is the world, so the local box is the same. The navy arrow is the half diagonal $h$ from the centre of
+  the box to a corner; it rounds up to $M = 16$. Right: the slot of listing~\ref{lst:ch13-failure} in the plate of
+  listing~\ref{lst:ch13-first}, with its levels drawn schematically (the listing plunges from 5 to $-5$ and feeds
+  at $-5$). For a cut only XY boxes count: the teal outline is the XY box of the stock, and the
+  dashed amber outline is the box of the cutting moves (amber) grown by the cutter radius 3. The grey faces stand for
+  the levels, which do not enter the tolerance. The navy arrow is the half diagonal of the XY box; it rounds up to
+  $M = 64$.}
+\label{fig:ch13-boxes}
+\src{\file{include/camclip/geometry3.h}, \file{include/camclip/sweep3.h}; listings~\ref{lst:ch13-tolerances}
+  and~\ref{lst:ch13-failure}}
+\end{figure}
+
+\subsection{The angular and the parameter tolerance}
+
+The angular tolerance, in radians, is
+\[
+  \tol_A = \min\bigl(e / M,\ 2^{-16}\bigr),
+\]
+where $e$ is $M\,2^{-32}$ (automatic) or $\max(\text{your }\code{eps},\ M\,2^{-36})$. It is $2^{-32}$ at the automatic
+tolerance and at least $2^{-36}$. The term $32\operatorname{ulp}(X)$ does not enter: an angular decision does not
+loosen because the work is far from the origin. An angle error of $\tol_A$ about a pivot inside the box moves a point
+of the box by at most $2\tol$. Only three decisions use $\tol_A$: the recovery of a planar path from a frame, the
+check of three caller axes, and the check of a caller matrix. Frames and matrices have no box of work, so their
+checks use $2^{-32}$. Every exact predicate decides parallelism exactly instead.
+
+For a segment of length $L$, the parameter tolerance $\tol_T$ is $\tol / L$ rounded down to a power of two. Lines,
+arcs and helices have constant speed, so a parameter error of $\tol_T$ is a position error of at most $\tol$. A
+segment inside a box of work is shorter than $2^{17} M$, so $\tol_T \ge 2^{-49}$: the doubles resolve a parameter in
+$[0, 1]$ 16 times finer than $\tol_T$. A call that involves no segment reports the parameter tolerance 0.
+
+\subsection{Your own tolerance}
+
+Set \code{Options3::eps} to use a tolerance of your own. The value 0 means automatic. A value in $[2^{-250},
+2^{250}]$ is honoured down to $\tol_{\min}$ of the box of work: a smaller value is raised to $\tol_{\min}$. A value
+outside that range is \code{InvalidInput}. The angular and the parameter tolerances follow from the length tolerance
+that the call uses.
+
+Every planar operation inside one 3D call gets \code{Options::eps} $= \tol$ of that call. Thus all slabs of one
+operation share one tolerance. This tolerance is at least the planar \code{minTolerance} of each planar input,
+because the box of the input lies inside the box of work. A nested 3D operation gets the same value as
+\code{Options3::eps}: the segments of \code{intersect(path, plane)} and the subtractions of \code{cutStock} are
+examples. A sweep or a subtraction whose own box reaches a larger $32\operatorname{ulp}(X)$ uses that larger value,
+and \code{removal} and \code{cutStock} then report the largest length tolerance that their operations used. The
+reported tolerance is never less than the \code{eps} of a nested report.
+
+\begin{note}
+A caller tolerance of the planar interface and of \code{Options3} is at least $2^{-250}$. The automatic $M\,2^{-32}$
+is below that for a box whose half diagonal is under $2^{-218}$. Such a tolerance goes to each nested operation as 0
+(automatic). The nested operation then applies the same rule to its own box, which lies inside the box of work, so
+its tolerance is at most $\tol$. The call reports the largest tolerance that a nested operation used. Checks V10.5,
+V18.3 and V20.5 measure this end of the domain, at scales $2^{-250}$ to $2^{-196}$.
+\end{note}
+
+\subsection{The tolerance functions}\label{sec:ch13-tolfunctions}
+
+% listing: header camclip/geometry3.h
+\begin{lstlisting}
+//   tolerance3(box)    = max(M 2^-32, 32 ulp(X), 2^-1018)
+//   minTolerance3(box) = max(M 2^-36, 32 ulp(X), 2^-1022)
+//
+// both powers of two. A box without an extent (an empty box, a box of one point) gives Ok with
+// 0. InvalidInput, with no value, for a box with a coordinate that is not finite (NonFinite) or
+// beyond 2^250 (OutsideDomain), an empty box included, and for a box whose half diagonal is
+// outside [2^-250, 2^250] (OutsideDomain).
+// tolerances3 gives the effective tolerances for a caller's Options3: length eps (automatic,
+// or the caller's honoured down to minTolerance3), angle min(e / M, 2^-16) with e = M 2^-32
+// (automatic) or max(caller eps, M 2^-36), parameter 0. The box is checked as above, and an eps
+// outside the domain is InvalidInput. A box without an extent gives Ok with the length the
+// caller's eps (0 when automatic) and the angle and parameter 0.
+Result3<double> tolerance3(const Box3& box);
+Result3<double> minTolerance3(const Box3& box);
+Result3<Tolerance3> tolerances3(const Box3& box, const Options3& opt = Options3());
+\end{lstlisting}
+
+\code{Tolerance3} holds the length (in your units), the angle (radians) and the parameter (dimensionless) that a
+call used. Call \code{tolerances3} to know the tolerance of a call before you make it. For a solid or a cut, give the
+XY box at $z = 0$.
+
+Listing~\ref{lst:ch13-tolerances} gives the tolerances of the box of the plate of listing~\ref{lst:ch13-first}, with
+and without a tolerance of your own, and the tolerances that \code{length} reports for the helix of
+chapter~\ref{ch:3d-paths}.
+
+\begin{lstlisting}[caption={The tolerances of a box of work},label={lst:ch13-tolerances}]
+#include <camclip/camclip3d.h>
+#include <cstdio>
+using namespace camclip;
+
+int main()
+{
+    // The box of work of the plate of listing 13.1: 60 x 40 x 20.
+    const Box3 plate{0, 0, -20, 60, 40, 0};
+    Options3 own;
+    own.eps = 1e-6;
+    Result3<Tolerance3> automatic = tolerances3(plate);
+    Result3<Tolerance3> chosen = tolerances3(plate, own);
+    Result3<double> smallest = minTolerance3(plate);
+    if (!automatic.hasValue() || !chosen.hasValue() || !smallest.hasValue())
+        return 1;
+    const Tolerance3& a = *automatic.value;
+    std::printf("plate, automatic: length %.17g, angle %.17g, parameter %g\n", a.length,
+                a.angle, a.parameter);
+    std::printf("plate, smallest eps honoured: %.17g\n", *smallest.value);
+    std::printf("plate, eps 1e-6: length %g, angle %g\n", chosen.value->length,
+                chosen.value->angle);
+
+    // The helix of listing 15.1: radius 10 about z, three turns, 12 down.
+    Result3<Segment3> helix = arc3(Point3{10, 0, 0}, Point3{10, 0, -12}, Point3{0, 0, 0},
+                                   false, 3);
+    if (!helix.hasValue())
+        return 1;
+    Result3<double> L = length(*helix.value);
+    if (!L.hasValue())
+        return 1;
+    const Tolerance3& h = L.tolerance;
+    std::printf("helix: length %.10g\n", *L.value);
+    std::printf("helix: length %.17g, angle %.17g, parameter %.17g\n", h.length, h.angle,
+                h.parameter);
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output lst:ch13-tolerances
+\begin{lstlisting}[language=console]
+plate, automatic: length 1.4901161193847656e-08, angle 2.3283064365386963e-10, parameter 0
+plate, smallest eps honoured: 9.3132257461547852e-10
+plate, eps 1e-6: length 1e-06, angle 1.5625e-08
+helix: length 188.8771448
+helix: length 3.7252902984619141e-09, angle 2.3283064365386963e-10, parameter 1.4551915228366852e-11
+\end{lstlisting}
+
+The half diagonal of the plate's 3D box is $\sqrt{30^2 + 20^2 + 10^2} = 37.42$, so $M = 64$: the length is $2^{-26}$,
+the angle $2^{-32}$, and the smallest honoured tolerance $64 \cdot 2^{-36} = 2^{-30}$. Your $10^{-6}$ is above
+$2^{-30}$, so the call uses it, and the angle is $10^{-6}/64 = \num{1.5625e-8}$. The box of the helix is $20 \times 20
+\times 12$, with the half diagonal $15.36$ and $M = 16$: the length is $2^{-28}$. Its length $L = \sqrt{(60\pi)^2 +
+12^2} = 188.877$ gives $\tol/L = \num{1.97e-11}$, which rounds down to $\tol_T = 2^{-36}$. All tolerances are powers of
+two or exact quotients, so the program can print them in full. The length of the helix uses \code{std::hypot}, so the
+program prints it with 10 digits.
+
+\subsection{What the tolerances guarantee}
+
+\begin{itemize}
+  \item V5.7: \code{tolerance3} and \code{minTolerance3} are the rule with the exact $M$; \code{tolerances3} gives
+    the length, the angle (automatic and with your \code{eps}) and the parameter 0; boxes at a power of two are
+    decided exactly; a box without an extent is \code{Ok} with 0; a box with a NaN or an infinity, a coordinate
+    beyond $2^{250}$, a half diagonal outside $[2^{-250}, 2^{250}]$, and an \code{eps} outside the domain are refused
+    with no value. Check V5.7 of \tname{t_geometry3}, boxes $2^{-240}$ to $2^{248}$: 0 wrong.
+  \item V5.8: each primitive of \file{geometry3.h} reports the length rule for the box of the points that it reads
+    and writes, in every coordinate system involved (0 for a single point); the angle $2^{-32}$ where a unit vector,
+    a frame or a matrix is involved, and 0 for the exact decisions and \code{bounds3}; the parameter 0. Check V5.8,
+    every entry point at scales $2^{-40}$ to $2^{40}$: 0 wrong.
+\end{itemize}
+
+\subsection{Limits}
+
+\begin{itemize}
+  \item One tolerance per call. One large cutter, or one move or stock far from the origin, coarsens every footprint
+    of the call, within the bounds of V21 and V22 against that tolerance. To cut small features beside large ones,
+    read \code{tolerance.length}, or cut them in a separate call.
+  \item A cutter of radius at most $2\tol$ is accepted with \code{CutterBelowTolerance}: its footprint can be empty
+    (chapter~\ref{ch:3d-cuts}).
+  \item Work far from the origin of its frame gets the tolerance of the large coordinates. That loosens $\tol_T$, the
+    brackets of an oblique helix, the joint test of \code{join} and the smallest deviation of \code{tessellate} for
+    that work. The stated bounds still hold.
+\end{itemize}
+
+% =====================================================================================================================
+\section{The 3D Domain}\label{sec:ch13-domain}
+
+Every guarantee holds inside the 3D domain. A call refuses input outside it with \code{InvalidInput} and no value,
+never with an empty value.
+
+\begin{itemize}
+  \item Every stored coordinate is finite with $\abs{x} \le 2^{250}$: points, the local data of segments, the
+    centres of whole turns, the origins of frames, levels, and the translation of a transform. \code{NonFinite} or
+    \code{OutsideDomain}.
+  \item Work with an extent (a path, a solid) has a box of work whose half diagonal is in $[2^{-250}, 2^{250}]$
+    (\code{OutsideDomain}).
+  \item A direction (a normal, an axis, a hint) is finite and not zero (\code{ZeroVector}). It can have any finite
+    size, subnormal components included: it is scaled by a power of two before any product.
+  \item A bulge is finite. A turn count is in $[0, 2^{14})$ (\code{TooManyTurns}).
+  \item A cutter radius and a cutting length are finite and positive, at most $2^{250}$. There is no lower bound: a
+    radius below the tolerance is accepted and flagged. The work grown by the radius, and every computed top level,
+    stays inside the domain.
+  \item Every planar input that a 3D call forms is inside the planar domain (section~\ref{sec:ch04-domain}):
+    \code{PlanarDomain} otherwise, for example for a slab region reduced below the planar floor of $2^{-250}$ by
+    earlier cuts.
+  \item Your tolerance is 0 or in $[2^{-250}, 2^{250}]$. A parameter is in $[0, 1]$. A deviation for
+    \code{tessellate} is in $[\tol, 2^{250}]$.
+  \item A result that would leave the domain is refused with \code{OutsideDomain}. It is never rounded into the
+    domain. Examples are a composed translation or an applied point beyond $2^{250}$, and \code{toLocal} of a frame
+    at $(2^{250}, 2^{250}, 2^{250})$ whose $x$ axis is $(1,1,0)/\sqrt2$.
+\end{itemize}
+
+Inside the domain nothing overflows: a segment is at most $2^{267}$ long, and an area times a level is at most
+$2^{752}$. Exact decisions end, where they must, in exact integers. Subnormal coordinates are accepted; a bound that
+involves products of small values carries an absolute term in $2^{-1074}$ (chapter~\ref{ch:3d-frames}).
+
+% =====================================================================================================================
+\section{Exact Decisions and Stated Bounds}\label{sec:ch13-exact}
+
+The 3D geometry decides structure exactly and computes coordinates within stated bounds.
+Table~\ref{tab:ch13-exact} gives the two lists. An exact decision is the sign of a polynomial in the stored doubles,
+evaluated in stages like the planar exact kernel; the answer never depends on the stage. An exact decision never
+uses a rounded unit vector.
+
+{\small
+\begin{longtable}{@{}P{9.4cm}P{4.6cm}@{}}
+\caption{Exact decisions and values with a stated bound}\label{tab:ch13-exact}\\
+\toprule
+\textbf{Decision or value} & \textbf{Guarantee} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Decision or value} & \textbf{Guarantee} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\multicolumn{2}{@{}l}{\textit{Exact}} \\
+The side of a point against a plane of caller doubles; zero vectors; parallel, anti-parallel and coincident
+  planes; collinear frame axes; handedness; a line parallel to a plane & V3 \\
+A line, an arc, and a helix against a plane perpendicular or parallel to its axis, in the local coordinates of
+  the path: classification and count; the signs at the ends of an oblique helix & V10, V12 \\
+Canonical forms, zero length, turn counts, path continuity, constant tip level, the axis of an arc being $z$, a
+  cutter axis being $+z$, frame equality & V6, V20 \\
+The turn counts of split and joined pieces, so that \code{join(split(s))} is \code{s} & V8 \\
+Level order, slab membership, the selection of \code{sectionAt}, \code{sectionBelow} and \code{materialAbove}, the
+  common refinement of levels, the equality of regions, the algebraic Boolean cases & V15, V16, V18 \\
+The top of a cut (an exact sum rounded upward); a cutter radius against twice the reported tolerance & V20.7 \\
+The axial coordinate of a split at a level & V8 \\
+Planar decisions inside each slab & G3, G10 \\
+\multicolumn{2}{@{}l}{\textit{With a stated bound}} \\
+Every computed coordinate: lift, projection, composition, evaluation, split points, bounds, contact points and
+  parameters & V1, V2, V6, V8, V9, V11 \\
+Lengths and the arc-length lookup; volumes; areas & V7, V17, G11, V21 \\
+A plane given in another frame than the path: transformed with the error of V2, then classified exactly & V2,
+  V10 \\
+The three-axis frame check, the matrix check and planar recovery: parallel within $\tol_A$ & V13, V2.5 \\
+The joint test of \code{join}: within $\tol + 8E$ across the pitch, which every split meets & V8 \\
+An oblique helix against a plane: roots bracketed to $\tol_T/4$; otherwise \code{NumericFailure} with the
+  interval, never a guess & V12 \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md} section~6}
+
+% =====================================================================================================================
+\section{Failure Handling}\label{sec:ch13-failures}
+
+Table~\ref{tab:ch13-failures} gives the usual failures and what your program does for each. Each failure leaves the
+operands unchanged, a stock bit for bit, and carries no value.
+
+{\small
+\begin{longtable}{@{}P{4.4cm}P{4.4cm}P{5.2cm}@{}}
+\caption{Failures and what your program does}\label{tab:ch13-failures}\\
+\toprule
+\textbf{Call} & \textbf{Result} & \textbf{What your program does} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Call} & \textbf{Result} & \textbf{What your program does} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{arc3} with the centre at the start (V6.4) & \code{InvalidInput}, \code{ZeroRadius} & Correct the centre
+  words of the move \\
+\code{arc3} with $2^{14}$ or more turns & \code{InvalidInput}, \code{TooManyTurns} & Split the move into segments
+  of fewer turns \\
+\code{makePath3} with a gap after segment $i - 1$ & \code{InvalidInput}, \code{Discontinuous}, \code{segment} $= i$
+  & Start each segment at the end of the one before, bit for bit; add a link of your own where you want one \\
+\code{intersect} of an oblique helix where a contact cannot be decided (V12) & \code{NumericFailure},
+  \code{UnresolvedContact}, the interval in \code{tLow}, \code{tHigh} & Treat the interval as a possible contact \\
+\code{join} of two segments that are not pieces of one & \code{InvalidInput}, \code{NotJoinable} & Keep the two
+  segments \\
+\code{planarPath} of a path off the plane & \code{Unsupported}, \code{NotCoplanar} & Give the frame and the level
+  of the path \\
+\code{makeLayeredSolid} with overlapping slabs (V15.2) & \code{InvalidInput}, \code{NotSorted}, \code{slab} the
+  caller's index & Sort the slabs, and remove the overlap \\
+A Boolean or \code{cutStock} of operands in different frames (V20.4) & \code{InvalidInput}, \code{FrameMismatch} &
+  Build the path, or the other solid, in the frame of the stock \\
+\code{cutStock} with a cutting plunge at index 0 and a descending helix flagged as cutting at index 1 (V25.4) &
+  \code{Unsupported}, \code{NotConstantLevel}, \code{segment} 1, \code{operation} 1; the plunge removes nothing
+  either (one transaction) & Remove the helix with an inner bound of your own through \code{removePrism}, or do not
+  flag it \\
+\code{cutStock} with a ball-end or a tilted cutter (V20.1) & \code{Unsupported}, \code{UnsupportedProfile} or
+  \code{TiltedAxis} & Use a flat end along $+z$, or a footprint of your own with \code{removePrism} \\
+\code{cutStock} whose move $i$ reaches beyond $2^{250}$ with its top or its grown box (V20.4) &
+  \code{InvalidInput}, \code{OutsideDomain}, \code{segment} $= i$ & Keep the work inside the domain \\
+A planar input outside the planar domain in interval $k$ & \code{InvalidInput}, \code{PlanarDomain},
+  \code{slab} $= k$ & Keep the work inside the planar domain; for very small work, scale it by a power of two \\
+A planar \code{Fallback} in the footprint or the subtraction of move $i$ (V23.1, injected) &
+  \code{NumericFailure}, \code{NestedFallback}, \code{operation} $= i$, the report in \code{nested} & Report a
+  defect with the input \\
+A cap of \code{Limits3} exceeded by the stock after move $i$ (V23.2) & \code{ResourceLimit}, \code{operation} $= i$
+  & Raise the cap, or split the batch \\
+\code{removal} or \code{cutStock} with a cutter of radius $\le 2\tol$ (V20.7) & \code{Ok} with
+  \code{CutterBelowTolerance} & Read \code{tolerance.length}; cut the small features in a separate call \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md} section~3.1, \file{examples/stock3d/stock3d.cpp}}
+
+A move that you do not flag removes nothing wherever it goes. A flagged move above the stock removes nothing, because
+nothing is there (V25.4). The replay of a program and its refusals are in chapter~\ref{ch:3d-cuts}.
+
+% =====================================================================================================================
+\section{Determinism and Threads}\label{sec:ch13-threads}
+
+\begin{itemize}
+  \item The 3D geometry has no mutable global state. Working memory can be thread-local, as in the planar library.
+  \item Every function is re-entrant. You can call it from several threads at once on shared \code{const} inputs.
+  \item The same input gives the same output bit for bit on the same build. The build uses
+    \code{-ffp-contract=off}, no \code{-ffast-math}, and SSE2 doubles on x86-64. Warnings are errors on GCC, Clang
+    and MSVC.
+  \item Results can differ between platforms in the last bits where they depend on \code{std::sin},
+    \code{std::cos}, \code{std::tan}, \code{std::atan}, \code{std::atan2}, \code{std::acos} or \code{std::hypot}:
+    helix lengths, contact points, the areas of arcs and of removal footprints. Every bound holds on every platform
+    under the library assumptions below.
+  \item No function throws an exception, except \code{std::bad\_alloc}. The operations that change a solid survive
+    it: the solid is unchanged bit for bit (rule 6).
+\end{itemize}
+
+The bounds that involve transcendental functions rest on three assumptions about the library of the platform. Check
+V6.0 of \tname{t_path3} measures each one on every platform and prints its worst case:
+
+\begin{description}
+  \item[A1] \code{std::sin} and \code{std::cos} err by at most $2u$ absolutely for $\abs{x} \le 8\pi$, and by at
+    most $2u$ relatively for $\abs{x} \le 2$.
+  \item[A2] \code{std::atan}, \code{std::atan2}, \code{std::acos} and \code{std::hypot} err by at most 2~ulp of
+    their result.
+  \item[A3] \code{std::tan} errs by at most 4~ulp of its result on $[0, \pi/2)$. The macOS library exceeds 2~ulp
+    there. The bulge of a recovered planar arc is its only use.
+\end{description}
+
+\code{std::sqrt} and the four operations are correctly rounded. On the Microsoft runtime, whose library documents
+no accuracy, A1 to A3 rest on the measurement alone.
+
+Check V5.2 of \tname{t_geometry3} calls each function twice and compares the bits: 0 differing. Check V5.6 runs
+eight threads at once, five repetitions each, on a workload that includes decisions that only the exact integer
+stage makes: 0 differing bits. Check V26 of \tname{t_layered} does the same for the Booleans, volumes and
+\code{materialAbove}. Chapter~\ref{ch:3d-guarantees} gives the platforms.
+
+% =====================================================================================================================
+\section{How Part IV Is Arranged}\label{sec:ch13-partiv}
+
+\begin{description}
+  \item[Chapter~\ref{ch:3d-frames}] Points, vectors, boxes and planes; frames, lift and project; rigid transforms; the
+    exact predicates (\file{geometry3.h}, V1 to V5).
+  \item[Chapter~\ref{ch:3d-paths}] Lines, arcs and helices; paths; split, trim, join; contacts with a plane; planar
+    paths in a frame; tessellation (\file{path3.h}, V6 to V14).
+  \item[Chapter~\ref{ch:3d-solids}] Slabs and the half-open rule; sections, the material above a level, volume, the
+    Booleans and the strong guarantee (\file{layered\_solid.h}, V15 to V19, V26, V27).
+  \item[Chapter~\ref{ch:3d-cuts}] The tool-free \code{removePrism}; the flat-ended cutter, removal volumes and
+    \code{cutStock}; the replay of a program; the release fixtures (\file{sweep3.h}, V20 to V25).
+  \item[Chapter~\ref{ch:3d-guarantees}] The guarantee table V1 to V28, the platforms, what is not verified, what is
+    not supported, and the speed.
+\end{description}
+
+Read this chapter first. To lift planar work onto a face or to transform it, read chapter~\ref{ch:3d-frames}. To hold
+the moves of a program, read chapter~\ref{ch:3d-paths}. To model stock, read chapter~\ref{ch:3d-solids}, then
+chapter~\ref{ch:3d-cuts}. Use chapter~\ref{ch:3d-guarantees} as the reference for bounds and limits.
+
+% =====================================================================================================================
+\section{Summary}\label{sec:ch13-summary}
+
+Every 3D call that can refuse returns a \code{Result3}: a value only with \code{Ok} or \code{Repaired}, a reason for
+every refusal, the tolerances that the call used, the failing indices, and every planar report. A valid empty answer
+is \code{Ok}; an invalid request has no value. A nested fallback is never used. A failed change leaves the solid
+unchanged bit for bit. Each call uses one tolerance from its box of work, and levels never enter it.
+Table~\ref{tab:ch13-guarantees} gives the guarantees of this chapter. Each is exact, and each check found 0 wrong on
+every platform of chapter~\ref{ch:3d-guarantees}.
+
+{\small
+\begin{longtable}{@{}P{1.2cm}P{9.0cm}P{3.8cm}@{}}
+\caption{Guarantees of this chapter}\label{tab:ch13-guarantees}\\
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+V5.1 & An invalid request and a valid empty result differ; every entry point of \file{geometry3.h} refuses NaN,
+  infinities, coordinates beyond $2^{250}$ and results that would leave the domain; a default \code{Result3} holds
+  no value & Exact; 0 wrong statuses \\
+V5.2 & The same calls twice give the same bits & Exact; 0 differing bits \\
+V5.3 & Nested reports: each kept with its slab and operation, the counters summed, the maxima taken,
+  \code{Repaired} carried, \code{Fallback} refused before use, the first failure kept & Exact; 0 wrong \\
+V5.4 & The planar domain is checked first (\code{PlanarDomain}); a nested \code{InvalidInput} after the check is
+  \code{NestedInvalidInput} & Exact; 0 wrong \\
+V5.5 & Scaling by $2^k$, $k \in \{-300, -37, 1, 13, 200\}$: lengths scale exactly; axes, rotations and sides do not
+  change & Exact; 0 inexact outputs \\
+V5.6 & Eight threads at once give the results of one, bit for bit & Exact; 0 differing bits \\
+V5.7 & The tolerance functions follow the rule with the exact $M$; invalid boxes and tolerances are refused &
+  Exact; 0 wrong \\
+V5.8 & Each primitive reports the tolerances of section~\ref{sec:ch13-tolfunctions} & Exact; 0 wrong \\
+V27 & For \file{layered\_solid.h}: invalid levels, \code{low} $\ge$ \code{high}, unusable regions, a caller
+  \code{eps} outside the domain and operands in different frames are refused with no value; an empty region
+  extruded, a section in a gap or above the top, \code{materialAbove} at the top, the intersection of disjoint
+  solids and the volume of the empty solid are \code{Ok} & Exact; 0 wrong \\
+\end{longtable}
+}
+\src{\file{docs/geometry3d.md} sections~5.1, 5.3 and 5.7; \file{tests/unit/t\_geometry3.cpp},
+  \file{tests/unit/t\_layered.cpp}}
+
+The listings of this chapter are compiled and run by \tname{t_manual3d_overview}, which compares their printed
+output with this chapter. Chapter~\ref{ch:3d-frames} starts the detail with frames and transforms.
+Chapter~\ref{ch:3d-guarantees} gives the whole table of V1 to V28 with the measured worst cases.

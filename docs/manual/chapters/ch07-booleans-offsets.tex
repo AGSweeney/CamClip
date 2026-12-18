@@ -1,0 +1,1793 @@
+\chapter{Booleans, Offsets, and Sweeps}\label{ch:booleans}
+
+This chapter gives the operations that make a new region: \code{makeRegion} and the booleans
+(sections~\ref{sec:ch07-makeregion} and~\ref{sec:ch07-booleans}), offsets of regions (section~\ref{sec:ch07-offset})
+with round, miter and square joins (section~\ref{sec:ch07-joins}), offsets of open paths
+(section~\ref{sec:ch07-openoffset}), sweeps of a tool shape along a path (section~\ref{sec:ch07-sweep}), and the
+polyline fit and simplification that prepare input and output (section~\ref{sec:ch07-polyline}). All of these
+operations use the arrangement of chapter~\ref{ch:arrangement}. Each section ends with the limits of its operation;
+section~\ref{sec:ch01-open} collects them.
+
+The signatures are those of the public headers \file{boolean.h}, \file{offset.h}, \file{openoffset.h},
+\file{sweep.h}, \file{polyline.h}, and \file{options.h}. Table~\ref{tab:ch07-ops}
+gives the operations of each header.
+
+\begin{table}[htbp]
+\caption{The operations of this chapter}\label{tab:ch07-ops}
+\begin{tabularx}{\linewidth}{@{}P{3.2cm}L@{}}
+\toprule
+\textbf{Header} & \textbf{Functions} \\
+\midrule
+\file{boolean.h} & \code{makeRegion} (both forms); \code{boolean}, \code{unite}, \code{intersect}, \code{subtract},
+  \code{exclusiveOr}, \code{intersectionArea}, \code{overlaps}; the fast path for region operands. \\
+\file{offset.h} & \code{offset} with round, miter and square joins, \code{offsetRings}, \code{sourceCoverage},
+  \code{isThickerThan}, \code{erodedArea}. \\
+\file{openoffset.h} & \code{offsetOpen}, bands, \code{offsetSide}. \\
+\file{sweep.h} & \code{sweep}, with the circle shortcut. \\
+\file{polyline.h} & \code{fitArcs}, \code{simplify} (paths and regions), \code{tidy}. \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip}.}
+\end{table}
+
+\section{What All the Region Operations Share}\label{sec:ch07-common}
+
+Each operation of this chapter has the same form. It takes its operands, then \code{const Options\&}, then an
+optional \code{Report*}. It returns a \code{Region}, a set of paths, or a number. The rules that follow apply to all
+of them.
+
+\begin{itemize}
+  \item \textbf{No arc tolerance and no precision.} An operation takes no chord tolerance and no decimal precision.
+    Arcs stay arcs from the input to the output. The only tolerance is $\tol$ of chapter~\ref{ch:tolerance}. It is
+    automatic, or you set it with \code{Options::eps}.
+  \item \textbf{The status travels with the result.} The returned \code{Region} stores the status and the $\tol$ of
+    the operation that made it. Read them with \code{Region::status()} and \code{Region::tolerance()}. You do not
+    have to pass a \code{Report} to keep the status.
+  \item \textbf{Safe fallback.} If the internal checks fail on all four attempts, the operation returns a documented
+    safe result with \code{Status::Fallback}. Table~\ref{tab:ch07-fallback} gives the safe result of each
+    operation.
+  \item \textbf{Normalized output.} A result region obeys the invariants of chapter~\ref{ch:data}: simple loops,
+    outer loops counterclockwise, holes clockwise, no loop with $\abs{\area} \le \tol\cdot\text{length}$, and a
+    fixed order and start vertex.
+  \item \textbf{Tags.} Each output segment carries the \code{Tag} of the input segment that it comes from. The
+    operation sets \code{Tag::kind} to tell how the segment was made (table~\ref{tab:ch07-segkind}).
+\end{itemize}
+
+\begin{table}[htbp]
+\caption{The kinds of output segment (\code{SegKind}) that the operations of this chapter make}\label{tab:ch07-segkind}
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}P{3.4cm}L@{}}
+\toprule
+\textbf{Kind} & \textbf{Made by} & \textbf{Meaning} \\
+\midrule
+\code{Source} & booleans, \code{makeRegion} & A piece of an input segment. \\
+\code{Offset} & \code{offset}, \code{offsetOpen}, \code{offsetSide} & The offset of the tagged segment. \\
+\code{Join} & the same & A round join about the end vertex of the tagged segment. \\
+\code{Cap} & \code{offsetOpen} & A round end of an open path. \\
+\code{SweepShape} & \code{sweep} & A translated copy of the tagged shape segment. \\
+\code{SweepPath} & \code{sweep} & A translated copy of the tagged path segment. \\
+\code{SweepEnvelope} & \code{sweep} & An envelope arc that belongs to the tagged path segment. \\
+\code{Generated} & miter and square corners, fallbacks & A segment with no single source. \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/types.h}
+\end{table}
+
+\begin{table}[htbp]
+\caption{The safe result of each operation after the fourth failed attempt (\code{Status::Fallback})}\label{tab:ch07-fallback}
+\begin{tabularx}{\linewidth}{@{}P{4.4cm}P{4.2cm}L@{}}
+\toprule
+\textbf{Operation} & \textbf{Safe result} & \textbf{Why it is safe if you do not read the status} \\
+\midrule
+\code{boolean} on regions, \code{unite}, \code{subtract}, \code{intersect}, \code{exclusiveOr} & The first operand,
+  unchanged & A stock that a cut did not reduce keeps its material. \\
+\code{unite} of a list & The union of the leading regions that could be united pairwise, in order & Nothing that is
+  already merged is lost. \\
+\code{makeRegion}, \code{boolean} on loose paths & Empty & An empty material region makes no tool path. \\
+\code{offset} (shrink), \code{offsetRings}, \code{offsetSide} & Empty; for \code{offsetSide}, no pieces and all
+  segments in \code{dropped} & No path is cut. The material stays, and you can see it. \\
+\code{offset} (grow), \code{offsetOpen} & The bounding box of the source grown by $\offd$ with round corners,
+  tagged \code{Generated} & A superset of the true result. As a keep-out it forbids more; as a tool path it stays
+  farther away. \\
+\code{sweep} & The bounding box of the path grown by the radius of the shape about its origin plus $4\tol$, with
+  round corners, tagged \code{Generated} & A superset of the swept area. \\
+\code{intersectionArea}, \code{overlaps} & The smaller of the two operand areas; \code{true} & It reports a
+  collision; it does not hide one. \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/options.h; section~\ref{sec:ch09-driver}}
+\end{table}
+
+\begin{caution}
+A result with \code{Status::Fallback} holds only the guarantees G1, G2, and G12 (closed loops, consistent arc ends,
+no sliver loops). It does not hold the distance and membership guarantees. If your program must not use a fallback
+result, test \code{region.status()} after each call.
+\end{caution}
+
+% =====================================================================================================================
+\section{Regions from Loose Loops: \texttt{makeRegion}}\label{sec:ch07-makeregion}
+
+Only the library makes a non-empty \code{Region}. Your program gives closed paths to \code{makeRegion}, and the
+function returns a region that obeys all invariants. The paths can have any orientation. They can cross themselves
+and each other, overlap, and touch. A fill rule tells which points are inside. A path that is not marked closed is
+used as a closed path. \code{makeRegion} is in \file{src/boolean/boolean.cpp}; section~\ref{sec:ch07-mr-limits}
+gives its limits.
+
+\begin{lstlisting}
+Region makeRegion(const Paths& closedPaths, FillRule rule = FillRule::NonZero,
+                  const Options& opt = Options(), Report* report = nullptr);
+Region makeRegion(const Path& closedPath, FillRule rule = FillRule::NonZero,
+                  const Options& opt = Options(), Report* report = nullptr);
+\end{lstlisting}
+
+\subsection{Winding Numbers and Fill Rules}\label{sec:ch07-fillrules}
+
+Each closed path adds $+1$ to the winding number $\wind$ of the points that it goes around counterclockwise, and
+$-1$ to the points that it goes around clockwise. The arrangement gives each face one winding number
+(figure~\ref{fig:ch07-winding}). The fill rule maps the winding number of a face to inside or outside
+(table~\ref{tab:ch07-fillrules}).
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.15,font=\sffamily\small,every node/.append style={font=\footnotesize}]
+  % (a) two counterclockwise squares
+  \begin{scope}
+    \fill[regionfill] (0,0) rectangle (2,2);
+    \fill[regionfill] (1,1) rectangle (3,3);
+    \fill[steel!30] (1,1) rectangle (2,2);
+    \draw[boundary,dirmark=0.13] (0,0) -- (2,0) -- (2,2) -- (0,2) -- cycle;
+    \draw[boundary,dirmark=0.13] (1,1) -- (3,1) -- (3,3) -- (1,3) -- cycle;
+    \node at (0.5,0.5) {$w=1$};
+    \node at (1.5,1.5) {$w=2$};
+    \node at (2.5,2.5) {$w=1$};
+    \node[muted] at (2.6,0.4) {$w=0$};
+    \node[font=\sffamily\small\bfseries] at (1.5,-0.6) {(a) both counterclockwise};
+  \end{scope}
+  % (b) the second square clockwise
+  \begin{scope}[xshift=5.2cm]
+    \fill[regionfill] (0,0) rectangle (2,2);
+    \fill[regionfill] (1,1) rectangle (3,3);
+    \fill[white] (1,1) rectangle (2,2);
+    \draw[boundary,dirmark=0.13] (0,0) -- (2,0) -- (2,2) -- (0,2) -- cycle;
+    \draw[boundary,dirmark=0.13] (1,1) -- (1,3) -- (3,3) -- (3,1) -- cycle;
+    \node at (0.5,0.5) {$w=1$};
+    \node at (1.5,1.5) {$w=0$};
+    \node at (2.5,2.5) {$w=-1$};
+    \node[muted] at (2.6,0.4) {$w=0$};
+    \node[font=\sffamily\small\bfseries] at (1.5,-0.6) {(b) second square clockwise};
+  \end{scope}
+\end{tikzpicture}
+\caption{Winding numbers of the faces of two overlapping squares. The arrows give the direction of each loop. The
+unbounded face always has $w = 0$.}
+\label{fig:ch07-winding}
+\end{figure}
+
+\begin{table}[htbp]
+\caption{Fill rules and the faces of figure~\ref{fig:ch07-winding} that each rule puts inside}\label{tab:ch07-fillrules}
+\begin{tabularx}{\linewidth}{@{}P{2.4cm}P{3.0cm}LL@{}}
+\toprule
+\textbf{\code{FillRule}} & \textbf{Inside when} & \textbf{Panel (a)} & \textbf{Panel (b)} \\
+\midrule
+\code{NonZero} (default) & $\wind \ne 0$ & all three faces: the union & the two corners \\
+\code{EvenOdd} & $\wind$ is odd & the two corners & the two corners \\
+\code{Positive} & $\wind > 0$ & all three faces & the lower-left corner \\
+\code{Negative} & $\wind < 0$ & nothing & the upper-right corner \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/boolean.h}
+\end{table}
+
+The result of \code{makeRegion} has winding number exactly 1 inside and 0 outside (invariant I3). Thus the
+orientation of the loops that you give changes the result only through the fill rule. After \code{makeRegion}, no
+later operation looks at the orientation of your input again. An offset of a region does not depend on the
+direction in which a drawing stored its loops.
+
+\begin{lstlisting}
+#include "camclip/camclip.h"
+using namespace camclip;
+
+// Outline and island from a drawing, in any direction.
+Paths loops = { outlinePath, islandPath };
+Region plate = makeRegion(loops, FillRule::EvenOdd);   // the island is a hole
+if (plate.status() == Status::InvalidInput) {
+    // input outside the domain, for example a non-finite coordinate
+}
+for (std::size_t i = 0; i < plate.size(); ++i) {
+    const Contour& c = plate[i];
+    // c.depth: 0 outer loop, 1 hole, 2 island in a hole, ...
+    // c.area: signed and exact; > 0 for outer loops
+}
+\end{lstlisting}
+
+\begin{note}
+A loop with $\abs{\area} \le \tol\cdot\text{length}$ never comes out of \code{makeRegion}, unless a loop of the result
+lies inside it (invariant I4, guarantee G12). Nothing larger is ever removed, with one exception for offsets: an
+offset may fill a hole under the sliver size of G6, and such a hole can have an $\abs{\area}/\text{length}$ of up to
+$1.5\tol$ (table~\ref{tab:ch07-offsetg}). You do not have to filter rings with zero area after an operation.
+\end{note}
+
+\subsection{How \texttt{makeRegion} Gets Its Result}
+
+\code{makeRegion} puts each path into channel~0 of the arrangement, each segment with a winding delta of $+1$ in its
+direction. Then the driver of section~\ref{sec:ch09-driver} runs noding, the faces and the labels, and the checks C2 to
+C5. The selection keeps each face whose winding number in channel~0 the fill rule puts inside. The extraction of
+section~\ref{sec:ch09-extract} reads the region off the arrangement. \code{Report::attempt} gives the attempt that
+made the result, and \code{Report::droppedSlivers} the loops that G12 removed.
+
+\subsection{Measured Results}
+
+Table~\ref{tab:ch07-mr-results} gives the main results of the tests of \code{makeRegion} in the guarantee report.
+Section~\ref{sec:ch11-region} gives the tests.
+
+\begin{table}[htbp]
+\caption{Measured results of \code{makeRegion}}\label{tab:ch07-mr-results}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{0.2\linewidth}P{0.26\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Bound} & \textbf{Worst or count} \\
+\midrule
+An output part from the reference curve of its piece (\tname{t_label} L7, sampled) & $1.5\tol$ & $1.461\tol$ in
+  \num{1781} regions \\
+Pairs of output segments that meet other than at a stored vertex of both (I1), exact (L6) & 0 & 0 in \num{1781}
+  regions \\
+Points farther than $4\tol$ from the input whose membership is wrong (L5) & 0 & 0 \\
+Results scaled by $2^k$ against the scaled result (\tname{p_region} G14) & bit for bit & 0 differences \\
+Results translated, points and bulges (G14) & 1 ulp; \num{1e-9} & 1 ulp; \num{2.23e-12} \\
+Untouched input segments kept bit for bit (P7, G15) & all & all, in 257 cases \\
+Disagreements with Clipper2, four fill rules, by bracketing (\tname{d_region}) & 0 & 0 in 320 cases, \num{73769}
+  points \\
+\code{makeRegion} on the outline \textit{bird1}, \num{18684} segments (\tname{t_region_cost} R2) & 100~ms &
+  39.7~ms \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: \tname{t_label}, \tname{p_region} (\num{7977} checks, 0 failures), \tname{d_region},
+\tname{t_region_cost}.}
+\end{table}
+
+\subsection{Limits}\label{sec:ch07-mr-limits}
+
+\begin{warning}
+The cost budgets of G8 on dense input are not all met (section~\ref{sec:ch01-items}). Every correctness check of
+\code{makeRegion} passes. Three or more circles tangent at one point with radii a few $\tol$ apart give
+\code{Status::Ok} at attempt~0 in every test. These items affect a caller:
+\begin{itemize}
+  \item For circles tangent at one point with near-equal radii, attempt~0 is proven only in part. A touch point that
+    is not stored on every curve and arcs that end before they part are measured, not proven
+    (section~\ref{sec:ch09-open7}). An output that fails a check is never returned, so the worst case is a retry with
+    \code{Status::Repaired}. Read the status.
+  \item The cost of large families of such circles is measured on one family: 20 circles through one stored point,
+    with radius ratios from 0.99 to $1 - 10^{-12}$, take 0.024 to 0.045~s (section~\ref{sec:ch09-open6}).
+  \item A \code{makeRegion} call refuses a caller's $\tol$ that is not 0 and not in $[2^{-250}, 2^{250}]$, with
+    \code{Status::InvalidInput} and the empty region.
+  \item Cost on dense input is above its cost budgets. Section~\ref{sec:ch01-timing} gives the times for the
+    fifty tangent circles (budget 0.5~s) and the closed pencil of \num{1000} lines at gap $\tol$ (budget 2~s for each
+    orientation). The budgets for bird1 are met.
+  \item The library sets the floating-point environment for each call, but not the exception masks of the caller
+    (section~\ref{sec:platforms-env}).
+\end{itemize}
+\end{warning}
+
+% =====================================================================================================================
+\section{Booleans}\label{sec:ch07-booleans}
+
+The booleans are in \file{src/boolean/boolean.cpp}, \file{fastpath.h} and \file{fastpath.cpp}. In the random cases
+of \tname{p_boolean} and its long seeds, each operation gives \code{Status::Ok} at attempt~0
+(section~\ref{sec:ch07-bool-results}). One proof item is open; section~\ref{sec:ch07-bool-limits} tells you what it
+is.
+
+\subsection{The Functions}
+
+A boolean takes two operands. Each operand is a \code{Region}, or a set of loose paths with a fill rule.
+
+\begin{lstlisting}
+enum class BoolOp { Union, Intersection, Difference, Xor };
+
+Region boolean(BoolOp op, const Region& a, const Region& b,
+               const Options& opt = Options(), Report* report = nullptr);
+Region boolean(BoolOp op, const Paths& subject, const Paths& clip,
+               FillRule rule = FillRule::NonZero,
+               const Options& opt = Options(), Report* report = nullptr);
+
+Region unite(const Region& a, const Region& b, ...);
+Region unite(const std::vector<Region>& regions, ...);
+Region intersect(const Region& a, const Region& b, ...);
+Region subtract(const Region& a, const Region& b, ...);
+Region exclusiveOr(const Region& a, const Region& b, ...);
+
+double intersectionArea(const Region& a, const Region& b, ...);
+bool   overlaps(const Region& a, const Region& b, double minArea, ...);
+\end{lstlisting}
+
+In this listing, ``\code{...}'' stands for the usual last two parameters, \code{const Options\& opt = Options()}
+and \code{Report* report = nullptr}. \code{unite}, \code{intersect}, \code{subtract} and \code{exclusiveOr} are
+\code{boolean} on regions with the operation in their name.
+
+The form on loose paths uses each path as a closed path, as \code{makeRegion} does. It has no fast path, because loose
+paths can cross anything. Its safe result is the empty region.
+
+\subsection{How a Boolean Selects the Faces}
+
+The subject loops go into channel 0 of the arrangement and the clip loops into channel 1. Each face then has two
+winding numbers. The fill rule turns each winding number into a flag: $\text{in}_0$ and $\text{in}_1$. The
+operation selects a face from the two flags:
+\begin{equation}
+\begin{aligned}
+\text{union:} &\quad \text{in}_0 \lor \text{in}_1, &\qquad
+\text{intersection:} &\quad \text{in}_0 \land \text{in}_1,\\
+\text{difference:} &\quad \text{in}_0 \land \lnot\,\text{in}_1, &\qquad
+\text{xor:} &\quad \text{in}_0 \ne \text{in}_1 .
+\end{aligned}
+\label{eq:ch07-select}
+\end{equation}
+The result boundary is the set of edges that have a selected face on one side and a face that is not selected on
+the other side. A \code{Region} operand has winding numbers 0 and 1 only, so the fill rule has no effect on it: the
+booleans on regions use \code{NonZero}. Each selection is false at the label $(0, 0)$ of the unbounded face.
+\code{makeRegion} uses channel 0 only. \code{unite} of a list puts every region of the list in channel 0 with
+\code{NonZero}.
+
+\subsection{Shared Edges}\label{sec:ch07-shared}
+
+Two operands often share a boundary: a band made from a grown loop less a shrunk loop of the same contour, a blank
+and a part that share the axis and the faces, a stock that shares a boundary with each earlier cut. The arrangement
+merges two coincident edges into one edge, which has a winding change in both channels. If the faces on the two
+sides of the merged edge select alike, the edge is not a boundary edge. Thus a shared edge needs no special case,
+and no ring with zero area can come out. The tests make shared edges on purpose: the family F2 of \tname{p_boolean}
+copies a stretch of the loop of $A$ into $B$ bit for bit, and the subtract chain of \tname{t_boolean} B8 cuts grooves
+side by side.
+
+\subsection{The Tolerance of a Boolean}\label{sec:ch07-booleps}
+
+A boolean on regions uses one $\tol$ for all of its work. It is the $\tol$ of \code{Options}, or the automatic $\tol$
+of the joint box of all loops of all operands, raised to the floor of that box (chapter~\ref{ch:tolerance}). The box
+uses the whole operands, also the parts that the fast path keeps out. Thus a call gives the same $\tol$ with and
+without the fast path.
+
+If all operands are empty, there is no box. The operation then uses the $\tol$ of \code{Options} if you give one, and
+else the largest $\tol$ that the operands carry. The empty result holds every guarantee at each $\tol$, and this one
+is the $\tol$ of the operands, so the $\tol$ travels with the result.
+
+The result stores the $\tol$ that the driver used: $16\tol$ if the result comes from attempt 2 or 3
+(section~\ref{sec:ch09-driver}). Read it with \code{Region::tolerance()} or \code{Report::eps}.
+
+\subsection{The Fast Path for Region Operands}\label{sec:ch07-fastpath}
+
+The fast path keeps parts of the operands out of the arrangement. Its unit is a top-level subtree: an outer loop at
+depth 0, with all loops that are nested in it. Let $g = 4\tol$. A subtree enters the arrangement when its box, grown by
+$g$, meets the grown box of a subtree of another operand, or the grown box of a subtree of its own operand that
+enters. All other subtrees are bypassed. The pairs of boxes come from all pairs when there are fewer than 48
+subtrees, and else from \code{BoxTree::selfJoin(g)}. \code{Report::bypassedContours} counts the contours of the
+bypassed subtrees. If nothing of an operand enters, nothing enters at all, and the operation makes the result without
+an arrangement. This keeps \code{stock = subtract(stock, swept)} from paying for the parts of a stock that the cut does
+not reach.
+
+A bypassed subtree is copied into the result or dropped (table~\ref{tab:ch07-fastpath}). A copied subtree keeps
+each point and each bulge bit for bit (guarantee G15).
+
+\begin{table}[htbp]
+\caption{What the fast path does with a subtree that it keeps out of the arrangement}\label{tab:ch07-fastpath}
+\begin{tabularx}{\linewidth}{@{}LP{2cm}P{2.2cm}P{2cm}P{1.6cm}@{}}
+\toprule
+\textbf{Subtree of} & \textbf{Union} & \textbf{Intersection} & \textbf{Difference} & \textbf{Xor} \\
+\midrule
+the subject (first operand) & copied & dropped & copied & copied \\
+the clip (second operand) & copied & dropped & dropped & copied \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/boolean/boolean.cpp} (\code{copiedBy}); \file{src/boolean/fastpath.h}}
+\end{table}
+
+Why the margin is $4\tol$ and not $\tol$: by G3, each point of the arrangement's output lies within $4\tol$ of an
+input segment that enters. The grown boxes keep a bypassed loop $8\tol$ from the entering input, less the rounding of
+the box test (under $\tol/16$). Thus no output loop can cross a bypassed loop (I1), and no loop of another operand
+comes near it or goes round it, so the table is correct. With a margin of $\tol$ only, the redrawn output of an
+entering loop could cross a bypassed loop near a vertex where they touch.
+
+The other rules of the fast path are these (\file{src/boolean/fastpath.h}, items 3 to 5):
+\begin{itemize}
+  \item \textbf{Where a copy goes.} A point of a bypassed loop has winding 0 in every channel and is more than
+    $4\tol$ from the entering input. Thus the innermost result loop that holds it is a hole, or there is none. The
+    copied subtree becomes a child of the deepest result loop whose box holds its first vertex and where
+    \code{locate(loop, p, 0)} gives \code{Inside}. \code{RegionAccess::finish} then puts the whole region in the order
+    of section~\ref{sec:ch03-normal}. A copy at the top level would be wrong when an operand has an island inside a
+    frame of the other operand: \tname{t_boolean} B3 tests this case.
+  \item \textbf{The $\tol$ of a copy.} The rules of a result that depend on $\tol$ (G12, and the chord, sagitta and
+    radius rules of section~\ref{sec:ch03-normal}) held for a copied loop at the $\tol$ of its operand. A subtree is
+    bypassed only if its operand is not a \code{Fallback}, and either its operand has the $\tol$ of the operation, bit
+    for bit, or each of its loops obeys those rules at the $\tol$ of the operation. The test of a loop is exact:
+    \code{normalizePath} at that $\tol$ must give the loop back bit for bit, and $\abs{\area} > \tol \cdot
+    \text{length} \cdot (1 + 2^{-30})$. Any other subtree enters.
+  \item \textbf{The attempt.} The margin $g$ comes from G3 at attempts 0 and 1. At attempts 2 and 3 the output is only
+    within $64\tol$ of its input. Thus an operation that bypassed something and needed attempt 2 or 3 runs again with
+    every subtree entering.
+\end{itemize}
+
+\subsection{The Area of an Intersection}\label{sec:ch07-intarea}
+
+\code{intersectionArea(a, b)} gives the area of \code{intersect(a, b)}, bit for bit. It runs the same operation and
+returns the area of its result. A sum of the area terms of the selected edges, without tracing loops, would skip the
+dropped slivers, the I1 repair and a failed attempt of the extraction, so it could differ from the area of the region
+that \code{intersect} returns; it would cost the same arrangement.
+\code{overlaps(a, b, minArea)} is \code{intersectionArea(a, b) > minArea}. For input outside the domain,
+\code{intersectionArea} gives 0 and \code{overlaps} gives \code{false}. After a \code{Fallback}, they give the smaller
+of the two operand areas and \code{true}. Use these two functions for gouge tests and rapid tests:
+
+\begin{lstlisting}
+// Does this move cut into the finished part?
+Region swept = sweep(toolShape, movePath);
+if (overlaps(swept, part, 1e-7)) {
+    // gouge
+}
+\end{lstlisting}
+
+\subsection{Safe Results}
+
+A boolean on regions that gets \code{Status::Fallback} returns a copy of its first operand. \code{unite} of a list
+then unites the regions pairwise from the first, and stops at the first pair that fails: the result is the union of
+the leading regions that it could unite. A boolean on loose paths returns the empty region
+(table~\ref{tab:ch07-fallback}). \tname{t_boolean} B6 forces every check to fail and tests each
+of these results.
+
+\subsection{What a Boolean Guarantees}\label{sec:ch07-boolguarantee}
+
+Guarantee G3 applies to \code{makeRegion}, the booleans, \code{clipOpen}, and \code{sweep}. Each point of a result
+boundary lies within $4\tol$ of an input curve that it comes from. A point that is farther than $4\tol$ from every
+input curve is inside the result if and only if the fill rule and the operation say so. An output arc is a piece of
+an input arc: it has the same supporting circle and new end points. Where the exact I1 check of the output cuts an
+arc, the cut part is a chord that lies within $3\tol/2$ of the arc (section~\ref{sec:ch09-extract}). A result with
+\code{Ok} or \code{Repaired} also holds G1, G12, G14, G15 and G16 in the $\tol$ that it reports.
+
+Four tests check the booleans. Chapter~\ref{ch:verification} gives the method and section~\ref{sec:ch11-boolean} the
+tests.
+\begin{itemize}
+  \item \tname{t_boolean} B1 to B11: closed forms, the coincidence catalogue, the fast path, loose paths with the
+    four fill rules, \code{unite} of a list, \code{intersectionArea}, the safe results, refused input, the subtract
+    chain of 500 steps, near-coincident copies, and the bypass rules of the fast path. B12 to B16: three mutually
+    tangent discs, every scale of the domain, a hole that touches its outer loop, the other rows of the catalogue as
+    operands, and curves tangent at one point in any position. B17 to B21 test circles tangent at one point with
+    near-equal radii: the family cut, the wedge cut, the pin, and the cases outside the class that is proven.
+    \tname{t_boolean_long} runs them at every scale $2^{-10}$ to $2^{10}$, with 600 random families in B16, and the
+    seed sweeps of B16 and B21 run as long tests of their own.
+  \item \tname{p_boolean}: P1 to P9 on random cases of eight families, and the failure policy. The default run has
+    600 cases; the long test runs \num{100000} cases in four parts (\tname{p_boolean_long} and
+    \tname{p_boolean_long_1} to \tname{_3}).
+  \item \tname{d_boolean}: the four operations against Clipper2 by bracketing (DB1 to DB4).
+  \item \tname{ccl_cases}: five operations far from the origin where two arcs of one output loop leave a vertex nearly
+    tangent and curve to the same side, as \file{.ccl} files 003 to 007 in
+    \file{tests/data/cases}, each with \code{expect status ok attempt 0 fanTies 0}.
+\end{itemize}
+
+\subsection{Measured Results}\label{sec:ch07-bool-results}
+
+Table~\ref{tab:ch07-bool-results} gives the worst cases of the booleans in the guarantee report.
+
+\begin{table}[htbp]
+\caption{Measured results of the booleans}\label{tab:ch07-bool-results}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{0.2\linewidth}P{0.26\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Bound} & \textbf{Worst or count} \\
+\midrule
+Fan ties and \code{Fallback} results (policy) & 0 & 0; 0 \\
+Points classified wrong farther than $4\tol$ from the input (P3, G3) & 0 & 0 \\
+The input distance of a point classified wrong (P3) & $4\tol$ & $0.36\tol$ \\
+The result boundary from the input (P3) & $4\tol$ & $0.95\tol$ \\
+Area identities (P1), in units of $8\tol$ times the perimeters & 1 & \num{5.4e-7} \\
+Xor areas of the set identities (P2) and the metamorphic changes (P5) & $8\tol$ times the perimeters & 0 \\
+Scaling by $2^k$ (P5, G14) & bit for bit & bit for bit in 72 cases \\
+Structure faults, I1 decided exactly (P4) & 0 & 0 \\
+Disjoint operands and untouched segments bit for bit (P7, G15) & all & all, in 80 cases \\
+Vertices where the two labellers differ (P8) & 0 & 0 of \num{160546} \\
+Points outside the Clipper2 bracket (\tname{d_boolean} DB1) & 0 & 0 of \num{222362} \\
+Operations not \code{Ok} at attempt 0 (\tname{d_boolean} DB3) & 0 & 0 of 604 \\
+Errors of the exact kernel (G1) & 0 & 0 \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: \tname{p_boolean} (\num{11387} checks, 0 failures), \tname{d_boolean} (\num{225484}
+checks, 0 failures).}
+\end{table}
+
+The default run of \tname{p_boolean} has 600 cases, not \num{10000}: \num{10000} cases take
+about \num{6500}~s, above the timeout of 900~s of the suite. Each part of the long test runs \num{25000} cases.
+
+\subsection{Limits}\label{sec:ch07-bool-limits}
+
+\begin{warning}
+Section~\ref{sec:ch09-open7} gives each open item of the booleans. These affect a caller:
+\begin{itemize}
+  \item \textbf{Circles tangent at one point with nearly equal radii.} Where three or more circles touch at one
+    point with radii a few $\tol$ apart, \code{makeRegion} and the booleans give \code{Status::Ok} at attempt~0 in
+    every test (\tname{t_boolean} B16 to B22). Attempt~0 is proven for only part of this family
+    (section~\ref{sec:ch09-open7}). Read the status of each result.
+  \item \textbf{The $\tol$ of a safe result.} A \code{Fallback} result of a boolean on regions is a copy of the first
+    operand, stamped with the $\tol$ of the operation. It holds G12 at its own $\tol$, but possibly not at the $\tol$
+    that it carries.
+  \item \textbf{Cost.} The design gives targets of \SI{150}{\micro\second} for \code{subtract(stock, swept)} under
+    500 edges and \SI{100}{\micro\second} for \code{intersectionArea(swept, part)} under 300 edges. They are not met:
+    W2 takes 0.67 to 0.83~ms and W3 0.12 to 0.18~ms (section~\ref{sec:ch01-timing}). The time is in the noding of
+    arcs, not in the boolean layer.
+\end{itemize}
+\end{warning}
+
+\begin{keyresult}
+\textbf{Booleans, in short.} Give regions or loose loops. Get a normalized region whose boundary lies within
+$4\tol$ of the input curves, with arcs kept as arcs, tags kept, and untouched input copied bit for bit. Shared edges
+and touching loops need no special case. Read the status: for circles tangent at one point with radii a few $\tol$
+apart, attempt~0 is measured but proven only in part.
+\end{keyresult}
+
+% =====================================================================================================================
+\section{Offsets of a Region}\label{sec:ch07-offset}
+
+The round offset, \code{offsetRings}, \code{sourceCoverage}, \code{isThickerThan} and \code{erodedArea} are in
+\file{src/offset}. Section~\ref{sec:ch07-joins} gives the miter and square joins, and
+section~\ref{sec:ch07-offset-limits} the limits. Read the status of each result.
+
+\subsection{The Function and Its Options}
+
+\begin{lstlisting}
+enum class JoinType    { Round, Miter, Square };
+enum class OffsetCheck { Samples, Exact, None };
+
+struct OffsetOptions : Options {
+    JoinType    join = JoinType::Round;
+    double      miterLimit = 2.0;  // Miter only: largest tip distance in units of |delta|
+    bool        safeSide = true;   // true: the distance used is |delta| + 4 eps
+    OffsetCheck check = OffsetCheck::Samples;
+};
+
+Region offset(const Region& region, double delta,
+              const OffsetOptions& opt = OffsetOptions(), Report* report = nullptr);
+\end{lstlisting}
+
+A positive \code{delta} grows the region and a negative \code{delta} shrinks it. The distance is in user units. An
+offset that leaves nothing returns an empty region.
+
+The $\tol$ of an offset is that of the box of the region grown by $\abs{\delta}$ on each side, or the $\tol$ of the
+caller, raised to the floor of that box. A small \code{delta} follows the rule that the header
+\file{offset.h} states: ``delta = 0 returns the region itself; so does |delta| <= 3 eps without safeSide, which is
+within those 3 eps. With safeSide every other delta is applied, however small.'' A region returned this way has
+\code{Status::Ok}; without \code{safeSide} its boundary is within the $3\tol$ of G6. With \code{safeSide} a small
+\code{delta} is applied at $\abs{\delta} + 4\tol$, and the guarantees of table~\ref{tab:ch07-offsetg} hold for it as
+for any other. The function returns
+\code{Status::InvalidInput} and an empty region for a \code{delta} that is not finite, a grown box that is outside
+the domain, or a \code{miterLimit} that is below 1 or not finite.
+
+\begin{table}[htbp]
+\caption{The fields of \code{OffsetOptions}}\label{tab:ch07-offsetoptions}
+\begin{tabularx}{\linewidth}{@{}P{2.4cm}P{2.8cm}L@{}}
+\toprule
+\textbf{Field} & \textbf{Default} & \textbf{Effect} \\
+\midrule
+\code{eps} & 0 (automatic) & The tolerance $\tol$, inherited from \code{Options} (chapter~\ref{ch:tolerance}). For an
+  offset, the size $M$ includes $\abs{\delta}$. \\
+\code{join} & \code{Round} & The join at a vertex that is convex towards the offset side. \code{Miter} and
+  \code{Square} start from the round result (section~\ref{sec:ch07-joins}). \\
+\code{miterLimit} & 2.0 & Miter only. If the tip is farther than \code{miterLimit} times $\abs{\delta}$ from the
+  vertex, the corner is squared. \\
+\code{safeSide} & \code{true} & The distance used is $\abs{\delta} + 4\tol$. With \code{false}, the distance used is
+  $\abs{\delta}$. \\
+\code{check} & \code{Samples} & The distance check of the output (step 6 below). \code{Exact} measures each result
+  edge in closed form. \code{None} skips the check. \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/offset.h; chapter~\ref{ch:tolerance}}
+\end{table}
+
+\subsection{What a Round Offset Is}\label{sec:ch07-definition}
+
+Let $R$ be a region and $\offd > 0$ a distance. Build these exact primitives on the outside of $R$:
+\begin{itemize}
+  \item a \term{strip} for each boundary segment. For a line, the strip is the rectangle between the segment and its
+    copy at distance $\offd$. For an arc of radius $r$, it is the annular sector between radius $r$ and $r + \offd$
+    (away from the center) or between $r - \offd$ and $r$ (towards the center; the whole pie sector if
+    $\offd \ge r$);
+  \item a \term{sector} for each vertex that is convex towards the outside: the pie of radius $\offd$ between the two
+    normals.
+\end{itemize}
+Let $U$ be the union of all these primitives, and $U'$ the same primitives built on the inside. Then
+\begin{equation}
+\operatorname{grow}(R, \offd) = R \cup U, \qquad \operatorname{shrink}(R, \offd) = R \mathbin{\backslash} U' .
+\label{eq:ch07-growshrink}
+\end{equation}
+Each point within $\offd$ of $R$ has its nearest boundary point inside a segment, so the point is in the strip of
+that segment, or at a convex vertex, so the point is in the sector of that vertex. Thus
+$\operatorname{grow}(R, \offd)$ is the Minkowski sum of $R$ and a disc of radius $\offd$. Each piece of the boundary of $U$ is a line or an
+arc. The offset of an arc is an arc on the same center. A join is an arc about the source vertex.
+
+\subsection{The Distance That Is Used}\label{sec:ch07-bias}
+
+With \code{safeSide = true}, the operation uses the distance
+\begin{equation}
+\offd = \abs{\delta} + \text{bias}, \qquad \text{bias} = 4\tol .
+\label{eq:ch07-bias}
+\end{equation}
+The bias is the position budget of the kernel. The operation adds it, so that you do not have to.
+\code{Report::bias} returns the value that was used. The output check of step~6 rejects each result edge whose curve
+comes closer to the source than $\offd - \tfrac52\tol$. An output segment lies within $\tfrac32\tol$ of its
+curve, so no output point is closer than $\offd - 4\tol = \abs{\delta}$. An edge on a line is written as the line
+between its two end vertices, within $\tfrac{11}{16}\tol$ of its curve, so the check gives such an edge
+$\tfrac{13}{16}\tol$ more slack. The stated guarantee is the interval $[\abs{\delta}, \abs{\delta} + 6\tol]$.
+In the guarantee report, the closest output point is $3.171\tol$ above $\abs{\delta}$, and the farthest is
+$4.052\tol$ above $\abs{\delta}$, against the bound of $6\tol$ (section~\ref{sec:ch11-offset}).
+
+With \code{safeSide = false}, the bias is zero, and the check limit is $\offd - \tfrac32\tol$. The result can then be
+up to $3\tol$ closer than $\abs{\delta}$. Use this mode only if you want morphological identities more than a
+clearance.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.25,font=\sffamily\small]
+  \def\d{0.6}
+  % band between the source and its grown boundary
+  \fill[bandfill,even odd rule]
+    (0,-\d) -- (4,-\d) arc[start angle=270,end angle=360,radius=\d] -- (4+\d,1.5)
+    arc[start angle=0,end angle=90,radius=\d] -- (2.1,2.1) -- (2.1,3)
+    arc[start angle=0,end angle=90,radius=\d] -- (0,3+\d)
+    arc[start angle=90,end angle=180,radius=\d] -- (-\d,0)
+    arc[start angle=180,end angle=270,radius=\d] -- cycle
+    (0,0) -- (4,0) -- (4,1.5) -- (1.5,1.5) -- (1.5,3) -- (0,3) -- cycle;
+  % the source region
+  \fill[regionfill] (0,0) -- (4,0) -- (4,1.5) -- (1.5,1.5) -- (1.5,3) -- (0,3) -- cycle;
+  % construction: the raw offset ends at the concave vertex, and the disc of radius d about it
+  \draw[constr] (1.5,1.5) circle (\d);
+  \draw[constr] (2.1,2.1) -- (1.5,2.1);
+  \draw[constr] (2.1,2.1) -- (2.1,1.5);
+  % construction: the radii of the join arc at the convex vertex (4, 1.5)
+  \draw[constr] (4,1.5) -- (4+\d,1.5);
+  \draw[constr] (4,1.5) -- (4,1.5+\d);
+  % source boundary and its offset
+  \draw[boundary,dirmark=0.08] (0,0) -- (4,0) -- (4,1.5) -- (1.5,1.5) -- (1.5,3) -- (0,3) -- cycle;
+  \draw[offsetpath]
+    (0,-\d) -- (4,-\d) arc[start angle=270,end angle=360,radius=\d] -- (4+\d,1.5)
+    arc[start angle=0,end angle=90,radius=\d] -- (2.1,2.1) -- (2.1,3)
+    arc[start angle=0,end angle=90,radius=\d] -- (0,3+\d)
+    arc[start angle=90,end angle=180,radius=\d] -- (-\d,0)
+    arc[start angle=180,end angle=270,radius=\d] -- cycle;
+  \foreach \p in {(0,0),(4,0),(4,1.5),(1.5,1.5),(1.5,3),(0,3)}{ \node[vtx] at \p {}; }
+  \fill[offsetline] (2.1,2.1) circle (1.8pt);
+  % labels
+  \node at (0.75,1.0) {$R$};
+  \draw[dim] (2.6,0) -- (2.6,-\d);
+  \node[anchor=west] at (2.65,-0.3) {$d$};
+  \node[anchor=west,font=\sffamily\footnotesize,align=left] at (4.75,2.25) {join arc: radius $d$,\\centered on the vertex};
+  \draw[construct,line width=0.5pt,-{Stealth[length=1.6mm]}] (4.8,2.0) -- (4.5,1.95);
+  \node[anchor=south west,font=\sffamily\footnotesize,align=left] at (2.3,2.45) {trim point $X$};
+  \draw[construct,line width=0.5pt,-{Stealth[length=1.6mm]}] (2.45,2.5) -- (2.17,2.17);
+  \node[anchor=north,font=\sffamily\footnotesize,align=center] at (2.8,1.25) {concave vertex:\\raw ends trimmed};
+  \draw[construct,line width=0.5pt,-{Stealth[length=1.6mm]}] (2.3,1.25) -- (1.75,1.45);
+  \node[anchor=east,font=\sffamily\footnotesize,align=right] at (-0.85,1.6) {band: never\\closer than $d$};
+  \draw[construct,line width=0.5pt,-{Stealth[length=1.6mm]}] (-0.85,1.6) -- (-0.32,1.6);
+\end{tikzpicture}
+\caption{A region with one concave corner, grown by $\offd$ with round joins. Each line moves out by $\offd$. Each
+convex vertex gets a join arc of radius $\offd$ about the vertex. At the concave vertex, the two offset lines meet
+at the trim point $X$; their raw ends past $X$ are closer than $\offd$ to the other edge, so they are removed. Each
+point of the shaded band is within $\offd$ of $R$. With \code{safeSide}, the computed boundary lies between
+$\abs{\delta}$ and $\abs{\delta} + 6\tol$ from $R$.}
+\label{fig:ch07-offset}
+\end{figure}
+
+\subsection{How the Offset Is Computed}\label{sec:ch07-offsetsteps}
+
+The method labels the faces of an arrangement as \term{covered} or \term{clear}. A point is clear if it is outside
+$R$ and farther than $\offd$ from it. Every other point is covered. For a shrink, exchange inside and outside. The
+border between clear and covered lies on the raw offset pieces. Thus each face of an arrangement that contains all
+raw pieces is either clear or covered. The operation has six steps.
+
+\begin{enumerate}
+  \item \textbf{Raw curve} ($O(n)$). For each loop, walk in its direction and make the raw pieces of
+    table~\ref{tab:ch07-raw}. The trims are made in loop order on the pieces as they are trimmed so far. Where the
+    trim point of a vertex is not on both current pieces, the raw curve first tries the stack trim (below). If that
+    trim is not possible, the vertex gets a connector chord. The pass needs no restarts.
+  \item \textbf{Reduce covered runs}. A part of the raw curve that lies within $\offd - \tol$ of
+    the source is covered. A run of covered parts becomes a detour: from its start to the source, along the source
+    as chords, and back to its end. Where no detour is possible, a run that one disc of radius $\offd - \tol$ about
+    a source point holds becomes one connector chord. The test of a part near a source arc examines the two end
+    discs, the wedge and the inner radius of the arc. By design, neither reduction changes the answer, and both
+    keep the raw curve closed. One input is known where the run reduction changes the answer
+    (section~\ref{sec:ch07-offset-limits}). The detours are used only for $\offd > 1024\tol$. A detour needs a
+    chained run: the end of each part is the start of the next. A run is split at each break of its chain, and each
+    part is reduced alone. At 43.5~mm inside, bird1 then puts 755 elements into the arrangement for a result of 45
+    segments; a run kept whole across its breaks would put \num{8262}. The coverage test of a part first tries the
+    source segment that covered the part before it, and queries the nearest segment only if that one does not hold
+    it. Each part of a split run is a chained run, and any source segment whose stadium holds a part covers it, so
+    the proof of the reduction holds for both rules.
+    A part far shorter than the limit ($R \le 2^{-20}(\offd - \tol)$, where $R$ is the radius about the middle $m$
+    of the part that holds its hull) first gets one query \code{anyCloser} at $m$ with the reach
+    $\offd - \tol + R + \tol/2$. The typical part is the connector of a few units in the last place at a tangent
+    joint of a chain of arcs, on the offset boundary. If no source segment is that near, no part of the halving can
+    be covered, and the part is uncovered without the halving and its up to 64 queries. The decision is the same as
+    that of the halving, so the result does not change (the margin $\tol/2$ holds the roundings of the halving
+    and of the distances, at most $0.455\,\tol$). \tname{t_shared_end} runs both and compares them
+    (section~\ref{sec:ch11-tangent}).
+  \item \textbf{Arrangement.} The raw pieces go through noding, faces and labels in one channel
+    (chapter~\ref{ch:arrangement}), with the role \code{OffsetPiece}, so that noding removes no edge of the raw
+    curve. Each owner of an edge records its raw element and its direction along the edge.
+  \item \textbf{Votes}. The votes are collected for each boundary cycle
+    of the faces. An offset piece or a join covers the side on which its source lies. A connector covers both sides
+    only where its edge is closer to the source than the limit of the check of step~6; otherwise it does not vote.
+    Two raw elements, or one element, that run out and back along one edge cancel and do not vote. The two elements
+    must be neighbors in their raw loop. Two elements of one loop are also neighbors if at most 4 elements are
+    between them, either way round the loop, and the drawings of those elements have a total length of at most
+    $\tol$. Such a pair is a hair of the noding across a join of almost no length. For a side that no
+    owner covers, one query \code{anyCloser} at the middle $m$ of the edge, at the limit of the check of step~6,
+    decides: a hit is covered, no hit is clear. Only an edge that carries an offset piece or a join can cast a clear
+    vote. A cycle is clear if it has at least one clear vote, no covered vote (check C6), and the expected winding
+    number: 0 for a grow, 1 for a shrink (check C7). A cycle with both votes is doubtful only if a point of a clear
+    vote is on the expected side of $R$.
+  \item \textbf{Result.} A grow selects the faces that are not clear. A shrink selects the clear faces. A grow of a
+    region that is not empty is never empty: an empty grow fails its attempt, and the next attempt runs. After the
+    source tags are put back, the result is put in the normal form of chapter~\ref{ch:data}, so that a full circle
+    is split at its leftmost point.
+  \item \textbf{Distance check} (check C8). The operation measures the boundary edges of the
+    selection against the source, before extraction and independently of the votes. With \code{Samples}, it tests
+    each result vertex once, and points inside each edge at most $\offd/2$ apart. With \code{Exact}, it computes the
+    exact smallest distance between the curve of each edge and each source segment near it. The limit is
+    $\offd - \tfrac52\tol$ with \code{safeSide} and $\offd - \tfrac32\tol$ without, and $\tfrac{13}{16}\tol$ lower for
+    an edge on a line. An edge that fails makes its clear face covered, and the operation checks the edges that this
+    exposes. Faces only become covered, so the loop ends.
+\end{enumerate}
+
+The votes, the check C8 with \code{Samples}, the measure of the pending edges, and the valid samples of
+\code{offsetSide} ask only if a source segment is nearer than a limit. Each such query stops at the first
+source segment below the limit (\code{sourceSegCloser}), not at the smallest distance. The smallest of a set of
+numbers is below a limit exactly when one of them is, so each answer is that of the smallest distance, bit for bit.
+The \code{Exact} check computes the smallest distance, because it needs the value.
+
+The attempts are those of the driver of the booleans (section~\ref{sec:ch09-driver}): attempt~2 nodes again with
+$\tol$ multiplied by 16, and attempts 1 and 3 use the second labeller.
+
+\begin{table}[htbp]
+\caption{The raw pieces of a round offset (step 1)}\label{tab:ch07-raw}
+\begin{tabularx}{\linewidth}{@{}LP{5.4cm}P{2.6cm}@{}}
+\toprule
+\textbf{Source element} & \textbf{Raw piece} & \textbf{Role} \\
+\midrule
+line $a$--$b$ & the line from $a + \offd\,\vecn{n}$ to $b + \offd\,\vecn{n}$ & offset piece \\
+arc with offset radius $\rho = r \pm \offd$, $\rho > \tol$ & the arc on the same center, same angular range & offset
+  piece \\
+arc with $\rho \le \tol$ (the offset passes through the center, or nearly) & the straight chord between the two
+  offset ends & connector \\
+vertex convex towards the offset side & a join arc about the vertex, radius $\offd$, sweep equal to the turn, at most
+  half a turn & offset piece, kind \code{Join} \\
+vertex whose turn is within $2^{-20}$ of half a turn (a cusp) & a join arc of half a turn, taken towards the offset
+  side, whatever the sign of the computed turn & offset piece, kind \code{Join} \\
+concave vertex between two lines whose offsets meet at a point $X$ on both & both offset lines end at $X$ (trim) &
+  \\
+concave vertex between a line and an arc whose removed parts lie within $\offd$ of the line & both pieces end at the
+  first crossing of the line with the offset circle (trim) & \\
+concave vertex between two lines in a run of line trims, where the trim of the vertex fails & the new offset line
+  is cut where it crosses an offset line lower in the stack of the run; the lines between are removed (stack trim)
+  & \\
+any other concave vertex & the straight chord from the end of the previous piece to the start of the next &
+  connector \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/offset/rawcurve.cpp}}
+\end{table}
+
+A connector lies in covered ground on both sides. A chord at a concave vertex lies inside the disc of radius $\offd$
+about the vertex. A chord for an inverted arc lies inside the disc of radius $\offd - r$ about the center, and each
+point of that disc is within $\offd$ of the arc. After noding, an edge that carries a connector can come within
+$\tol$ of the true boundary. For this reason a connector covers both sides of its edge only where the edge would
+fail the check of step~6.
+
+The stack trim keeps the offset lines of a run of line trims on a stack. At a vertex whose trim fails, the
+new offset line is crossed with the line below the top of the stack. While the crossing point lies before the
+current start of that line, the line is removed too, and the next line below is tried. One vertex removes at most
+256 lines. The trim is made only if each vertex of the loop that it cuts off is within $\offd + \tol/8$ of the
+source segment of the new line, and the start of the new line is within $\offd + \tol/8$ of the source segment of
+the line that it is cut against. The loop is then in a convex set within $\offd + \tol/8$ of the source, so the trim
+removes only covered curve. Without the stack trim, a polyline that densely flattens an arc, offset by about its
+radius, gets a chord at each vertex. Those chords all pass near the center (a pencil), and their noding is cubic in
+their number: \num{1000} chords would need more than 53~GB of memory.
+
+\begin{note}
+The margin $\tol/8$ of the stack trim is argued, but no numbered check measures it. The stack does not continue
+across the start of a closed path. No failure is known from either point, also on dense fillets with the start of the
+loop inside a fillet.
+\end{note}
+
+At a cusp, the sign of the computed turn comes from the rounding of the two tangents. The code takes the join
+towards the offset side in all cases. At a convex cusp this is the cap about the tip. At a concave cusp the join
+differs from the chord only inside the disc of radius $\offd$ about the vertex, which is covered. The reference
+offset of the tests decides the sign by curvature instead; on \num{2640} offsets with cusps of both kinds at random
+turns, the two rules give no different result.
+
+A face with votes of both kinds, or a clear face with the wrong winding number, is counted in
+\code{Report::doubtfulFaces} and is made covered. An edge that fails step~6 is counted in
+\code{Report::rejectedEdges}. In both cases the status becomes \code{Status::Repaired}. Covered is the safe side: a
+grown region can only become larger, and a shrunk region smaller. A grow whose unbounded face would have to be
+covered returns the grow fallback of table~\ref{tab:ch07-fallback}.
+
+\subsection{The Offset Guarantees}\label{sec:ch07-guarantees}
+
+Table~\ref{tab:ch07-offsetg} gives the guarantees of an offset. Chapter~\ref{ch:verification} gives the checks P9
+to P19 that measure each one, and section~\ref{sec:ch11-offset} gives the measured worst cases. G6 is checked as
+sets (\tname{t_offset} O19 and O20, \tname{p_offset}, \code{bench}).
+
+\begin{table}[htbp]
+\caption{The guarantees of \code{offset}}\label{tab:ch07-offsetg}
+\begin{tabularx}{\linewidth}{@{}P{0.9cm}LP{3.6cm}@{}}
+\toprule
+\textbf{No.} & \textbf{Guarantee} & \textbf{Bound} \\
+\midrule
+G4 & With \code{safeSide}, no point of the result boundary is closer to the input boundary than the distance asked. &
+  $\ge \abs{\delta}$, with no margin from you \\
+G5 & With \code{safeSide}, no point of the result boundary is farther from the input boundary than the bound. &
+  $\abs{\delta} + 6\tol$ \\
+G6 & As sets: a grown result contains the exact $\operatorname{grow}(R, \abs{\delta})$ and lies inside
+  $\operatorname{grow}(R, \abs{\delta} + 6\tol)$ up to holes under the sliver size. A shrunk result lies inside the
+  exact $\operatorname{shrink}(R, \abs{\delta})$ and contains $\operatorname{shrink}(R, \abs{\delta} + 6\tol)$ up to
+  loops under the sliver size. The sliver size: a hole of that grown set, or a loop of that shrunk set, in which no disc of radius $2\tol$ fits; such a hole may be filled and such a
+  loop missing (measured worst: a centre at $\abs{\delta} + 6.875\tol$, bound $\abs{\delta} + 8\tol$). & as stated; without \code{safeSide}, $\abs{\delta} \pm 3\tol$ \\
+G7 & The offset of an arc is an arc on the same center. A join is an arc about the source vertex. An untouched
+  offset arc reports the radius $r + \offd$ to rounding. & $1.5\tol$ \\
+G8 & An offset that must be empty is empty: a region no wider than $2\abs{\delta}$ anywhere, shrunk by
+  $\abs{\delta}$. & exact \\
+G9 & Identities that the bias shifts. $\operatorname{offset}(\operatorname{offset}(R, -a), -b)$ and
+  $\operatorname{offset}(R, -(a+b))$ differ by at most $8\tol$ in distance.
+  $\operatorname{offset}(\operatorname{offset}(R, +t), -t)$ contains $R$ shrunk by $8\tol$. A slot passes a tool
+  only if it is wider than $2\abs{\delta} + 8\tol$. & as stated; without \code{safeSide}, $6\tol$ and no shift \\
+\bottomrule
+\end{tabularx}
+\src{table~\ref{tab:ch04-guarantees}; include/camclip/offset.h}
+\end{table}
+
+\begin{warning}
+A slot exactly $2\abs{\delta}$ wide does not pass a tool of radius $\abs{\delta}$. With \code{safeSide}, the two
+offsets of the walls pass each other by $8\tol$, and the shrink of the slot is empty. A feature must be wider than
+$2\abs{\delta} + 8\tol$ to give a tool path. Do not add your own margin to \code{delta} to get clearance: the
+library already gives it (G4).
+\end{warning}
+
+These properties follow from the method:
+\begin{itemize}
+  \item \textbf{An over-shrink is empty.} No piece of an over-shrunk loop is valid, so no face is clear. The design
+    lists the regression cases: the 4-point polygon of Clipper2 issue 873 deflated by 29.75, the 450-gon of radius
+    10000 deflated by 11000 and by 30000 (issue 916), a 0.0001 by 10 sliver shrunk by 0.17, and squares and
+    triangles shrunk past their inradius (check P10).
+  \item \textbf{Holes and islands.} All loops of the region go into one arrangement. A hole that closes, two loops
+    that merge, and a neck that pinches off are ordinary faces.
+  \item \textbf{Arcs stay arcs.} A full circle offsets to a full circle, and \code{isCircle} recognizes it.
+  \item \textbf{Tags.} Each result segment is the offset of one source segment (kind \code{Offset}) or the join at
+    one source vertex (kind \code{Join}). To find which contours a result loop runs along, read the tags.
+\end{itemize}
+
+\begin{lstlisting}
+// Tool-center loop outside a part contour, never closer than R.
+Region part = makeRegion(stamped(contour, 7));    // tag.path = 7, tag.seg = index
+OffsetOptions opt;                                // Round, safeSide, Samples
+Report rep;
+Region centre = offset(part, +toolRadius, opt, &rep);
+// rep.bias == 4 * rep.eps;  rep.doubtfulFaces == 0 on a clean run
+for (const Contour& c : centre.contours())
+    for (const Vertex& v : c.path.v)
+        if (v.tag.kind == SegKind::Offset && v.tag.path == 7) {
+            // this segment follows segment v.tag.seg of the contour
+        }
+\end{lstlisting}
+
+\subsection{Miter and Square Joins}\label{sec:ch07-joins}
+
+The miter and square joins are built in \file{src/offset/joins.cpp} (\code{cornerJoins}). The same code serves
+\code{offset} and \code{offsetOpen}. The tests are O11 of \tname{t_offset}, the family F2 of
+\tname{d_offset} against Clipper2, and OO7 of \tname{t_openoffset}. These joins are slow on large
+drawings (section~\ref{sec:ch07-open-limits}).
+
+The operation computes the round result first. It then makes one corner polygon for each vertex that is convex
+towards the offset side. Let $\vecn{n}_1$ and $\vecn{n}_2$ be the unit normals at the vertex $v$ (for an arc, the
+normal at that end), and $E$, $S$ the two offset end points.
+\begin{itemize}
+  \item \textbf{Miter.} The corner is the kite $v, E, T, S$ with the tip
+    \begin{equation}
+    T = v + \offd\,\frac{\vecn{n}_1 + \vecn{n}_2}{1 + \vecn{n}_1\cdot\vecn{n}_2} .
+    \label{eq:ch07-miter}
+    \end{equation}
+    If $1/\cos(\text{turn}/2)$ is more than \code{miterLimit}, the corner is squared.
+  \item \textbf{Square.} The corner is the pentagon $v, E, E', S', S$, cut by the line perpendicular to the bisector
+    at distance $\offd$ from the vertex.
+\end{itemize}
+For an open path, a vertex whose turn is within $2^{-20}$ of half a turn is a cusp (the path turns back on itself,
+as in $A$--$B$--$A$). The band walks such a vertex there and back, and the sign of the computed turn comes from
+rounding. Thus a cusp gets its corner on each walk, whatever the sign of its turn. A cusp is convex on both
+sides, so the corner is correct on both: the path $(0,0)$--$(10,0)$--$(0,0)$ at half width 1 with square corners has
+the area $20 + \pi/2 + 2$ in each of the 8 orientations of the tests.
+
+A grow is the union of the round result and the corners. A shrink is the round result less the corners. Both
+corner shapes contain the round sector, so the result is still never closer than $\abs{\delta}$. Corner edges are
+tagged \code{Generated}, with the \code{path}, \code{seg}, and \code{user} of the segment that ends at the vertex.
+These joins cost a second pass of the kernel.
+
+The booleans do not get the whole corner. They get the corner less its triangle $v, E, S$: the triangle
+$E, T, S$ for a miter, and the quadrilateral $E, E', S', S$ for a square. The triangle $v, E, S$ lies in the closed
+disc of radius $\offd$ about $v$, because $E$ and $S$ are on its circle. The round result holds that disc for a grow
+and misses it for a shrink. Thus the union (or the difference) is the same set, except for the rounding of $E$ and
+$S$ (a few units in the last place) and the welds of the booleans. A whole corner holds its vertex and reaches
+$\offd$ from it. On a dense outline, a point near the source would then be in about $\offd$ divided by the vertex
+spacing corners (60 on bird1 at 3~mm), and the booleans would node all of them against one another.
+Section~\ref{sec:ch07-open-time} gives the times.
+
+The booleans of the corners work at the $\tol$ of the offset, \code{Report::eps}: that of the box of the source grown
+by $\abs{\delta}$, or the value of the caller. The automatic $\tol$ of their own operands can be half of that of the
+offset, because their box can be smaller; the result would then have segments shorter than $\tol/2$ of the offset,
+against P4. Check Z7.3 of the fuzz driver measures this.
+
+\subsection{Corner Blends}\label{sec:ch07-blend}
+
+\code{JoinType} has no blend join. A blend of the corners of any shape is a composition of two round offsets:
+\begin{equation}
+\operatorname{blend}(R) = \operatorname{offset}\bigl(\operatorname{offset}(R, -(a + b)), +b\bigr),
+\label{eq:ch07-blendcomp}
+\end{equation}
+where $a$ is the wall distance and $b$ the blend radius. The inner shrink removes each part that is narrower than
+the blend. The outer grow then rounds each concave corner of the tool-center path with an arc of radius $b$.
+Opening, $\operatorname{offset}(\operatorname{offset}(R, -t), +t)$, and closing are compositions in the same way.
+Guarantee G9 gives their error.
+
+Figure~\ref{fig:ch07-blend} shows the geometry of one blend arc in a corner of two lines. Let
+the corner turn by the angle $A$. An arc that is tangent to both lines, and that starts and ends at the distance $L$
+from the corner, has
+\begin{equation}
+r = \frac{L}{\tan(A/2)}, \qquad \text{distance from the corner to the arc} = L\tan\frac{A}{4} .
+\label{eq:ch07-blend}
+\end{equation}
+For a largest distance $\tau$ from the corner, take
+\begin{equation}
+L = \min\!\left(\frac{\tau}{\tan(A/4)},\ \frac{l_1}{2},\ \frac{l_2}{2}\right),
+\label{eq:ch07-blendL}
+\end{equation}
+where $l_1$ and $l_2$ are the lengths of the two lines. The half-length terms keep the blends at the two ends of a
+short line from overlapping. (This manual uses $\tau$ for this distance, because $\delta$ is the offset
+distance.)
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.35,font=\sffamily\small]
+  % corner V at the origin, incoming along +x, outgoing turned by A = 60 degrees; L = 1.5, r = L / tan 30 = 2.598
+  \coordinate (V) at (0,0);
+  \coordinate (T1) at (-1.5,0);
+  \coordinate (T2) at (0.75,1.299);
+  \coordinate (C) at (-1.5,2.598);
+  \coordinate (M) at (-0.201,0.348);
+  \draw[constr] (V) -- (1.6,0);
+  \draw[constr] (C) -- (T1);
+  \draw[constr] (C) -- (T2);
+  \draw[boundary] (-3.6,0) -- (V) -- (1.5,2.598);
+  \draw[offsetpath] (T1) arc[start angle=270,end angle=330,radius=2.598];
+  \draw[construct] (0.45,0) arc[start angle=0,end angle=60,radius=0.45];
+  \node[construct] at (20:0.68) {$A$};
+  \draw[dim] ([yshift=-0.28cm]T1) -- ([yshift=-0.28cm]V);
+  \node[below] at ([yshift=-0.3cm]$(T1)!0.5!(V)$) {$L$};
+  \draw[dim] ($(V)+(0.42,-0.24)$) -- ($(T2)+(0.42,-0.24)$);
+  \node[anchor=west] at ($(V)!0.5!(T2)+(0.48,-0.28)$) {$L$};
+  \draw[dim] (V) -- (M);
+  \node[anchor=west,font=\sffamily\footnotesize] at (0.55,-0.55) {$L\tan(A/4)$};
+  \draw[construct,line width=0.5pt] (0.55,-0.55) -- (-0.1,0.17);
+  \node[anchor=east] at ($(C)!0.5!(T1)$) {$r$};
+  \node[anchor=south west] at ($(C)!0.45!(T2)$) {$r$};
+  \node[vtx] at (V) {};
+  \node[vtx] at (T1) {};
+  \node[vtx] at (T2) {};
+  \fill[construct] (C) circle (1.6pt);
+  \node[anchor=south] at (C) {center};
+  \node[anchor=north east] at ([xshift=-0.1cm]V) {corner};
+  \node[anchor=north] at (-3.0,0) {$l_1$};
+  \node[anchor=west] at (1.45,2.5) {$l_2$};
+  \node[offsetline,anchor=south,font=\sffamily\footnotesize] at (-0.6,1.25) {blend arc};
+  \draw[construct,line width=0.5pt,-{Stealth[length=1.6mm]}] (-0.6,1.25) -- (-0.05,0.5);
+\end{tikzpicture}
+\caption{A blend arc in a corner that turns by $A$ (here $A = 60^\circ$). The arc is tangent to both lines at the
+distance $L$ from the corner. Its radius is $r = L/\tan(A/2)$ and it passes the corner at the distance
+$L\tan(A/4)$.}
+\label{fig:ch07-blend}
+\end{figure}
+
+\subsection{Offset Ladders, Thickness, and Coverage}\label{sec:ch07-ladders}
+
+\begin{lstlisting}
+std::vector<Region> offsetRings(const Region& region, double first, double step,
+                                int maxCount = 2000,
+                                const OffsetOptions& opt = OffsetOptions(),
+                                Report* report = nullptr);
+bool   isThickerThan(const Region& region, double t, ...);
+double erodedArea(const Region& region, double t, ...);
+std::vector<Interval> sourceCoverage(const Region& result, const Path& source,
+                                     std::int32_t pathId);
+\end{lstlisting}
+
+\begin{itemize}
+  \item \code{offsetRings}: ring $k$ is $\operatorname{offset}(\text{region}, -(\text{first} + k\cdot\text{step}))$.
+    The function computes each ring from the region that you give, not from the ring before. It stops at the first
+    empty ring or after \code{maxCount} rings. Thus each ring has the bound of one operation; the error does not
+    grow over 2,000 rings. The tags of each ring name the segments of the pocket outline. The function normalizes
+    the source once and builds its box tree once.
+  \item \code{isThickerThan(region, t)} is \code{!offset(region, -t / 2).empty()}, and \code{erodedArea(region, t)}
+    is the area of that offset.
+  \item \code{sourceCoverage(result, source, pathId)} gives the stretches of \code{source} that have a piece of kind
+    \code{Offset} with \code{Tag::path == pathId} in \code{result}, as intervals of arc length along the source,
+    ascending and merged. For each such result segment, the function projects its two end points onto the source
+    segment \code{Tag::seg}. The tags must index the segments of the source: make the source with
+    \code{stamped()}. The complement of the result is the set of parts of the contour that no cut loop follows. The
+    function works on the result of any later boolean, because the tags stay on the segments.
+\end{itemize}
+
+\begin{lstlisting}
+// Pocket rings: first at the wall distance, then every step further in.
+std::vector<Region> rings = offsetRings(pocket, toolRadius + finishStock, step);
+for (const Region& ring : rings)
+    for (const Contour& c : ring.contours()) {
+        // c.path: outer loops counterclockwise, loops around islands clockwise
+    }
+\end{lstlisting}
+
+\subsection{Limits}\label{sec:ch07-offset-limits}
+
+These properties of the offsets are tested on their own:
+\begin{itemize}
+  \item \textbf{Touching holes and tangent discs without \code{safeSide}.} The votes and the check C8 use the owners'
+    own curves at a contact, and a connector does not cover the far side of a valid owner of its edge. A face that
+    fails C8 and is a sliver is left out as one, and where C8 rejects an edge, a second pass runs at
+    $\offd = \abs{\delta} + \tol$ (\code{Report::bias} is then $\tol$). \tname{t_offset} O20 runs plates with two
+    tangent holes and chains of tangent discs.
+  \item \textbf{Round-ended slots shrunk to nothing} at random turns give \code{Status::Ok}: \tname{t_offset} O18a
+    and O18b.
+  \item \textbf{G6 as sets.} \tname{t_offset} O19 and O20, \tname{p_offset} and \code{bench} check G6 as sets at the
+    centres of holes, islands and pinches.
+  \item \textbf{A slot of width exactly $2t + 12\tol$ with \code{safeSide}.} The test O3 expects a loop only where G6
+    requires one.
+  \item \textbf{Small offsets.} $\delta = 0$ returns the region, and so does $\abs{\delta} \le 3\tol$ without
+    \code{safeSide}; every other $\delta$ is applied (\tname{t_offset} O12).
+\end{itemize}
+
+\begin{warning}
+These items of the offsets are open (section~\ref{sec:ch01-items}):
+\begin{itemize}
+  \item \textbf{The floor of the domain.} At scale $2^{-242}$, the grow and the shrink of a touching hole by
+    $10^{-7}$ of the scale give an area xor against the reference of 26.8 to $28.8\tol$ times the perimeter, against
+    a bound of 8, with \code{Status::Ok}. The cause is in \code{makeRegion}.
+  \item \textbf{Items of \code{makeRegion}.} For three or more arcs tangent at one point with nearly equal radii,
+    attempt~0 is proven only in part (section~\ref{sec:ch07-bool-limits}). \code{makeRegion} of a region's own
+    contours can return different bits. Neither changes the guarantees of an offset, which the tests check on its own
+    result.
+  \item \textbf{A wrong cover is not seen.} A covered face is not searched for a clear vote. Thus a wrong cover can
+    remove a face, and the status stays \code{Status::Ok} with no doubtful face. The rule for a hair across a join
+    (step~4) removes the known cause, a band of the bird1 outline that filled its hole; the gap in the checks stays.
+    A search of each covered face needs one query for each edge of the face.
+  \item \textbf{The run reduction.} One input is known where the reduction of covered runs (step~2) changes the
+    answer.
+  \item \textbf{Speed.} bird1 at 3~mm takes about 322~ms (section~\ref{sec:ch07-offset-time}).
+\end{itemize}
+Use \code{safeSide = true} (the default) for tool paths, and read the status of each result.
+\end{warning}
+
+\subsection{Cost}\label{sec:ch07-offset-time}
+
+The design sets a target of 150~ms and a requirement of 300~ms for \code{makeRegion} and an outside and an inside
+offset of bird1, a drawing of \num{18684} segments, on the timing computer in a Release build. These times are
+reported, not enforced. Table~\ref{tab:ch07-offset-now} gives the rows of \code{bench 1 30}, run alone on one
+performance core of an Intel Core i9-14900T. The computer runs other work on its other cores, so the times are
+indicative. Every result is correct: \code{Status::Ok} at attempt~0, no doubtful face and no rejected edge, P9
+and G6 as sets on each offset. At 3~mm the target of 150~ms and the requirement of 300~ms are not met on bird1:
+317.6~ms with \code{bench 1 30}, and 321.8 to 322.1~ms (minimum and median of three runs) with \code{bench 3 0
+targets}. bird2 meets the requirement. The stand-in is the generated outline of \num{18688} vertices that runs
+\code{bench} where the drawings are not present. On this computer the same build measures up to about 20\,\% apart
+between sessions, so compare rows of one session only.
+
+\begin{table}[htbp]
+\centering
+\caption{Time of \code{makeRegion} with an outside and an inside offset, in ms (\code{bench 1 30}, one performance
+core)}
+\label{tab:ch07-offset-now}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Drawing} & \textbf{0.5~mm} & \textbf{3~mm} & \textbf{25~mm} & \textbf{76~mm} \\
+\midrule
+bird1 (\num{18684} segments) & 275.8 & 317.6 & 197.6 & 188.6 \\
+bird2 (\num{20075} segments) & 176.3 & 166.2 & 128.0 & 108.1 \\
+stand-in (\num{18688} vertices) & \num{3509} & \num{2375} & 802 & 450 \\
+\bottomrule
+\end{tabular}
+\src{\code{bench 1 30}, MinGW g++ 13, Release; \file{tools/bench.cpp} (\code{kBaseline} holds reference rows).}
+\end{table}
+
+\code{makeRegion} takes 34 to 40~ms of each total. On the stand-in, the noding and the extraction take most of the
+time: the exact kernel decides the crossings of many short connectors and joins at the folds of its jitter. A remedy
+is not built: put each clean chain of the raw curve into the arrangement as a polyline, and put its own elements back
+after extraction.
+
+\code{OffsetCheck::Exact} is off by default. On bird1 at $\pm 3$~mm (probe, fastest of 3 runs on one core), an
+offset takes 120 to 141~ms with \code{OffsetCheck::None}; \code{Samples} adds about 10~ms and \code{Exact} 92 to
+102~ms. \code{Exact} is on in every test. On a second
+test computer the time is printed against the budget but does not fail the test.
+
+% =====================================================================================================================
+\section{Offsets of Open Paths}\label{sec:ch07-openoffset}
+
+The offsets of open paths are in \file{src/openoffset}. They use the raw curve, the votes and the output check of
+the offsets of a region (\file{src/offset}). Section~\ref{sec:ch07-open-limits} gives the open items.
+
+\begin{lstlisting}
+Region offsetOpen(const Paths& paths, double halfWidth,
+                  const OffsetOptions& opt = OffsetOptions(), Report* report = nullptr);
+Region offsetOpen(const Path& path, double halfWidth,
+                  const OffsetOptions& opt = OffsetOptions(), Report* report = nullptr);
+
+struct SideOffset {
+    Paths            pieces;
+    std::vector<Tag> dropped;      // source segments with no surviving offset
+    Status           status = Status::Ok;
+};
+SideOffset offsetSide(const Path& openPath, double delta,
+                      const OffsetOptions& opt = OffsetOptions(), Report* report = nullptr);
+\end{lstlisting}
+
+\subsection{The Region within a Distance of a Path}
+
+\code{offsetOpen(paths, halfWidth)} gives the region within \code{halfWidth} of the paths. The ends of an open path
+are always round. The corners at the interior vertices follow \code{opt.join}: round, or the miter (within
+\code{opt.miterLimit}) and square corners of section~\ref{sec:ch07-joins}. A corner at a segment of zero length is
+not made. \code{offsetOpen} has the same distance guarantee as \code{offset} (G4 to G6).
+
+The operation is the round offset of a region (section~\ref{sec:ch07-offset}), run on a source that it makes from
+the paths instead of from a region:
+\begin{itemize}
+  \item An open path is one source loop that goes along the path and back. Its two ends are cusps, a turn of
+    $\pm\pi$. Step~1 of the method makes a half-turn join at each cusp, and this join is the round cap.
+  \item A closed path gives a \term{band} on both sides of it. Its source is two loops: the path and its reverse.
+    This is the \code{EndType::Joined} of Clipper2.
+  \item A point (a path of one vertex, or a path that normalizes to nothing) is a loop of one segment of zero
+    length. Its raw curve is the circle of radius $\offd$ about the point, made of two joins of bulge 1.
+\end{itemize}
+Each segment of the source is thus walked once in each direction, and the winding number of the source is 0 at
+each point. The vote of step~4 compares with 0, as for a grow, and does not locate points in a region. The facts of
+the method are statements about the distance to a set, and they are true for any path. Thus the path needs no
+noding before the call: it can cross itself or go back over itself. Several paths give the union of their regions.
+The distance check of step~6 applies without change.
+
+The caps have the tag kind \code{Cap} (figure~\ref{fig:ch07-openoffset}). A cap keeps the \code{path}, \code{seg}
+and \code{user} of the segment at that end. The miter and square corners leave the caps round.
+
+The $\tol$ of the operation is that of the box of the paths grown by \code{halfWidth}, as for a grown region. These
+inputs have a fixed result:
+\begin{itemize}
+  \item \code{halfWidth = 0} gives an empty region with \code{Status::Ok}. So does $\code{halfWidth} \le 3\tol$
+    without \code{safeSide}: the inner bound of G6 is then empty.
+  \item A negative or non-finite \code{halfWidth}, a coordinate that is not finite, or \code{miterLimit < 1} gives
+    \code{Status::InvalidInput}.
+\end{itemize}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.5,font=\sffamily\small]
+  \def\h{0.5}
+  % path (0,0) -> (3,0) -> (4.5,1.5); left side concave at (3,0): trim point X = (2.7929, 0.5)
+  \fill[bandfill]
+    (0,-\h) -- (3,-\h) arc[start angle=270,end angle=315,radius=\h] -- (4.8536,1.1464)
+    arc[start angle=-45,end angle=135,radius=\h] -- (2.7929,0.5) -- (0,\h)
+    arc[start angle=90,end angle=270,radius=\h] -- cycle;
+  \draw[constr] (3,0) -- (3,-\h);
+  \draw[constr] (3,0) -- (3.3536,-0.3536);
+  \draw[constr] (4.5,1.5) -- (4.1464,1.8536);
+  \draw[constr] (4.5,1.5) -- (4.8536,1.1464);
+  \draw[offsetpath]
+    (0,-\h) -- (3,-\h) arc[start angle=270,end angle=315,radius=\h] -- (4.8536,1.1464)
+    arc[start angle=-45,end angle=135,radius=\h] -- (2.7929,0.5) -- (0,\h)
+    arc[start angle=90,end angle=270,radius=\h] -- cycle;
+  \draw[openpath,dirmark=0.3] (0,0) -- (3,0) -- (4.5,1.5);
+  \foreach \p in {(0,0),(3,0),(4.5,1.5)}{ \node[vtx] at \p {}; }
+  \fill[offsetline] (2.7929,0.5) circle (1.6pt);
+  \node[anchor=south,font=\sffamily\footnotesize] at (2.55,0.55) {trim};
+  \node[anchor=east,font=\sffamily\footnotesize,align=right] at (-0.6,0) {cap\\(\code{Cap})};
+  \node[anchor=west,font=\sffamily\footnotesize,align=left] at (4.95,1.75) {cap\\(\code{Cap})};
+  \node[anchor=north,font=\sffamily\footnotesize] at (3.25,-0.55) {join (\code{Join})};
+  \draw[dim] (1.5,0) -- (1.5,-\h);
+  \node[anchor=west,font=\sffamily\footnotesize] at (1.52,-0.25) {halfWidth};
+  \node[openline,anchor=south,font=\sffamily\footnotesize] at (1.0,0.02) {path};
+\end{tikzpicture}
+\caption{\code{offsetOpen} of a path of two lines with round joins. The left side is concave at the middle vertex,
+so its two offset lines are trimmed. The right side is convex there and gets a join arc about the vertex. Each end
+gets a half-turn arc about the end point.}
+\label{fig:ch07-openoffset}
+\end{figure}
+
+\subsection{One Side of a Path: \texttt{offsetSide}}
+
+\code{offsetSide(path, delta)} gives the valid part of the offset on one side of an open path: the left side for
+$\delta > 0$, the right side for $\delta < 0$. The pieces are open paths in the order and direction of the source.
+With \code{safeSide}, no piece is closer to the source than $\abs{\delta}$ (G4); without it, the bound is
+$\abs{\delta} - 3\tol$ (G6). Each piece is a maximal run of the valid offset: two pieces are separate only where
+the offset between them is not valid, or where the offset crosses itself and the pieces must part to keep the
+order of the source. The joins are always round, and \code{opt.join} is not used. The field \code{dropped} holds the
+tags of the source segments of which no offset survived: these are the segments that are too small for the tool to
+follow. The function first normalizes the source: an arc of more than half a turn becomes two arcs, an arc above
+the radius cap becomes chords, and a segment of $\tol/2$ or less is welded away. Each segment of the normalized path
+keeps the number of the source segment that it comes from. A source segment is dropped when no part of it has a
+surviving offset. Each dropped segment is listed once, in source order, with the tag of the source. A segment
+that the weld removes is listed too; section~\ref{sec:ch07-open-limits} gives the open item about it.
+
+The status is one of these:
+\begin{itemize}
+  \item \code{Status::InvalidInput} for a closed path or for input outside the domain.
+  \item \code{Status::Repaired} when a stretch failed the exact distance measure and was left out.
+    \code{Report::rejectedEdges} counts the parts that were left out.
+  \item \code{Status::Ok} in all other cases. A one-point path gives no pieces. $\delta = 0$, or
+    $\abs{\delta} \le 3\tol$ without \code{safeSide}, gives the normalized path as one piece.
+\end{itemize}
+
+The method does not node the whole raw curve. It finds only the cuts that it needs:
+\begin{enumerate}
+  \item Build the raw curve of the path walked there and back, without the run reduction of the region offsets.
+    Thus the elements stay in the order of the walk, and no candidate is replaced by a chord.
+  \item The candidates are the offsets of the segments on the side asked, the joins at the interior vertices that
+    turn away from that side, and the connectors at most $4\tol$ long on the way out. A connector of this length is
+    the chord of about 1~ulp that the raw curve puts at a vertex whose turn is zero only to rounding: a line that
+    meets a tangent fillet, a collinear break, or a nearly flat concave vertex.
+  \item Cut each candidate at each point where the contact kernel (section~\ref{sec:ch09-contacts}) says that it
+    meets another element of the raw curve. The pairs come from a box tree. An arc of more than a quarter turn is
+    split in two for the kernel.
+  \item Vote on each stretch between two cuts by its least exact distance from the source, as
+    \code{sourceDistance} gives it. The stretch is valid if this distance is at least the limit of C8: $\offd - \tfrac52\tol$ with \code{safeSide},
+    $\offd - \tfrac32\tol$ without.
+  \item Merge the valid stretches, and measure each merged stretch exactly against the source. It must keep
+    $\abs{\delta}$ with \code{safeSide}, and $\abs{\delta} - 3\tol$ without. A stretch that fails is halved, to a
+    depth of 24. A part that still fails is left out, and the status is \code{Repaired}. Thus the distance bound of
+    each piece holds by construction, whatever the cuts.
+  \item Join consecutive valid stretches into one piece where they end at the same point. The contact points of the
+    kernel are symmetric bit for bit, so a crossing of the offset with itself is crossed exactly.
+  \item In each piece, merge each segment of at most $\tol$ into a neighboring line, and measure the merged line
+    exactly again. The merge is not made if the measure fails. Arcs keep their ends, so their centers stay where G7
+    puts them. The ends of a piece do not move.
+\end{enumerate}
+Thus the function removes the self-intersections of the whole path, not only those between neighbors.
+
+\begin{lstlisting}
+// Finishing chain of a lathe profile: nose-center path on the material side.
+SideOffset chain = offsetSide(profile, noseRadius);  // > 0: left of the direction
+for (const Tag& t : chain.dropped) {
+    // segment t.seg of element t.path is too small to follow
+}
+// chain.status == Status::Ok on a clean run; read it on each call
+\end{lstlisting}
+
+\subsection{Cost}\label{sec:ch07-open-time}
+
+The times below are the fastest of 3 runs on one performance core of an Intel Core i9-14900T in a Release build
+(indicative: the computer runs other work on its other cores), measured with a probe linked
+against the library, with the default options unless stated. The main contour of the drawing bird1 has \num{18046}
+vertices. For \code{offsetSide}, this contour is opened at its first vertex.
+\begin{itemize}
+  \item \code{offsetOpen}, bands of bird1 with round joins: 0.27~s at 0.25~mm, 0.31~s at 1~mm and 0.32~s at 5~mm.
+  \item \code{offsetSide} of the opened bird1 outline: 0.26~s at $-1$~mm, 0.27~s at $+1$~mm, 0.63~s at $-5$~mm and
+    0.64~s at $+5$~mm. Each result is \code{Status::Ok} with no rejected edge.
+  \item Miter and square joins cost much more than round joins. An offset of a region of bird1 or bird2 at
+    $\pm 3$~mm with miter joins takes 7.4 to 10.5 times the round offset, and with square joins 12.9 to 19.1 times
+    (table~\ref{tab:ch01-joins}). On a generated outline of \num{2000} vertices (seed 2027) at $\pm 3$, the ratio is
+    9.1 to 9.9 (miter) and 17.2 to 18.3 (square).
+  \item The pencil: an open polyline of $N$ segments that flattens an arc of radius 5, at \code{halfWidth} 5, with
+    the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.04, 0.09 and 0.14~s, $N = 1000$
+    takes 0.42, 0.57 and 0.77~s, and $N = 3000$ takes 3.58, 4.57 and 4.60~s (round, miter, square). The closed
+    3000-gon shrunk by its radius takes 0.001~s, and shrunk by 4.9 it takes 0.41~s.
+\end{itemize}
+
+\subsection{Limits}\label{sec:ch07-open-limits}
+
+These cases have tests of their own:
+\begin{itemize}
+  \item \textbf{Tangent and collinear vertices.} One continuous offset comes back as one piece at tangent and
+    collinear vertices, on lathe profiles and on the Breakme outline at $\pm 1$~mm. The opened bird1 outline gives
+    \code{Status::Ok} with no rejected edge at $-1$ and $-5$~mm.
+  \item \textbf{A densely flattened arc.} An open polyline of \num{1000} or \num{3000} segments that flattens an arc
+    of radius 5, at \code{halfWidth} 5, gives a clean status, one loop, and an area within $10^{-4}$ of the closed form
+    with each join type (OO11).
+  \item \textbf{Cusps inside a path.} Miter and square corners at a cusp, and \code{offsetSide} at a cusp, are tested
+    in 8 orientations (OO7); \code{offsetSide} puts the half-turn arc on the side asked for.
+  \item \textbf{A band across a join of almost no length.} OO12 tests the bird1 outline as a band at 1.5, 2 and 3~mm
+    against $\operatorname{offset}(R, w) - \operatorname{offset}(R, -w)$, where $R$ is the region inside the outline
+    and $w$ the half width.
+  \item \textbf{\code{dropped}.} Each source segment is listed once, and only when no part of it survives, also for
+    an arc above the radius cap.
+  \item \textbf{Check S3 of \code{offsetSide}} asks for the samples at a computed distance of $\offd - \tol/1024$ or
+    more.
+\end{itemize}
+
+\begin{warning}
+These items stay open (items 15 to 18 of section~\ref{sec:ch01-items}). None of them stops the use of the open
+offsets for normal tool paths:
+\begin{itemize}
+  \item \textbf{Miter and square joins are slow.} An offset with miter joins takes 7.5 to 11.0 times the round
+    offset, and with square joins 14.7 to 23.5 times (table~\ref{tab:ch01-joins}); on a generated outline of
+    \num{2000} vertices the ratio is about 9 to 10 (miter) and 19 to 21 (square). The corner booleans cause it;
+    corners built into
+    the raw curve would remove them. This applies to \code{offset} and to \code{offsetOpen}. The results are correct;
+    this is speed only.
+  \item \textbf{The margin of the stack trim} is argued but has no numbered check, and the stack does not continue
+    across the start of a closed path. No failure is known.
+  \item \textbf{A welded source segment is listed in \code{dropped}.} A source segment of $\tol/2$ or less
+    is welded away and listed in \code{dropped}, but its offset, shorter than $\tol$, is a point of the true
+    one-sided offset. Check S5 can then report a fault. Only a path made for it, with a segment of $10^{-12}$, shows
+    this; the fuzz and the default suite do not meet it.
+  \item \textbf{S3 near a cusp.} S3 asks for the samples at a distance in $[\offd - \tol/1024, \offd)$ too. At
+    a turn within about $10^{-5}$~rad of half a turn, a covered end falls in this band, and S3 can fail while the
+    result is right.
+  \item \textbf{G2 and G7 for an arc above the radius cap.} These checks are stated against the arcs of the source as
+    given, and such an arc is replaced by chords. The joins about the vertices of the chords have the tag of the arc;
+    this is correct. Each line of \code{offsetOpen} and \code{offsetSide} is checked against the set that its tag
+    names, and a line with the tag of such an arc is measured against the arc (bound $2\tol$; worst $0.49994\tol$ in
+    \tname{p_openoffset_h4}). The check of the arcs states G7 against the ends of the source segment. No output arc
+    with such a tag is expected, because these joins have the turn of a chord and are written as lines.
+    \tname{p_openoffset_h4} does not fail if its case has no such line, and the same rule in P17 of
+    \tname{p_offset} is reached by no test case.
+  \item \textbf{Very short segments between two arcs.} A piece segment of at most $\tol$ between two arcs is kept,
+    because a merge would move an arc end. None occurs in the tests.
+  \item \textbf{A connector a little over $4\tol$ long.} At a nearly flat concave vertex, such a connector is not a
+    candidate. A valid run through it could come back as two pieces 4 to $8\tol$ apart. The check S6 would report
+    it. None occurs in the tests.
+  \item \textbf{Cost on long jittered chains.} \code{offsetSide} works on the raw curve without the run reduction.
+    On long jittered chains at a large distance, its contact search is close to quadratic in the length of the tight
+    runs. Realistic profiles and the opened bird1 outline are fast.
+  \item \textbf{Range of the tests.} Scales beyond $2^{-4}$ to $2^{6}$ in \tname{t_openoffset} and 1 to 500 in
+    \tname{p_openoffset}, features under $\tol$, and near-degenerate families are not tested. Nor is
+    \code{offsetSide} without \code{safeSide} on paths that come back within $3\tol$ of themselves.
+  \item \textbf{Measures of the tests.} P12 measures 0 on each case, because the xor slivers are below the sliver
+    size; a finer measure would show the true margin. The miter family of \tname{d_open} has no crossings and no
+    spikes, where Clipper2 and CamClip differ by definition.
+\end{itemize}
+Use round joins for large drawings, and read the status of each result.
+\end{warning}
+
+% =====================================================================================================================
+\section{Sweeps: A Shape Moved along a Path}\label{sec:ch07-sweep}
+
+\code{sweep} is in \file{src/sweep}. Section~\ref{sec:ch07-sweep-limits} gives its limits.
+
+\begin{lstlisting}
+Region sweep(const Region& shape, const Path& path,
+             const Options& opt = Options(), Report* report = nullptr);
+\end{lstlisting}
+
+\code{sweep(shape, path)} gives all points that the region \code{shape} covers while its origin moves along
+\code{path}. The shape does not turn. This is the Minkowski sum of the shape and the path. A path of one point gives
+the translated shape. Let $p_0$ be the first point of the path. Then
+\begin{equation}
+\operatorname{sweep} = (\text{shape} + p_0) \;\cup \bigcup_{s,\,g} \operatorname{patch}(s, g),
+\label{eq:ch07-sweep}
+\end{equation}
+where $s$ runs over the shape segments, $g$ over the path segments, and $\operatorname{patch}(s, g)$ is the set of
+sums of a point of $s$ and a point of $g$. A point that the shape covers at some position either stays inside the
+shape while the position moves back to $p_0$, or the boundary of the shape passes over it on the way. The sum is the
+filled one: no hole appears where the path segments are short.
+
+Only the front faces of each patch are necessary. Let $s'$ be the tangent of $s$ in the direction of its
+loop (the region on its left), and $g'$ the tangent of $g$ in the direction of the path. When the position moves
+back to $p_0$, the shape can leave a point only through a boundary point whose outward normal points along $g'$.
+Thus only the parts of a patch with $s' \times g' \le 0$ are necessary. The parts with $s' \times g' = 0$ have no
+area, and the operation keeps the parts with $s' \times g' < 0$. Their union with the shape at $p_0$ is the sweep
+exactly, because the sweep is the closure of its interior. This halves the pieces.
+
+The operation cuts each patch where the tangents of $s$ and $g$ are parallel. On each part, the map from the two
+parameters to the sum is one-to-one, so each kept part is a simple piece with positive orientation
+(table~\ref{tab:ch07-patches}). A side of a piece is a translated copy of $s$ (at a path vertex), a translated copy
+of $g$ (at a shape vertex), or an envelope arc. Many patches share one copy. Each copy is split at the cuts of all
+the patches that share it, so that the shared copies are identical, bit for bit. All pieces and the shape at
+$p_0$ go into one channel of one region operation, and the operation selects the faces with $\wind \ge 1$. The shape
+at $p_0$ goes in first, so its tags win on coincident edges.
+
+\begin{table}[htbp]
+\caption{The pieces of one patch of a sweep}\label{tab:ch07-patches}
+\begin{tabularx}{\linewidth}{@{}P{2.0cm}P{2.4cm}L@{}}
+\toprule
+\textbf{Shape segment} & \textbf{Path segment} & \textbf{Pieces} \\
+\midrule
+line & line & One parallelogram if it faces front; none if the two lines are parallel. \\
+line & arc (or arc and line) & The arc is cut where its tangent is parallel to the line. Each part that faces front
+  gives a four-sided piece: the arc part at both ends of the line, and the line at both ends of the arc part. \\
+arc, radius $r_s$ & arc, radius $r_g$ & The parameter rectangle is cut along the lines where the two normals are
+  parallel. Each part that faces front is bounded by translated copies of the two arcs and by envelope arcs of radius
+  $r_s + r_g$ (normals equal) or $\abs{r_s - r_g}$ (normals opposite) about the sum of the two centres. \\
+\bottomrule
+\end{tabularx}
+\src{\file{src/sweep/patches.h}, \file{patches.cpp}.}
+\end{table}
+
+\begin{itemize}
+  \item \textbf{Tags.} A translated shape segment has kind \code{SweepShape} and the tag of the shape segment. A
+    translated path segment has kind \code{SweepPath}, and an envelope arc kind \code{SweepEnvelope}; both carry the
+    tag of the path segment. Thus a lathe program can tell which stock edges the tool left and which the move left.
+  \item \textbf{Circle shortcut.} If the shape is one loop and \code{isCircle} is true for it, with centre $c$ and
+    radius $r$, \code{sweep} is \code{offsetOpen} of the path moved by $c$, at the distance $r$, without
+    \code{safeSide} and with the exact check. The centre can be at any point. G6 puts the result within
+    $3\tol$ of the exact band, and the shape is within $\tol$ of its circle, so G3 holds. The tags of the result are
+    changed to the kinds of a sweep: an offset line becomes \code{SweepPath}, an offset arc \code{SweepEnvelope}, and a
+    join or a cap \code{SweepShape}. A cap or join arc is split at the directions of the vertices of the circle, and
+    each part takes the tag of the shape segment that covers it. A join or cap of a small turn, whose sagitta is under
+    $\tol/2$, is written as a line. Such a line takes the tag of the shape segment that holds its outward normal: the
+    direction from the path vertex to the middle of the line. The first segment of the circle can be $2r$ away from
+    the line, so it would be the wrong tag. A nose circle of radius $r_n$ along a line gives a stadium. Along an arc of radius $r_p$, it gives arcs of radius $r_p + r_n$ and $\abs{r_p - r_n}$ and two end caps.
+  \item \textbf{Guarantee.} G3 applies: each point of the result boundary is within $4\tol$ of the exact boundary of
+    the Minkowski sum.
+  \item \textbf{Tolerance.} $\tol$ is the tolerance of the box of the path plus the box of the shape. A tolerance
+    that you give in \code{opt.eps} is used down to the floor of that box. \code{Report::eps} gives the value
+    that was used.
+  \item \textbf{Status.} An empty shape or an empty path gives an empty result with \code{Status::Ok}. A coordinate
+    that is not finite or is outside the domain gives an empty result with \code{Status::InvalidInput}. If the region
+    operation fails all its attempts, the result is the safe result of table~\ref{tab:ch07-fallback} with
+    \code{Status::Fallback}. The circle shortcut gives the status of \code{offsetOpen}.
+\end{itemize}
+
+\begin{lstlisting}
+// One lathe move, as one true segment: no flattening of the move.
+Path move;
+move.moveTo({z0, r0}).arcTo({z1, r1}, {zc, rc}, /*clockwise*/ true);
+Region swept = sweep(insert, move);
+stock = subtract(stock, swept);
+\end{lstlisting}
+
+\subsection{Measured Results}\label{sec:ch07-sweep-results}
+
+Table~\ref{tab:ch07-sweep-results} gives the worst case of each check of the sweeps in the guarantee report. The
+oracle of the tests works from the definition, in long double, and uses nothing of the construction.
+Section~\ref{sec:ch11-offset} gives the tests. Every result of the tests is \code{Status::Ok} at attempt~0, with a
+clean structure (P4), and no test gives \code{Status::Fallback}.
+
+\begin{table}[htbp]
+\centering
+\caption{Measured worst cases of \code{sweep}}\label{tab:ch07-sweep-results}
+\small
+\begin{tabularx}{\linewidth}{@{}LP{0.3\linewidth}P{0.14\linewidth}@{}}
+\toprule
+\textbf{Check} & \textbf{Worst measured} & \textbf{Bound} \\
+\midrule
+P21, points on the wrong side: \tname{t_sweep} (592 results); \tname{p_sweep} (48 cases) & 0; 0 & 0 \\
+G3, result boundary from the exact sweep: \tname{t_sweep}; \tname{p_sweep} & $0.040\tol$; \num{3.0e-5}~$\tol$ &
+  $4\tol$ \\
+T1, each segment from the set that its tag names: \tname{t_sweep}; \tname{p_sweep}; \tname{p_sweep_h4} &
+  \num{2.34e-5}; \num{1.9e-5}; \num{3.5e-7}~$\tol$ & $4\tol$ \\
+T2, wrong kind, unnamed segment, or a line copy not parallel & 0 & 0 \\
+SW1, closed-form areas: rectangle; rounded rectangle & exact; \num{1.9e-16} relative & \num{1e-12} relative \\
+SW1, stadium; annular sector, in $\tol$ times the perimeter & 0; \num{1.6e-7} & 4 \\
+SW5, circle shortcut against the patches, xor area & 0 & $8\tol$ times the perimeters \\
+SW6, sweep outside the safe result & 0 & 0 \\
+G14: not deterministic; not exact under scaling by $2^k$ & 0; 0 & 0 \\
+\tname{d_sweep} DSW1, points that disagree with Clipper2 (64 cases) & 0 & 0 \\
+\tname{d_sweep} DSW2, area difference, in units of the slack & 0.051 & 1 \\
+\bottomrule
+\end{tabularx}
+\src{\file{docs/guarantees.md}: \tname{t_sweep} (\num{6512} checks), \tname{p_sweep} (531), \tname{p_sweep_h4},
+\tname{d_sweep} (384), each with 0 failures.}
+\end{table}
+
+The long test \tname{p_sweep_long} runs \num{4000} cases (seed 10) in four parts: 0 failures, T1 worst $0.125\tol$,
+G3 worst $1.1\tol$, P21 0 wrong of \num{1076107} classified points, 0 results not clean, 0 \code{Fallback}. SW11 of
+\tname{t_sweep} runs 256 discs along paths that turn by \num{1e-6} to \num{2e-5}~rad, each with a join of the circle
+shortcut written as a line, and checks the tag of that line (T1 worst \num{2.3e-5}~$\tol$). \tname{p_sweep_h4} runs
+one case of \tname{p_sweep_long_1} with such a line.
+
+\subsection{Cost}\label{sec:ch07-sweep-time}
+
+The design sets a target of 30~\si{\micro\second} for the \code{sweep} of one move of a lathe insert (W1). It is not
+met (table~\ref{tab:ch01-times}): for an 80~degree insert of 8 segments, a line move takes 0.31~ms and a 90~degree
+arc move 5.2~ms; for a polygon of 60 edges, 0.93 and 17.8~ms (medians of three runs). That is about 10 to 590 times
+the target. The public benchmark (table~\ref{tab:ch11-workload}) gives 0.17 to 0.45~ms for one move of a round tool
+and 0.21 to 13.5~ms for one move of an insert of 16 lines on an Intel Xeon W-2255. The cost is the fixed cost of each region operation: the noding, the labels, and the checks of a few
+dozen segments. The patches themselves cost little.
+
+\subsection{Limits}\label{sec:ch07-sweep-limits}
+
+These items are open (items 19 to 21 of section~\ref{sec:ch01-items}):
+\begin{itemize}
+  \item \textbf{Speed of one move.} One move is about 10 to 590 times over its target
+    (section~\ref{sec:ch07-sweep-time}). The cause is the fixed cost of each region operation. A direct path for
+    small input, for example a convex shape along one segment, and a lower fixed cost would remove it.
+  \item \textbf{Arcs.} An arc move of W1 costs about 17 to 19 times a line move. In the public benchmark an arc move of
+    the round tool costs 1.0 to 2.7 times a line move, and of the insert of 16 lines 2.3 to 64 times, the most for
+    a long arc of small radius.
+  \item \textbf{Long tests.} \tname{d_sweep_long} (500 cases for each family) and \tname{p_sweep_long} pass on
+    Linux x86-64 and on macOS ARM64 (section~\ref{sec:ch11-long}).
+  \item \textbf{Extreme scales.} Input near the bounds of the domain, and a shape many orders of magnitude smaller
+    than the path, are not tested. The tests use relative scales from $10^{-3}$ to $10^{3}$.
+  \item \textbf{Very narrow pieces.} A front part that is only a few units in the last place wide goes to the
+    noding as a very small loop. No proven minimum size removes such loops. None fails in the tests.
+  \item \textbf{The oracle.} The inside test of the oracle is a sampled lower bound. Some deep points are not
+    classified: with the points in the margin, 16\,\% of the points of \tname{p_sweep}.
+  \item \textbf{Few cases.} Shapes of loops that touch at a point, and shapes with holes larger than the reach of
+    the path, have only a few cases.
+  \item \textbf{Tags of the shortcut.} The retagging of the circle shortcut maps only the kinds \code{Offset},
+    \code{Join} and \code{Cap}. Another kind would stay as it is, and T2 would count it as wrong. When no segment of
+    the circle holds an angle, the first segment of the circle names the part. Neither occurs in a test. An
+    assertion or an explicit map is necessary.
+  \item \textbf{The bound of a line join.} For a line join whose chord spans a vertex direction of the circle, the
+    bound is an argument, not a full proof. It needs the adjacent path segment to be at least $rD/2$ long, where $D$
+    is the turn of the join. T1 measures it: worst $0.125\tol$ in \num{4000} cases and \num{2.3e-5}~$\tol$ in SW11.
+  \item \textbf{The oracle near flat path arcs.} The oracle of P21 is wrong near path arcs with $\abs{\bulge}$ of
+    about \num{1e-8} to \num{1e-3}, as an arc fit gives. It reports a point as outside by 8 to $64\tol$ when it is
+    inside by the same amount; a brute force agrees with the library. Thus P21 can give a false alarm on such a path,
+    and it could hide a wrong inside result there. The generators of \tname{p_sweep} do not make such arcs. G3 and T1
+    are under $1\tol$ on these cases.
+  \item \textbf{\tname{p_sweep_h4}} does not check that its case still has a line join of the shortcut. If the
+    generator or the library changes, it can pass and test nothing. SW11 has such a check.
+\end{itemize}
+Read the status of each result.
+
+% =====================================================================================================================
+\section{Polyline Fit and Simplification}\label{sec:ch07-polyline}
+
+These functions convert between dense polylines and true segments, and clean a path for a controller. They are in
+\file{src/polyline}. \code{flatten} is in chapter~\ref{ch:measure}. The signatures are those of \file{include/camclip/polyline.h}:
+
+\begin{lstlisting}
+Path fitArcs(const std::vector<Point>& points, bool closed, double tol);
+
+enum class KeepOff { Neither, Left, Right };
+Path simplify(const Path& path, double tol, KeepOff keepOff = KeepOff::Neither);
+
+enum class Bias { Either, Shrink, Grow };
+Region simplify(const Region& region, double tol, Bias bias = Bias::Either,
+                const Options& opt = Options(), Report* report = nullptr);
+
+Path tidy(const Path& path, double minLength, double minSagitta);
+\end{lstlisting}
+
+The \code{tol} of \code{fitArcs} and \code{simplify}, and the \code{minLength} and \code{minSagitta} of \code{tidy},
+are distances in $[0, 2^{250}]$. If a value is outside this range, or the input is outside the domain
+(section~\ref{sec:ch04-domain}), the result is empty, and \code{simplify} of a region reports
+\code{Status::InvalidInput}. A tolerance of 0 is exact: \code{fitArcs} then removes only the vertices that are
+exactly collinear. The output vertices of \code{fitArcs}, \code{tidy} and \code{simplify} of a path are input
+vertices (G15). \code{fitArcs} computes only bulges, and \code{tidy} only sets bulges to 0.
+
+\subsection{Arc Fit: \texttt{fitArcs}}\label{sec:ch07-fitarcs}
+
+\code{fitArcs(points, closed, tol)} gives lines and arcs within \code{tol} of the polyline, and each input vertex is
+within \code{tol} of the result. Use it for digitized input, for example an outline from a scanner. The method is
+this:
+\begin{enumerate}
+  \item Remove repeated points, and a closing point that is equal to the first point.
+  \item For a closed loop, start at the sharpest corner. For an open path, start at the first point. Try the longest
+    span first. Find the end of the span by doubling and bisection. The cost is $O(n \log n)$.
+  \item Accept a span as a line if each vertex between its ends is within \code{tol} of the chord \emph{segment},
+    with the rounding on the safe side. The distance to a segment is convex, so this bound holds in both directions.
+  \item Otherwise, accept it as an arc through its first, middle, and last vertex if the arc is at most half a turn,
+    its radius is at most $2^{20}$ chords, the vertices progress monotonically about the center $c$ inside the wedge
+    of the arc, and
+    \begin{equation}
+    d + s(r - d, L) + m \le \text{tol}, \qquad s(\rho, L) = \frac{L^2/4}{\rho + \sqrt{\rho^2 - L^2/4}},
+    \label{eq:ch07-fitbound}
+    \end{equation}
+    where $r$ is the radius of the arc, $d$ the largest $\bigl\lvert\abs{v - c} - r\bigr\rvert$ over the vertices
+    $v$, $L$ the longest polyline edge, and $m = 2^{-46}(r + \text{chord})$ a margin for the rounding of the center,
+    the radius and the distances.
+\end{enumerate}
+The term $s(\rho, L)$ is the sagitta of a chord of length $L$ on a circle of radius $\rho$. An edge whose ends are
+at a radius of at least $\rho$ has no point nearer the center than $\sqrt{\rho^2 - L^2/4}$. Thus each point of the
+polyline is within $d + s(r - d, L)$ of the circle. The angles about $c$ are monotone, so that distance is the
+distance to the arc. The bound holds in the other direction too, because the polyline crosses each ray of the wedge.
+The edge term $\ell^2/(8r)$ is the small-angle value of $s(r, L)$ and is less than it, so it is not a bound. The test measures the arc that the caller gets: the center and the radius are those of the
+stored bulge. The arc ends are input points, so a closed output is exactly closed.
+
+At 0.01~mm, \code{fitArcs} makes 261 segments (238 arcs) of the \num{18684} segments of the bird1 contours, and 661
+segments (606 arcs) of the \num{20075} segments of bird2.
+
+\paragraph{The biarc construction.} A second construction, from the embedded-motion paper, is the biarc. It joins $p_0$ with unit tangent $\vect{t}_0$ to $p_1$ with unit tangent $\vect{t}_1$ by two arcs that
+meet with a common tangent at a point $m$ (figure~\ref{fig:ch07-biarc}). With equal tangent lengths $\ell$ and
+$\vect{v} = p_1 - p_0$,
+\begin{equation}
+2\,(1 - \vect{t}_0\cdot\vect{t}_1)\,\ell^2 + 2\,\vect{v}\cdot(\vect{t}_0 + \vect{t}_1)\,\ell - \vect{v}\cdot\vect{v}
+= 0, \qquad m = \tfrac12\bigl(p_0 + p_1 + \ell\,(\vect{t}_0 - \vect{t}_1)\bigr),
+\label{eq:ch07-biarc}
+\end{equation}
+and the tangent at $m$ has the direction $\vect{v} - \ell\,(\vect{t}_0 + \vect{t}_1)$. An arc from $p$ with unit
+tangent $\vect{t}$ to $q$ has the signed radius $\abs{q - p}^2 / \bigl(2\,\vect{t}\times(q - p)\bigr)$. A fit must
+accept a biarc only by a proven distance bound, not by sampling. \code{fitArcs} uses arcs through three input
+vertices with the bound of equation~\eqref{eq:ch07-fitbound}; it does not use biarcs. The biarc is given here because it is the construction to use where the tangents at both ends are
+known.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=2.2,font=\sffamily\small]
+  % p0 = (0,0), t0 = (1,0); p1 = (4,1), t1 = (1,0). l = |v|^2 / (4 v.x) = 17/16. m = (2, 0.5).
+  % First arc: center (0, 4.25), radius 4.25, 270 -> 298.07 deg. Second arc: center (4, -3.25), 118.07 -> 90 deg.
+  \coordinate (P0) at (0,0);
+  \coordinate (P1) at (4,1);
+  \coordinate (A) at (1.0625,0);
+  \coordinate (B) at (2.9375,1);
+  \coordinate (M) at (2,0.5);
+  \draw[constr] (P0) -- (A) -- (B) -- (P1);
+  \draw[constr] (0,0) -- (0,0.9);
+  \node[construct,anchor=south,font=\sffamily\footnotesize] at (0,0.9) {to center 1};
+  \draw[constr] (4,1) -- (4,0.1);
+  \node[construct,anchor=north,font=\sffamily\footnotesize] at (4,0.1) {to center 2};
+  \draw[offsetpath] (P0) arc[start angle=270,end angle=298.07,radius=4.25]
+                         arc[start angle=118.07,end angle=90,radius=4.25];
+  \draw[boundary,-{Stealth[length=2mm]}] (P0) -- (0.55,0) node[pos=1,above,navy] {$\vect{t}_0$};
+  \draw[boundary,-{Stealth[length=2mm]}] (P1) -- (4.55,1) node[pos=1,above,navy] {$\vect{t}_1$};
+  \node[vtx] at (P0) {};
+  \node[vtx] at (P1) {};
+  \node[vtx] at (M) {};
+  \fill[construct] (A) circle (1.2pt);
+  \fill[construct] (B) circle (1.2pt);
+  \node[anchor=north] at (P0) {$p_0$};
+  \node[anchor=south] at (P1) {$p_1$};
+  \node[anchor=north west] at (M) {$m$};
+  \node[anchor=north,font=\sffamily\footnotesize] at ($(P0)!0.5!(A)$) {$\ell$};
+  \node[anchor=south,font=\sffamily\footnotesize] at ($(B)!0.5!(P1)$) {$\ell$};
+  \node[anchor=north,construct,font=\sffamily\footnotesize] at (A) {$p_0 + \ell\vect{t}_0$};
+  \node[anchor=south,construct,font=\sffamily\footnotesize] at (B) {$p_1 - \ell\vect{t}_1$};
+\end{tikzpicture}
+\caption{A biarc from $p_0$ to $p_1$ with equal tangents $\vect{t}_0 = \vect{t}_1$. The two arcs meet at $m$, the
+middle of the dashed line between $p_0 + \ell\vect{t}_0$ and $p_1 - \ell\vect{t}_1$, with a common tangent along
+that line. With $\vect{t}_0 = \vect{t}_1$ the quadratic term of equation~\eqref{eq:ch07-biarc} is zero, and $\ell = \abs{\vect{v}}^2/(4\,v_x)$.}
+\label{fig:ch07-biarc}
+\end{figure}
+
+\subsection{Simplification: \texttt{simplify}}\label{sec:ch07-simplify}
+
+\code{simplify(path, tol, keepOff)} gives fewer segments. The Hausdorff distance to the input is at most \code{tol}.
+It has two steps. Each step works on its own segments, so their errors do not add:
+\begin{enumerate}
+  \item \textbf{Arcs.} Without a side (\code{KeepOff::Neither}), neighboring arcs of one circle merge. A group of
+    arcs of one direction from $a$ to $b$ becomes the arc through $a$, the junction nearest the middle of the group,
+    and $b$. The merge is accepted if that arc is at most half a turn, each junction is in its wedge in order, and
+    for each arc $i$ of the group $\abs{c_i - c} + \abs{r_i - r} + m \le \text{tol}$, with $c$ and $r$ the center and
+    the radius of the merged arc. A group has at most 256 arcs, and it does not cross the start of a closed path.
+    With \code{KeepOff::Left} or \code{KeepOff::Right}, each arc stays as it is.
+  \item \textbf{Lines.} Each run of lines between arcs gets Ramer--Douglas--Peucker, with the distance to the chord
+    \emph{segment}. A loop without arcs has two anchors: its smallest vertex and the vertex farthest from it. With
+    \code{KeepOff::Left}, a chord is refused while a skipped vertex is strictly to its right, by an exact orientation
+    test. Thus the stretch that a chord replaces is in the closed half-plane to the left of the chord, and the result
+    never passes on the left of the input, seen along the path. \code{KeepOff::Right} is the mirror. The split is at
+    the vertex farthest from the chord among those that fail.
+\end{enumerate}
+The output vertices are input vertices, with their coordinates, bulges and tags (G15). A chord has the tag of the
+first segment that it replaces. A merged arc has the tag of the first arc of its group.
+
+A dense exact offset can thus be thinned for G-code and never move towards the part:
+
+\begin{lstlisting}
+// Tool path outside the part, going counterclockwise: the part is on the left.
+Path thin = simplify(centre[0].path, 0.001, KeepOff::Left);
+\end{lstlisting}
+
+A one-sided \code{simplify} keeps each convex join arc of a grown offset, because each chord across such an arc
+would move towards the part. It also removes fewer vertices. At 0.01~mm the bird1 contours become
+\num{1557} segments without a side, \num{6619} with \code{Left}, and \num{8058} with \code{Right}.
+
+Clipper2 has \code{SimplifyPaths}. On the bird drawings, CamClip keeps 0.94 to 0.99 times as many vertices as
+Clipper2, and on jittered polygons about 1.08 times as many. The results of Clipper2 go to 1.12 to 1.27 times
+\code{tol} from the input. Clipper2 does not state a bound for this distance.
+
+\paragraph{Regions.} \code{simplify(region, tol, bias)} simplifies each loop with the side that keeps it inside the
+region (\code{Bias::Shrink}: the region is on the left of each loop, so \code{KeepOff::Right}) or outside it
+(\code{Bias::Grow}: \code{KeepOff::Left}), or without a side (\code{Bias::Either}). The loops then go through
+\code{makeRegion} with \code{NonZero}. Where the region is narrower than \code{tol}, a chord can cross a part of the
+region that is not its own stretch. Thus a per-loop side is not sufficient. \code{Shrink} intersects the simplified
+loops with the input region, and \code{Grow} unites them with it, in one call of the kernel. The guarantee
+is stated for sets:
+\begin{itemize}
+  \item \code{Shrink} gives a result inside the input region, and \code{Grow} a result that contains it, both to the
+    G3 bound of the boolean, $4\tol$.
+  \item Each point farther than \code{tol} from the input boundary keeps its membership.
+  \item The result boundary is within $\text{tol} + 4\tol$ of the input boundary.
+  \item A loop is never lost by its own simplification. If a simplified loop has zero area, an area of the
+    other sign, or an area of at most $\tol$ times its length, the input loop is used in its place. Thus a small
+    hole is not filled and a small island is not removed by its own simplification.
+\end{itemize}
+The other direction is not guaranteed for regions. Loops that are nearer each other than \code{tol} can merge. The
+input boundary between them is then farther than \code{tol} from the result (section~\ref{sec:ch07-polyline-limits}).
+The rule for a lost loop is stronger than the set statements ask: each point of a small loop is within \code{tol} of
+the loop itself, so the statements would allow a hole of radius 0.3 at \code{tol} 0.5 to be filled.
+
+\subsection{Cleanup for a Controller: \texttt{tidy}}\label{sec:ch07-tidy}
+
+\code{tidy(path, minLength, minSagitta)} removes the segments that are shorter than \code{minLength} and makes lines
+of the arcs that are flatter than \code{minSagitta}. Use it before output to a controller. It has three steps:
+\begin{enumerate}
+  \item Each segment of zero length is removed: its start vertex is dropped, also across the start of a closed path. A closed path that is one point throughout is returned as it is.
+  \item An arc whose sagitta is less than \code{minSagitta} becomes its chord. The Hausdorff distance between an arc
+    and its chord is its sagitta.
+  \item Short segments are absorbed by reach, not by length along the path. From a kept vertex $v_k$, the walk
+    removes the next vertices while the reach $R$ of the removed segments stays less than \code{minLength}. The reach
+    bounds the distance from $v_k$ of each point of the segments: for a line, the larger distance of its ends; for
+    an arc, the distance of its start plus its length. The next segment (the receiving segment) then starts at $v_k$,
+    with its own bulge and tag. An arc of more than half a turn never receives. A noisy stretch that stays in a small
+    disc goes as a whole, however long it is along the path. Where the forward absorption of a short segment is
+    blocked, the segment is absorbed backwards into the segment before it. This is done only when that
+    segment is a line, or an arc of at most half a turn whose start has not moved, and the reach from the vertex
+    before stays within $\text{minLength} + \text{minSagitta}$. The arc is then fitted again to its new end, and becomes a line if it is flatter
+    than \code{minSagitta}.
+\end{enumerate}
+The last vertex of an open path stays. A closed path is walked from its anchor, the start of its longest segment,
+and the anchor stays. An arc that is flatter than \code{minSagitta} after it moves becomes a line. The Hausdorff
+distance to the input is at most $\text{minLength} + \text{minSagitta}$. Each reach is rounded upwards by a factor
+$1 + 2^{-50}$ for each step, and the sagitta is compared with the same margin, so the bound holds for the exact
+distances.
+
+\subsection{Guarantees and Checks}\label{sec:ch07-polyline-checks}
+
+Guarantee G13 covers these functions: they are within the tolerance of the caller in both directions, and a
+one-sided \code{simplify} is never on the forbidden side. For regions, G13 holds in the form stated above. The checks
+are in \tname{t_polyline} and \tname{d_simplify}:
+\begin{itemize}
+  \item P24 (\code{fitArcs}): a 720-gon of a circle becomes at most 4 arcs, a square with 10 points per side becomes
+    exactly 4 lines, a zigzag is not smoothed, all in 8 orientations and at scales $2^{-4}$ to $2^{6}$ (G14). The
+    deviation is within \code{tol} in both directions, and each arc is at most half a turn.
+  \item P25 (\code{simplify}): the bound in both directions, no input vertex on the forbidden side, fewer segments,
+    G15, and the set statements for regions. P25.6: a small hole and a small island at \code{tol} 0.1, 0.5 and 1,
+    in each bias, keep the membership of their centers, and no loop is lost.
+  \item T1 and T2 (\code{tidy}, and the domain of all three): the bound $\text{minLength} + \text{minSagitta}$ in both
+    directions, no arc flatter than \code{minSagitta}, and an empty result outside the domain. T3: fixed cases and
+    300 random paths with repeated points, short steps and large arcs; no segment of zero length is left.
+  \item DS1 to DS3 (\tname{d_simplify}): the bound, and the vertex counts against Clipper2 \code{SimplifyPaths}.
+\end{itemize}
+The distances of P24, P25, T1 and DS1 are certified maxima: the true maximum is not above the measured value,
+and it is below it by at most the larger of $2^{-24}$ of the value and $2^{-40}$ of the lengths. P24.6 checks the
+oracle itself: an arc against its 96 chords measures its sagitta, and a detour of height 1 measures 0.5.
+Section~\ref{sec:ch11-polyline} gives the tests. The largest is 0.999998 of \code{tol}, for \code{simplify}.
+
+\subsection{Limits}\label{sec:ch07-polyline-limits}
+
+These cases have tests of their own: a closed path with copies of one point in a row through its start, for example
+the closed square $(0,0)$, $(10,0)$, $(10,10)$, $(0,10)$, $(0,0)$, $(0,0)$ with \code{tidy(path, 0.1, 0.01)}, gives no
+segment of zero length (T3); a loop that is one point throughout is returned as it is. A hole of radius 0.3 and an
+island of radius 0.35 at \code{tol} 0.5 and 1 keep their input loops in each bias (P25.6).
+
+\begin{warning}
+These items are open (items 22 to 24 of section~\ref{sec:ch01-items}):
+\begin{itemize}
+  \item \textbf{\code{tidy} can leave segments shorter than \code{minLength}.} This occurs where absorption is
+    blocked by an arc of more than half a turn, or in a thin loop. \tname{t_polyline_long} (\num{20000} cases a
+    family, \num{669683} checks, 0 failures) runs \code{tidy} on \num{20000} random lathe profiles, star loops and
+    dense lines with debris: 78 of \num{576458} output segments are shorter than \code{minLength}. On bird1 and bird2
+    at a \code{minLength} of 0.1~mm, none is. The bound and the removal of segments of zero length hold in each case.
+  \item \textbf{G13 for regions holds in one direction.} The result boundary is within $\text{tol} + 4\tol$ of the
+    input boundary, but not the reverse. Loops that are nearer each other than \code{tol} can merge, and then the
+    input boundary between them is farther than \code{tol} from the result. A sliver that is narrower than
+    \code{tol} everywhere can vanish, as the contract allows. A loop alone is not lost.
+  \item \textbf{A one-sided \code{simplify} thins little.} The output vertices must be input vertices, and each chord
+    of a convex stretch (for \code{Left} and \code{Grow}) or of a concave stretch (for \code{Right} and
+    \code{Shrink}) is on the forbidden side. Thus no vertex of such a stretch can go. The flattened plate with holes
+    stays at 450 segments with \code{Shrink} at \code{tol} 0.01, 0.1 and 0.5. bird1 grown by 3~mm goes from
+    \num{19846} to \num{18686} segments with \code{Shrink} at 0.02~mm, and to \num{11640} with \code{Either}. This is
+    a property of the method (G15 and the one-sided rule), not a violation of a bound.
+  \item \textbf{Extreme scales.} An absolute margin of $2^{-1060}$, and underflow for spans of less than about
+    $2^{-511}$.
+  \item \textbf{Arc merges.} \code{simplify} does not merge arcs across the start of a closed path, and does not
+    merge arcs with a side.
+  \item \textbf{Arcs through the middle vertex only.} \code{fitArcs} tries only the arc through the first, the
+    middle and the last vertex of a span.
+  \item \textbf{New vertices for regions.} The boolean of \code{Shrink} or \code{Grow} could in theory add vertices
+    at crossing points. No test measures this.
+\end{itemize}
+\end{warning}
+
+% =====================================================================================================================
+\section{Cost}\label{sec:ch07-cost}
+
+The kernel costs $O((N + K)\log N)$ time and $O(N + K)$ memory, for $N$ pieces and $K$ contacts. Each operation
+adds the work of table~\ref{tab:ch07-cost}.
+
+\begin{table}[htbp]
+\caption{The pieces that each operation puts into the kernel, and its extra work}\label{tab:ch07-cost}
+\begin{tabularx}{\linewidth}{@{}P{3.0cm}LL@{}}
+\toprule
+\textbf{Operation} & \textbf{Pieces $N$} & \textbf{Extra work} \\
+\midrule
+\code{makeRegion}, booleans & segments of the subtrees that enter the arrangement (an arc counts up to 3) & none \\
+\code{offset}, round & at most about 2 per source segment & $O(n)$ raw curve and reductions; one tree query per
+  result edge; the output check \\
+\code{offset}, miter and square & as round, then the round result plus 4 or 5 per convex vertex & a second kernel
+  pass \\
+\code{offsetOpen}, band & about 4 per source segment & as \code{offset} \\
+\code{offsetRings} & per ring as \code{offset}, on the source & source tree built once \\
+\code{sweep} & shape segments plus about 4 per pair of shape segment and path segment & none \\
+\code{fitArcs}, \code{simplify} of a path & none & $O(n\log n)$ \\
+\code{simplify} of a region & the simplified loops; for \code{Shrink} and \code{Grow}, also the input loops & as
+  for a path, on each loop \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/polyline.h, offset.h}
+\end{table}
+
+The design sets a target of 150~ms and a requirement of 300~ms on \file{bird1.dxf} (three loops, \num{18688}
+vertices) for \code{makeRegion} plus an outside and an inside offset at 3~mm, in a Release build. The same rows run
+on \file{bird2.dxf} and at offsets of 0.5, 25, and 76~mm. The \code{bench} tool reports the times against the
+target, the requirement and its baseline rows, and fails only on a wrong result. There is no thinning pass and no
+cache. Section~\ref{sec:ch07-offset-time} gives the measured times.

@@ -1,0 +1,29 @@
+camclip-case 1
+# p_boolean seed 7 case 83982: status repaired attempt 2 fan ties 0
+# Far from the origin (eps 0.0625), two arcs of one output loop leave a vertex nearly tangent and
+# curve to the same side; the longest chords of the I1 repair in N(S, 3/2), each chosen alone,
+# would cross the other arc. The two chords are chosen together: Ok at attempt 0.
+op boolean op xor
+path closed
+v 15063309300534.33 -7806532557207.3857 1 tag -1 -1 -1
+v 15063309300538.52 -7806532557207.3857 1 tag -1 -1 -1
+end
+path closed
+v 15063309300538.105 -7806532557202.0264 1 tag -1 -1 -1
+v 15063309300540.139 -7806532557202.0264 1 tag -1 -1 -1
+end
+path closed operand 1
+v 15063309300533.221 -7806532557202.0938 1 tag -1 -1 -1
+v 15063309300535.525 -7806532557202.0938 1 tag -1 -1 -1
+end
+path closed operand 1
+v 15063309300535.988 -7806532557204.3926 1 tag -1 -1 -1
+v 15063309300540.043 -7806532557204.3926 0.16367365964995623 tag -1 -1 -1
+v 15063309300539.631 -7806532557203.167 0 tag -1 -1 -1
+v 15063309300539.631 -7806532557201.4863 0.41421356237309515 tag -1 -1 -1
+v 15063309300539.174 -7806532557201.0273 0 tag -1 -1 -1
+v 15063309300537.09 -7806532557201.0273 0.41421356237309515 tag -1 -1 -1
+v 15063309300536.631 -7806532557201.4863 0 tag -1 -1 -1
+v 15063309300536.631 -7806532557202.9121 0.20762706793118527 tag -1 -1 -1
+end
+expect status ok attempt 0 fanTies 0

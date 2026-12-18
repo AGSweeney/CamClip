@@ -1,0 +1,78 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="360" viewBox="0 0 900 360" font-family="system-ui,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif" role="img" aria-label="An arc and its offset in CamClip, and the same arc flattened to chords and offset in a polygon library">
+<title>Arc-native offset against a flattened offset</title>
+<rect x="0.5" y="0.5" width="899" height="359" rx="10" fill="#ffffff" stroke="#d0d7de"/>
+<path d="M450 20 V340" stroke="#d0d7de" stroke-width="1"/>
+<text x="24" y="38" font-size="22" font-weight="700" fill="#1f5fd1" text-anchor="start">CamClip</text>
+<text x="24" y="58" font-size="13" font-weight="400" fill="#4b5563" text-anchor="start">Arcs stay arcs</text>
+<path d="M81.5 216.8 L198.5 216.8 A46.8 46.8 0 0 0 198.5 123.2 L81.5 123.2 A46.8 46.8 0 0 0 81.5 216.8 Z" fill="none" stroke="#101418" stroke-width="2" />
+<path d="M81.5 232.4 L198.5 232.4 A62.4 62.4 0 0 0 198.5 107.6 L81.5 107.6 A62.4 62.4 0 0 0 81.5 232.4 Z" fill="none" stroke="#1f5fd1" stroke-width="2.2" />
+<circle cx="198.5" cy="170" r="2" fill="#101418"/>
+<path d="M198.5 170 L237.29 218.88" fill="none" stroke="#4b5563" stroke-width="0.8" stroke-dasharray="2 2"/>
+<text x="211.89" y="196.44" font-size="11" font-weight="600" fill="#4b5563" text-anchor="end">r 16</text>
+<path d="M231.09 144.32 L239.7 165.11 L264.09 155.01 L255.48 134.22 Z" fill="none" stroke="#4b5563" stroke-width="1" />
+<path d="M264.09 155.01 L285 82" fill="none" stroke="#4b5563" stroke-width="0.8" stroke-dasharray="2 3"/>
+<clipPath id="clip0"><rect x="285" y="82" width="150" height="176"/></clipPath>
+<rect x="285" y="82" width="150" height="176" fill="#f6f8fa" stroke="#4b5563" stroke-width="1"/>
+<g clip-path="url(#clip0)">
+<path d="M509.58 250.44 A312 312 0 0 0 210.42 250.44" fill="none" stroke="#101418" stroke-width="2" />
+<path d="M559.44 159.18 A416 416 0 0 0 160.56 159.18" fill="none" stroke="#1f5fd1" stroke-width="2.4" />
+</g>
+<text x="429" y="98" font-size="12" font-weight="600" fill="#4b5563" text-anchor="end">×6.7</text>
+<path d="M326 212.25 V108.25" fill="none" stroke="#4b5563" stroke-width="1.2" />
+<path d="M322 212.25 H330 M322 108.25 H330" fill="none" stroke="#4b5563" stroke-width="1.2" />
+<text x="319" y="164.25" font-size="12" font-weight="600" fill="#4b5563" text-anchor="end">4 mm</text>
+<text x="368" y="164.25" font-size="12" font-weight="600" fill="#1f5fd1" text-anchor="start">chord error 0</text>
+<text x="474" y="38" font-size="22" font-weight="700" fill="#c2410c" text-anchor="start">Polygon library</text>
+<text x="474" y="58" font-size="13" font-weight="400" fill="#4b5563" text-anchor="start">Arcs flattened to chords, arc tolerance 1 mm</text>
+<path d="M531.5 216.8 L648.5 216.8 A46.8 46.8 0 0 0 648.5 123.2 L531.5 123.2 A46.8 46.8 0 0 0 531.5 216.8 Z" fill="none" stroke="#8a94a0" stroke-width="1" stroke-dasharray="3 3"/>
+<path d="M531.5 232.4 L648.5 232.4 A62.4 62.4 0 0 0 648.5 107.6 L531.5 107.6 A62.4 62.4 0 0 0 531.5 232.4 Z" fill="none" stroke="#8a94a0" stroke-width="1" stroke-dasharray="3 3"/>
+<path d="M648.5 216.8 L681.59 203.09 L695.3 170 L681.59 136.91 L648.5 123.2 L531.5 123.2 L498.41 136.91 L484.7 170 L498.41 203.09 L531.5 216.8 Z" fill="none" stroke="#101418" stroke-width="2" />
+<path d="M651.6 232.4 L693.53 215.03 L712.19 170 L693.53 124.97 L651.6 107.6 L528.4 107.6 L486.47 124.97 L467.81 170 L486.47 215.03 L528.4 232.4 Z" fill="none" stroke="#c2410c" stroke-width="2.2" stroke-linejoin="miter"/>
+<circle cx="648.5" cy="216.8" r="2" fill="#101418"/>
+<circle cx="681.59" cy="203.09" r="2" fill="#101418"/>
+<circle cx="695.3" cy="170" r="2" fill="#101418"/>
+<circle cx="681.59" cy="136.91" r="2" fill="#101418"/>
+<circle cx="648.5" cy="123.2" r="2" fill="#101418"/>
+<circle cx="531.5" cy="123.2" r="2" fill="#101418"/>
+<circle cx="498.41" cy="136.91" r="2" fill="#101418"/>
+<circle cx="484.7" cy="170" r="2" fill="#101418"/>
+<circle cx="498.41" cy="203.09" r="2" fill="#101418"/>
+<circle cx="531.5" cy="216.8" r="2" fill="#101418"/>
+<path d="M681.09 144.32 L689.7 165.11 L714.09 155.01 L705.48 134.22 Z" fill="none" stroke="#4b5563" stroke-width="1" />
+<path d="M714.09 155.01 L735 82" fill="none" stroke="#4b5563" stroke-width="0.8" stroke-dasharray="2 3"/>
+<clipPath id="clip450"><rect x="735" y="82" width="150" height="176"/></clipPath>
+<rect x="735" y="82" width="150" height="176" fill="#f6f8fa" stroke="#4b5563" stroke-width="1"/>
+<g clip-path="url(#clip450)">
+<path d="M959.58 250.44 A312 312 0 0 0 660.42 250.44" fill="none" stroke="#8a94a0" stroke-width="1.2" stroke-dasharray="4 3"/>
+<path d="M1009.44 159.18 A416 416 0 0 0 610.56 159.18" fill="none" stroke="#8a94a0" stroke-width="1.2" stroke-dasharray="4 3"/>
+<path d="M1098.25 643.65 L1098.25 404.85 L929.4 236 L690.6 236 L521.75 404.85 L223.26 1125.48 L223.26 1364.27 L392.11 1533.13 L630.9 1533.13 L799.76 1364.27" fill="none" stroke="#101418" stroke-width="2" />
+<path d="M1202.25 664.33 L1202.25 361.77 L972.48 132 L647.52 132 L433.58 345.94 L119.26 1104.79 L119.26 1407.35 L349.03 1637.13 L673.98 1637.13 L887.92 1423.18" fill="none" stroke="#c2410c" stroke-width="2.4" />
+<circle cx="1098.25" cy="643.65" r="3" fill="#101418"/>
+<circle cx="1098.25" cy="404.85" r="3" fill="#101418"/>
+<circle cx="929.4" cy="236" r="3" fill="#101418"/>
+<circle cx="690.6" cy="236" r="3" fill="#101418"/>
+<circle cx="521.75" cy="404.85" r="3" fill="#101418"/>
+<circle cx="223.26" cy="1125.48" r="3" fill="#101418"/>
+<circle cx="223.26" cy="1364.27" r="3" fill="#101418"/>
+<circle cx="392.11" cy="1533.13" r="3" fill="#101418"/>
+<circle cx="630.9" cy="1533.13" r="3" fill="#101418"/>
+<circle cx="799.76" cy="1364.27" r="3" fill="#101418"/>
+</g>
+<text x="879" y="98" font-size="12" font-weight="600" fill="#4b5563" text-anchor="end">×6.7</text>
+<path d="M840 236 V212.25" fill="none" stroke="#101418" stroke-width="1.2" />
+<path d="M836 236 H844 M836 212.25 H844" fill="none" stroke="#101418" stroke-width="1.2" />
+<text x="847" y="228.13" font-size="12" font-weight="600" fill="#101418" text-anchor="start">s</text>
+<path d="M840 132 V108.25" fill="none" stroke="#c2410c" stroke-width="1.2" />
+<path d="M836 132 H844 M836 108.25 H844" fill="none" stroke="#c2410c" stroke-width="1.2" />
+<text x="847" y="124.13" font-size="12" font-weight="600" fill="#c2410c" text-anchor="start">s</text>
+<path d="M776 236 V132" fill="none" stroke="#4b5563" stroke-width="1.2" />
+<path d="M772 236 H780 M772 132 H780" fill="none" stroke="#4b5563" stroke-width="1.2" />
+<text x="769" y="188" font-size="12" font-weight="600" fill="#4b5563" text-anchor="end">4 mm</text>
+<text x="24" y="292" font-size="13" font-weight="400" fill="#101418" text-anchor="start">Slot with r 12 mm ends, offset 4 mm: the offset ends are</text>
+<text x="24" y="310" font-size="13" font-weight="400" fill="#101418" text-anchor="start">arcs of r 16 mm on the same centres. 2 arcs and 2 lines in,</text>
+<text x="24" y="328" font-size="13" font-weight="400" fill="#101418" text-anchor="start">2 arcs and 2 lines out, with no chord error.</text>
+<text x="474" y="282" font-size="13" font-weight="400" fill="#101418" text-anchor="start">Each half circle becomes 4 chords (chord angle θ = 45°). Sagitta</text>
+<text x="474" y="300" font-size="13" font-weight="400" fill="#101418" text-anchor="start">s = r(1 − cos θ/2) = 0.91 mm: the offset of the chords runs up to s</text>
+<text x="474" y="318" font-size="13" font-weight="400" fill="#101418" text-anchor="start">inside the true offset, so the program must add s as a margin.</text>
+<text x="474" y="336" font-size="13" font-weight="400" fill="#101418" text-anchor="start">At 0.01 mm: 39 chords per half circle, s = 0.0097 mm.</text>
+</svg>

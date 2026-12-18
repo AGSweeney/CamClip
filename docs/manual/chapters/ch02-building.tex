@@ -1,0 +1,1163 @@
+\chapter{Building and Integrating}\label{ch:building}
+
+This chapter tells how to get the source of CamClip, how to build it, and how to run its tests. It gives the
+compiler flags and the reason for each flag, the CMake options and targets, and the check that keeps Clipper2 out of
+the library. It also tells how to add CamClip to another CMake project.
+
+% =========================================================================
+\section{Requirements}\label{sec:ch02-req}
+
+CamClip is written in C++17 and uses the C++ standard library and the thread library of the system only (POSIX
+threads; winpthreads with MinGW). Table~\ref{tab:ch02-tools} gives the tools of the build.
+
+\begin{table}[htbp]
+\centering
+\caption{The tools of the build}\label{tab:ch02-tools}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.22\linewidth}L@{}}
+\toprule
+\textbf{Tool} & \textbf{Note} \\
+\midrule
+C++17 compiler & GCC or Clang (section~\ref{sec:ch02-compilers}). On Windows, for example the MinGW-w64 g++ 13 that
+comes with Qt. \\
+CMake & Version 3.20 or later (\code{cmake\_minimum\_required}). The presets of \file{CMakePresets.json} need the
+same version. \\
+Ninja & The generator of the presets. Other generators work too (section~\ref{sec:ch02-build}). \\
+Git & To clone the repository (section~\ref{sec:ch02-get}), and to apply the patch of the Clipper2 oracle when
+CMake downloads it (section~\ref{sec:ch02-options}). \\
+A POSIX shell or PowerShell & The commands of this chapter are the same in both. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt; CMakePresets.json.}
+\end{table}
+
+\subsection{Compilers}\label{sec:ch02-compilers}
+
+\file{CMakeLists.txt} has flags for GCC, Clang and MSVC. GCC and Clang are tested on x86-64 (Windows with
+MinGW-w64, and Linux) and on 64-bit ARM (macOS and Linux); table~\ref{tab:platforms} lists them. MSVC (Visual
+Studio 2022) builds the library, the tests, and the tools without a warning under \code{/W4 /WX}, and its default
+suite passes; long double is a 53-bit double there, as on Apple ARM. Run the tests of an MSVC build from a developer command prompt,
+because the \code{config} tests configure projects of their own with the same compiler.
+
+The library needs nothing outside the repository, and neither does the default suite of tests: the small DXF
+fixtures are in \file{tests/data/dxf}. Two optional additions make the test run more complete: a folder of large
+sample drawings, and Clipper2 as the oracle of the differential tests (section~\ref{sec:ch02-options}).
+
+% =========================================================================
+\section{Get the Source}\label{sec:ch02-get}
+
+The source is in the public Git repository \url{https://github.com/AGSweeney/CamClip}. Anyone can clone it.
+
+\begin{procedure}{Clone the repository}
+\begin{enumerate}
+  \item Go to the directory that is to hold the source tree.
+  \item Clone the repository:
+\begin{lstlisting}[language=shell]
+git clone https://github.com/AGSweeney/CamClip.git
+cd CamClip
+\end{lstlisting}
+  \item Do the procedures of section~\ref{sec:ch02-build} from the root of the clone. They use relative paths only.
+\end{enumerate}
+\end{procedure}
+
+A new clone builds and runs the default suite with no other files. The differential tests need the Clipper2
+oracle, which CMake can download (\code{CAMCLIP\_FETCH\_CLIPPER2}, table~\ref{tab:ch02-options}). The tests on the
+large sample drawings need a folder of them (\code{CAMCLIP\_SAMPLE\_DIR}). These drawings are not distributed with
+CamClip; without them, the tests that need them record a skip and the benchmark times a generated stand-in outline.
+
+% =========================================================================
+\section{The Source Tree}\label{sec:ch02-tree}
+
+Table~\ref{tab:ch02-tree} gives the directories of the repository.
+
+\begin{table}[htbp]
+\centering
+\caption{The directories of the repository}\label{tab:ch02-tree}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.25\linewidth}L@{}}
+\toprule
+\textbf{Directory} & \textbf{Contents} \\
+\midrule
+\file{include/camclip} & The public headers. \file{camclip.h} includes the planar headers, and \file{camclip3d.h}
+includes \file{camclip.h} and the four 3D headers (section~\ref{sec:ch02-3d}). \\
+\file{src/<module>} & The library, one directory for each module: \code{core}, \code{geom}, \code{measure},
+\code{polyline}, \code{index}, \code{query}, \code{kernel}, \code{arr}, \code{boolean}, \code{offset},
+\code{openoffset}, \code{clip}, \code{sweep}, and for the 3D geometry \code{geometry3}, \code{path3},
+\code{layered}, \code{sweep3}. \\
+\file{cmake} & \file{NoClipper.cmake} and \file{NoClipperTest.cmake} (section~\ref{sec:ch02-noclipper});
+\file{LongLabelTest.cmake} (section~\ref{sec:ch02-tests}); \file{CamClipConfig.cmake.in}, the template of the
+package file, and \file{InstallTest.cmake}, the test of the package (section~\ref{sec:ch02-consume});
+\file{PatchClipper2.cmake}, the patch step of the downloaded Clipper2 oracle. \\
+\file{tests/support} & The test harness \file{check.h}, the generators, the oracles, the DXF reader, the
+\file{.ccl} reader, and the Clipper2 oracle. \\
+\file{tests/unit} & Unit tests, \file{t\_*.cpp}. \\
+\file{tests/diff} & Differential tests against Clipper2 and the fuzz driver, \file{d\_*.cpp}, and
+\file{clipper2-2.0.1.patch}, the change to Clipper2 that the oracle needs. \\
+\file{tests/property} & Property tests, \file{p\_*.cpp}. \\
+\file{tests/replay} & \file{r\_offset\_accuracy.cpp}, the offsets of the drawings. No test replays an
+application. \\
+\file{tests/ccl} & Runners for captured cases, with \file{op\_fuzz.cpp} for the cases of the fuzz driver. \\
+\file{tests/data} & Captured cases (\file{cases/*.ccl}), \file{known\_retries.txt}, the small DXF fixtures
+(\file{dxf}), and the files of the NoClipper test (\file{noclipper}). \\
+\file{tools} & Programs, one for each \file{.cpp} file: \file{ccl\_run.cpp}, \file{bench.cpp} (the timing
+targets), \file{bench\_workload.cpp} (the public benchmark workload, section~\ref{sec:ch11-workload}), and
+\file{guarantee\_report.cpp} (the final guarantee report); \file{bench\_compare.py} compares two runs of the
+benchmark. \\
+\file{examples} & Example programs, built at the top level with the tests: \file{fit\_arcs}, \file{profile\_lines},
+\file{clip\_vs\_clipper2} (with the Clipper2 oracle only), and for the 3D geometry \file{helix\_split} and
+\file{stock3d}, which run in the default suite as \code{example\_helix\_split} and \code{example\_stock3d}.
+\file{gcode\_trim} is a CMake project of its own. \\
+\file{docs} & \file{guarantees.md}, the guarantee report; \file{geometry3d.md}, the contracts and guarantees of the
+3D geometry. \\
+\file{docs/manual} & The source of this manual and \file{build.ps1}, which builds it with Tectonic. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt.}
+\end{table}
+
+\file{CMakeLists.txt} finds the sources and the tests by glob (\code{CONFIGURE\_DEPENDS}). Thus a new source file
+or test file needs no edit of \file{CMakeLists.txt}. A new \file{tests/unit/<name>.cpp} becomes one executable and
+one CTest entry \code{<name>}.
+
+% =========================================================================
+\section{Configure and Build}\label{sec:ch02-build}
+
+Build in the root of the source tree, from a shell that has the compiler, CMake, and Ninja on its path. Use a
+build directory of your own. Do not use a directory that another build uses at the same time.
+
+\file{CMakePresets.json} has two presets, each for the configure, build, and test steps: \code{release} (Ninja,
+\code{Release}, in \file{build/release}) and \code{debug} (Ninja, \code{Debug}, in \file{build/debug}, with the
+larger test timeout that a Debug build needs). The test presets run the default suite four at a time, without the
+F8 chunks of the noding gate and the offset benchmark.
+
+\begin{procedure}{Configure, build, and test CamClip}
+\begin{enumerate}
+  \item Configure a Release build:
+\begin{lstlisting}[language=shell]
+cmake --preset release
+\end{lstlisting}
+  \item Build all targets:
+\begin{lstlisting}[language=shell]
+cmake --build --preset release -j4
+\end{lstlisting}
+  \item Run the default suite:
+\begin{lstlisting}[language=shell]
+ctest --preset release
+\end{lstlisting}
+  \item Make sure that the last line of the CTest output says that 100\% of the tests passed.
+  \item For the whole gate, also run the long tests (section~\ref{sec:ch02-tests}):
+\begin{lstlisting}[language=shell]
+ctest --test-dir build/release -C Long -L long --output-on-failure
+\end{lstlisting}
+\end{enumerate}
+\end{procedure}
+
+Without the presets, the same steps are:
+
+\begin{lstlisting}[language=shell]
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset" --output-on-failure
+\end{lstlisting}
+
+If you do not give \code{CMAKE\_BUILD\_TYPE} to a single-configuration generator such as Ninja,
+\file{CMakeLists.txt} sets it to \code{Release}. The executables go to \file{bin} in the build directory.
+
+Multi-configuration generators (Ninja Multi-Config, Visual Studio, Xcode) work as well. Give the configuration to
+the build and to CTest:
+
+\begin{lstlisting}[language=shell]
+cmake -S . -B build-multi -G "Ninja Multi-Config"
+cmake --build build-multi --config Release -j4
+ctest --test-dir build-multi -C Release -j4 -E "t_noding_long_f8|bench_offset"
+\end{lstlisting}
+
+The long tests are selected with \code{-C Long}, which is not a build configuration. Under a multi-configuration
+generator they run the executables of the \code{Release} configuration, so build that configuration first. The
+other tests of the suite are not run with \code{-C Long} there; run them with \code{-C Release}.
+
+\subsection{Local Settings}
+
+Settings that hold paths of your own computer, such as the folder of the sample drawings or a prepared Clipper2,
+belong in a file \file{CMakeUserPresets.json} next to \file{CMakePresets.json}. Git ignores that file. A preset in
+it inherits one of the presets of the repository and adds the cache variables:
+
+\begin{lstlisting}[language=console]
+{
+  "version": 2,
+  "configurePresets": [
+    {
+      "name": "local",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/local",
+      "cacheVariables": {
+        "CAMCLIP_SAMPLE_DIR": "<folder of the sample drawings>",
+        "CAMCLIP_CLIPPER2_DIR": "<prepared Clipper2>/CPP/Clipper2Lib"
+      }
+    }
+  ],
+  "buildPresets": [ { "name": "local", "configurePreset": "local" } ],
+  "testPresets": [ { "name": "local", "configurePreset": "local", "inherits": "release" } ]
+}
+\end{lstlisting}
+
+Then \code{cmake --preset local}, \code{cmake --build --preset local -j4}, and \code{ctest --preset local} build
+and test with these settings.
+
+\begin{caution}
+The configure step fails if a file under \file{include} or \file{src} mentions Clipper2
+(section~\ref{sec:ch02-noclipper}). The build fails on each compiler warning while \code{CAMCLIP\_WERROR} is
+\code{ON}, which is the default. Correct the cause. Do not turn the checks off to get a build.
+\end{caution}
+
+% =========================================================================
+\section{Compiler Flags}\label{sec:ch02-flags}
+
+The flags are part of the contract of CamClip. \file{CMakeLists.txt} puts them on the library \code{camclip} as
+private compile options. At the top level it also puts them on an interface target, \code{camclip\_flags}, which
+the test support, the tests, and the tools link.
+Table~\ref{tab:ch02-flags} gives the flags for GCC and Clang.
+
+\begin{table}[htbp]
+\centering
+\caption{The compiler flags}\label{tab:ch02-flags}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.3\linewidth}L@{}}
+\toprule
+\textbf{Flag} & \textbf{Purpose} \\
+\midrule
+\code{-std=c++17} & C++17 with no compiler extensions (\code{CMAKE\_CXX\_EXTENSIONS OFF}). \\
+\code{-O2} & Release optimization. \file{CMakeLists.txt} changes \code{-O3} to \code{-O2} in the Release flags. \\
+\code{-Wall -Wextra -Wpedantic} & The usual warnings, and the warnings of strict ISO C++. \\
+\code{-Wconversion} & A warning for each implicit conversion that can change a value, for example from
+\code{double} to \code{int}. \\
+\code{-ffp-contract=off} & No fused multiply-add. Each operation rounds once, as written
+(section~\ref{sec:ch02-fpcontract}). \\
+\code{-Werror} & Warnings are errors, while \code{CAMCLIP\_WERROR} is \code{ON}. \\
+No \code{-ffast-math} & The library needs the rules of IEEE~754 arithmetic. \\
+\midrule
+\code{-static}, \code{-s} & MinGW only, with the tests on: the executables are linked statically, and they are
+stripped in Release. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt.}
+\end{table}
+
+For MSVC, \file{CMakeLists.txt} uses \code{/W4 /fp:precise}, and \code{/WX} while \code{CAMCLIP\_WERROR} is
+\code{ON}. The tests and tools also get \code{\_CRT\_SECURE\_NO\_WARNINGS} (they read optional debug switches
+with \code{std::getenv}) and \code{NOMINMAX} (some include \file{windows.h}), and for them the warnings of
+\code{/W4} that GCC and Clang do not give under their flags are off: C4456 and C4457 (a name that hides another),
+C4127 (a constant condition), C4702 and C4723 (unreachable code and a division by a constant zero that the
+optimizer finds). The library keeps every warning of \code{/W4}.
+
+With MinGW, the tests are linked statically so that they run from CTest without the bin directory of the compiler
+on the path. They are stripped in Release for a second reason: antivirus programs have been seen to remove a
+freshly linked test executable that is not stripped, and then to keep the path of that file blocked.
+
+\subsection{Why \code{-ffp-contract=off} Matters}\label{sec:ch02-fpcontract}
+
+A \term{contraction} joins a multiplication and an addition into one fused multiply-add (FMA). Let $\mathrm{fl}$
+be the rounding to the nearest double. Without a contraction, the expression $ab + c$ gives
+\begin{equation}
+  \mathrm{fl}\bigl(\mathrm{fl}(ab) + c\bigr).
+  \label{eq:ch02-nofma}
+\end{equation}
+With a contraction, it gives
+\begin{equation}
+  \mathrm{fl}(ab + c),
+  \label{eq:ch02-fma}
+\end{equation}
+with one rounding less. The compiler decides where to contract. Thus the result depends on the compiler, the
+flags, and the CPU. CamClip needs the form of equation~\eqref{eq:ch02-nofma} for three reasons:
+
+\begin{enumerate}
+  \item \textbf{Exact error terms.} Some parts of CamClip compute a product and its rounding error exactly, with
+        the methods of Dekker, Veltkamp, and Knuth. The area of a path adds these exact terms into an exact
+        expansion and rounds once at the end. The arrangement workspace uses the same
+        transformations. A split of $a$ into two halves of 26 bits uses $c = (2^{27} + 1)\,a$ and
+        $a_{\mathrm{hi}} = c - (c - a)$. These formulas are exact only if each operation rounds once, as written.
+        The comments in \file{src/geom/arcmath.cpp} and \file{src/arr/workspace.cpp} state this assumption.
+  \item \textbf{Symmetry.} A cross product $u_x v_y - u_y v_x$ that is contracted becomes
+        $\mathrm{fl}(u_x v_y - \mathrm{fl}(u_y v_x))$. The two products then have different roundings, and the
+        result for $(u, v)$ is not the negative of the result for $(v, u)$. The tests of the contacts kernel
+        require that \code{contacts(A, B)} and \code{contacts(B, A)} agree bit for bit.
+  \item \textbf{Determinism.} Guarantee G14 says that the same input gives the same output, bit for bit, on the
+        same build. It also says that a scale by a power of two scales the output exactly. With
+        \code{-ffp-contract=off}, the result is the same with and without FMA instructions in the CPU.
+\end{enumerate}
+
+\begin{warning}
+Do not compile CamClip with \code{-ffast-math} or with any of its parts, such as \code{-fassociative-math} or
+\code{-ffinite-math-only}. These flags let the compiler change the order of operations and ignore NaN and
+infinity. The exact methods and the checks for input that is not finite then fail with no message, and a result
+can be wrong.
+\end{warning}
+
+\begin{caution}
+If you add CamClip with \code{add\_subdirectory} (section~\ref{sec:ch02-consume}), the global
+\code{CMAKE\_CXX\_FLAGS} of your project also apply to the sources of CamClip. The compile options of
+\code{camclip} come later on the command line, so \code{-ffp-contract=off} replaces an earlier
+\code{-ffp-contract=fast}. A flag such as \code{-ffast-math} is not replaced. Put such flags on your own targets,
+not in \code{CMAKE\_CXX\_FLAGS}.
+\end{caution}
+
+% =========================================================================
+\section{CMake Options}\label{sec:ch02-options}
+
+Table~\ref{tab:ch02-options} gives the cache variables. Give a value with \code{-D} at the configure step, for
+example \code{-DCAMCLIP\_PARANOID=ON}.
+
+\begin{longtable}{@{}P{0.3\linewidth}P{0.2\linewidth}P{0.42\linewidth}@{}}
+\caption{The CMake cache variables of CamClip}\label{tab:ch02-options}\\
+\toprule
+\textbf{Variable} & \textbf{Default} & \textbf{Effect} \\
+\midrule
+\endfirsthead
+\toprule
+\textbf{Variable} & \textbf{Default} & \textbf{Effect} \\
+\midrule
+\endhead
+\bottomrule
+\endfoot
+\code{CAMCLIP\_BUILD\_TESTS} & \code{ON} at top level; \code{OFF} through \code{add\_subdirectory} & Builds the
+test support library, the tests, and the tools. With \code{OFF}, only the library, the header check, and the
+NoClipper check are built. \code{CAMCLIP\_TEST\_REGEX} and the variables below the rule then have no effect. \\
+\code{CAMCLIP\_WERROR} & \code{ON} at top level; \code{OFF} through \code{add\_subdirectory} & Warnings are errors
+(\code{-Werror}, or \code{/WX} for MSVC). \\
+\code{CAMCLIP\_INSTALL} & \code{ON}, also through \code{add\_subdirectory} & Adds the install rules: the library,
+the public headers, \file{LICENSE}, and the CMake package \code{CamClip} (section~\ref{sec:ch02-consume}). Through
+\code{add\_subdirectory}, set it as a normal variable before the call. \\
+\code{CAMCLIP\_TIMING\_GATES} & \code{OFF} & With \code{ON}, a time within its budget passes. A time over its
+budget fails the test where the reference loop shows a quiet host (a slowdown of at most 3.0); on a slower host it
+is printed and not decided (section~\ref{sec:ch05-speed}). With \code{OFF}, the tests print each time against its
+budget and do not fail on it. The budgets are for optimized code on a quiet reference PC (an Intel Core
+i9-14900T); turn the option on only on such a host, in a Release build without \code{CAMCLIP\_PARANOID}. \\
+\code{CAMCLIP\_TEST\_TIMEOUT} & 900 & The CTest timeout in seconds of each test of \file{tests/unit},
+\file{tests/diff}, \file{tests/property}, and \file{tests/replay}, and of \code{bench\_targets}. A Debug build needs
+about 10800. \\
+\code{CAMCLIP\_PARANOID} & \code{OFF} & Defines \code{CAMCLIP\_PARANOID=1} for the library and for each target
+that links it. The paranoid build runs both labelers on each operation, the checks of the noding contract K1 to
+K12 after noding, \code{OffsetCheck::Exact}, and a ray-cast check of each face label. The library reads it for
+one check: the second labeler compares its ray sums with the propagated labels on each operation of the driver
+and of the offsets. The other checks named here are not built under it; the tests run the noding contract and
+\code{OffsetCheck::Exact} on their own. \\
+\code{CAMCLIP\_SKIP\_MODULES} & empty & A list of directories under \file{src} to leave out of the library and the
+header check. It is for work on one module while another module does not compile. Top level only. A 3D module
+that is left out (\code{geometry3}, \code{path3}, \code{layered}, \code{sweep3}) takes its functions out of the
+library. No complete test run uses it. \\
+\code{CAMCLIP\_TEST\_REGEX} & empty & If set, only the tests whose name matches are built. No complete test run
+uses it. \\
+\midrule
+\code{CAMCLIP\_DXF\_DIR} & \file{tests/data/dxf} in the source tree & The seven small DXF fixtures of
+\code{t\_dxfmin}. They are part of the repository. \\
+\code{CAMCLIP\_SAMPLE\_DIR} & empty & An optional folder of large sample drawings: \file{bird1.dxf},
+\file{bird2.dxf}, and \file{Breakme.dxf}. They are not distributed with CamClip. The tests that need them record a
+skip with its reason, and \code{bench} times its generated stand-in outline instead
+(\code{bench\_offset\_standin}, \code{bench\_targets\_standin}). \\
+\code{CAMCLIP\_BENCH\_REF\_DIR} & \file{abref/main} when it holds \file{src} and \file{include} & Another CamClip
+source tree, built as a second library for the comparison of two builds by \code{bench\_workload\_ab}
+(section~\ref{sec:ch11-workload}). Not needed for any other test. \\
+\code{CAMCLIP\_FETCH\_CLIPPER2} & \code{OFF} & Downloads Clipper2 2.0.1 at a pinned commit and applies
+\file{tests/diff/clipper2-2.0.1.patch}, for the differential tests and \file{examples/clip\_vs\_clipper2}. Needs
+network access and Git at the configure step. \\
+\code{CAMCLIP\_CLIPPER2\_DIR} & empty & Instead of the download: the \file{CPP/Clipper2Lib} folder of a copy of
+Clipper2 2.0.1 with that patch applied. It is compiled into the differential tests and the Clipper2 oracle only.
+Nothing is written into this folder. \\
+\end{longtable}
+\src{CMakeLists.txt; cmake/PatchClipper2.cmake.}
+
+The differential tests (\file{tests/diff}, \code{d\_*}) compare CamClip with Clipper2 2.0.1 by Angus Johnson
+(Boost Software License 1.0). They need a one-line change to it: \code{CrossProductSign} takes the sign of the double
+cross product for floating point coordinates, where upstream casts the differences to integers and so reports points
+up to a unit away from an edge as on it. \file{tests/diff/clipper2-2.0.1.patch} holds the change. With
+\code{CAMCLIP\_FETCH\_CLIPPER2=ON}, CMake downloads the release (the tag \code{Clipper2\_2.0.1} of
+\url{https://github.com/PolyClipping/Clipper2}, pinned by its commit and checked by its SHA-256), applies the
+patch with \code{git apply}, and checks the result. Offline, \code{FETCHCONTENT\_SOURCE\_DIR\_CAMCLIP\_CLIPPER2} can
+point the download at a local copy of that release. With neither \code{CAMCLIP\_FETCH\_CLIPPER2} nor
+\code{CAMCLIP\_CLIPPER2\_DIR}, the configure step writes one status line, and the differential tests and
+\file{examples/clip\_vs\_clipper2} are not built. A copy without the change makes the configure step write a
+warning, and \code{d\_locate} then reports mismatches.
+
+When \code{CAMCLIP\_SAMPLE\_DIR} is empty or does not exist, or \file{tests/data/dxf} is missing, the configure
+step writes a status message, and the tests that read that folder record a skip with its reason.
+
+\begin{caution}
+A build without the differential tests or without the sample drawings is not a complete test run. For a complete
+run, configure with \code{CAMCLIP\_FETCH\_CLIPPER2=ON} (or \code{CAMCLIP\_CLIPPER2\_DIR}) and
+\code{CAMCLIP\_SAMPLE\_DIR}, and make sure that the configure output names neither as missing.
+\end{caution}
+
+% =========================================================================
+\section{Targets}\label{sec:ch02-targets}
+
+Table~\ref{tab:ch02-targets} gives the targets, and figure~\ref{fig:ch02-targets} shows how they depend on each
+other.
+
+\begin{table}[htbp]
+\centering
+\caption{The CMake targets}\label{tab:ch02-targets}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.31\linewidth}P{0.12\linewidth}L@{}}
+\toprule
+\textbf{Target} & \textbf{Kind} & \textbf{Contents} \\
+\midrule
+\code{camclip} & static library & All \file{.cpp} files under \file{src/<module>}. Public include directory
+\file{include}; private include directory \file{src}. \\
+\code{camclip\_flags} & interface & The compiler flags of section~\ref{sec:ch02-flags}, for the tests and the
+tools. \code{camclip} has the same flags as private compile options of its own. Top level only. \\
+\code{camclip\_noclipper} & custom, \code{ALL} & The NoClipper check, on each build. Top level only. \\
+\code{camclip\_header\_check} & object library & One generated translation unit for each header under
+\file{include/camclip} and \file{src}. Each unit includes its header twice. Top level only. \\
+\midrule
+\code{camclip\_testsupport} & static library & \file{tests/support/*.cpp} except the Clipper2 oracle. \\
+\code{camclip\_support\_header\_check} & object library & The same header check for
+\file{tests/support/*.h}. \\
+\code{camclip\_clipper2} & static library & The sources of Clipper2, compiled with no warnings (\code{-w}) from
+the download or from \code{CAMCLIP\_CLIPPER2\_DIR}. \\
+\code{camclip\_clipper\_oracle} & static library & \file{tests/support/clipper\_oracle.cpp}. \\
+\code{t\_*}, \code{d\_*} & executables & One for each test file. The \code{d\_*} tests also link the oracle. \\
+\code{ccl\_run} & executable & The runner of captured cases, with the runners of \file{tests/ccl}. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt.}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[font=\small\sffamily,
+    tgt/.style={draw=steel,fill=soft,rounded corners=2pt,line width=0.7pt,align=center,inner sep=4pt,
+                minimum height=0.8cm},
+    lib/.style={tgt,fill=regionfill,draw=navy},
+    orc/.style={tgt,fill=warnsoft,draw=amber},
+    dep/.style={-{Stealth[length=2mm]},line width=0.7pt,draw=navy},
+    ord/.style={-{Stealth[length=2mm]},line width=0.6pt,draw=muted,dashed}]
+  \node[lib] (cc) at (0,0) {\texttt{camclip}};
+  \node[tgt] (flags) at (-4.2,0) {\texttt{camclip\_flags}};
+  \node[tgt] (nc) at (-2.6,1.6) {\texttt{camclip\_noclipper}};
+  \node[tgt] (hc) at (2.6,1.6) {\texttt{camclip\_header\_check}};
+  \node[tgt] (ts) at (0,-1.6) {\texttt{camclip\_testsupport}};
+  \node[orc] (c2) at (5.0,-1.6) {\texttt{camclip\_clipper2}};
+  \node[orc] (or) at (5.0,-3.2) {\texttt{camclip\_clipper\_oracle}};
+  \node[tgt] (tu) at (-2.6,-3.2) {\texttt{t\_*}, \texttt{ccl\_run}};
+  \node[tgt] (td) at (1.4,-3.2) {\texttt{d\_*}};
+  \draw[dep] (ts) -- (flags);
+  \draw[dep] (tu) -- (flags);
+  \draw[ord] (cc) -- (nc);
+  \draw[ord] (cc) -- (hc);
+  \draw[dep] (ts) -- (cc);
+  \draw[dep] (tu) -- (ts);
+  \draw[dep] (td) -- (ts);
+  \draw[dep] (td) -- (or);
+  \draw[dep] (or) -- (c2);
+  \draw[dep] (or.north west) -- (cc.south east);
+  % legend
+  \draw[dep] (-4.9,-4.4) -- ++(0.7,0);
+  \node[anchor=west,font=\scriptsize\sffamily] at (-4.1,-4.4) {links};
+  \draw[ord] (-2.9,-4.4) -- ++(0.7,0);
+  \node[anchor=west,font=\scriptsize\sffamily] at (-2.1,-4.4) {builds after};
+  \node[orc,minimum height=0.4cm,inner sep=2pt] at (0.6,-4.4) {};
+  \node[anchor=west,font=\scriptsize\sffamily] at (0.85,-4.4) {Clipper2: tests only};
+\end{tikzpicture}
+\caption{The CMake targets and their dependencies. Clipper2 enters only through the two targets at the right. No
+target of the library has its include directory. Through \code{add\_subdirectory}, \code{camclip} is the only
+target.}
+\label{fig:ch02-targets}
+\src{CMakeLists.txt.}
+\end{figure}
+
+\subsection{The Header Check}
+
+Each header must compile alone, and each header must be safe to include a second time. The build checks this. For
+each header, \file{CMakeLists.txt} writes a file into \file{header\_check} in the build directory. The file holds
+two lines:
+
+\begin{lstlisting}
+#include "<header>"
+#include "<header>"
+\end{lstlisting}
+
+The object library \code{camclip\_header\_check} compiles these files with the flags of the library. The library
+\code{camclip} depends on it. Thus a header that needs an include that it does not have stops the build.
+\code{camclip\_support\_header\_check} does the same for the headers of \file{tests/support}.
+
+% =========================================================================
+\section{The NoClipper Check}\label{sec:ch02-noclipper}
+
+Clipper2 is a test oracle on flattened geometry, and it has no other use. The library does
+not include it, link it, or mention it. \file{cmake/NoClipper.cmake} enforces this rule. Its function
+\code{camclip\_no\_clipper(root)} reads each file under \file{root/include} and \file{root/src}. It stops with an
+error if a file has the word ``clipper'' in any letter case:
+
+\begin{itemize}
+  \item in the name of the file, or in the name of a directory that holds it;
+  \item on a line of its text;
+  \item across a line continuation: a backslash at the end of a line inside the word;
+  \item in a file stored in a 16-bit or 32-bit encoding, in either byte order.
+\end{itemize}
+
+The check finds the last two forms in a hexadecimal dump of the bytes of the file. Thus they do not depend on how
+the file is decoded. The error message names each file. For the plant of check 2 in
+table~\ref{tab:ch02-noclipper}, the message is:
+
+\begin{lstlisting}[language=console]
+CamClip must not include, link or mention Clipper2 under include/ or src/.
+It is compiled into tests/diff and tests/support/clipper_oracle.* only.
+  src/core/planted.cpp: #include "Clipper2/clipper.h"
+\end{lstlisting}
+
+The check runs at two times:
+
+\begin{enumerate}
+  \item \textbf{At configure time.} \file{CMakeLists.txt} includes \file{NoClipper.cmake} and calls the function.
+  \item \textbf{On each build.} The target \code{camclip\_noclipper} runs the file as a script:
+\begin{lstlisting}[language=shell]
+cmake -DCAMCLIP_ROOT=<source tree> -P cmake/NoClipper.cmake
+\end{lstlisting}
+        A configure-time check alone does not see an include that you add later to a file that exists, because
+        that edit does not run the configure step again.
+\end{enumerate}
+
+\begin{note}
+A text check cannot see a name that the preprocessor makes, for example by token pasting. Such an include still
+fails, because no target of the library has the include directory of Clipper2.
+\end{note}
+
+\subsection{The Test of the Check}
+
+The CTest entry \code{config\_noclipper} (label \code{config}) runs \file{cmake/NoClipperTest.cmake}. The script
+copies the build files, \file{include}, and \file{src} into a scratch directory in the build tree. Then it makes 15
+checks on the copy. Table~\ref{tab:ch02-noclipper} gives them.
+
+\begin{table}[htbp]
+\centering
+\caption{The 15 checks of \code{config\_noclipper}}\label{tab:ch02-noclipper}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.04\linewidth}LP{0.17\linewidth}@{}}
+\toprule
+\textbf{No.} & \textbf{Tree of the copy} & \textbf{Must} \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{The real configure step}} \\
+1 & As it is. & Configure \\
+2 & With \file{src/core/planted.cpp}, which includes the header of the oracle. & Fail, name the file \\
+3 & With \file{include/camclip/planted.h}, which mentions the oracle in a comment in capitals. & Fail, name the
+file \\
+4 & With both files removed. & Configure \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{The check as the build runs it}} \\
+5 & Clean. & Pass \\
+6 & An include through a macro, with the file name split by a line continuation. & Fail, name the file \\
+7, 8 & The name split three times, with LF and with CR LF line ends. & Fail, name the file \\
+9 & A mention in UTF-16, little endian. & Fail, name the file \\
+10 & The same in UTF-16, big endian. & Fail, name the file \\
+11 & The same in UTF-16 with a byte order mark. & Fail, name the file \\
+12 & An empty file whose name has the word. & Fail, name the file \\
+13 & A file in a directory whose name has the word. & Fail, name the file \\
+14 & Words that only resemble it: ``clip per,'' ``clipped,'' ``CLIP.'' & Pass \\
+15 & All plants removed. & Pass \\
+\bottomrule
+\end{tabularx}
+\src{cmake/NoClipperTest.cmake. The files of checks 7 to 11 are in tests/data/noclipper.}
+\end{table}
+
+The script writes the text of the plants in parts, for example \code{"Clip" "per2/clip" "per.h"}. Thus the script
+itself does not have the word. The entry prints \code{15 checks, 0 failures} when all checks pass.
+
+\begin{warning}
+Do not put Clipper2 code, an include of Clipper2, or a reference to Clipper2 under \file{include} or \file{src}.
+Clipper2 is compiled into \file{tests/diff} and \file{tests/support/clipper\_oracle.*} only. A result of CamClip
+must never depend on the code of its own oracle.
+\end{warning}
+
+% =========================================================================
+\section{Running the Tests}\label{sec:ch02-tests}
+
+\subsection{CTest Labels}
+
+Each CTest entry has a label. Table~\ref{tab:ch02-labels} gives the labels.
+
+\begin{table}[htbp]
+\centering
+\caption{The CTest labels}\label{tab:ch02-labels}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.12\linewidth}P{0.27\linewidth}L@{}}
+\toprule
+\textbf{Label} & \textbf{Entries} & \textbf{What they check} \\
+\midrule
+\code{unit} & \file{tests/unit/t\_*.cpp} & Each part against closed forms, brute force, and the oracles of
+\file{tests/support}. \\
+\code{diff} & \file{tests/diff/d\_*.cpp} & Results against Clipper2 2.0.1 on flattened geometry. Built only
+with the Clipper2 oracle (section~\ref{sec:ch02-options}). \\
+\code{cases} & \code{ccl\_cases} & The captured cases in \file{tests/data/cases}, through \code{ccl\_run}. \\
+\code{config} & \code{config\_noclipper}, \code{config\_long\_label}, \code{config\_install},
+\code{config\_subdirectory\_config} & The NoClipper check (section~\ref{sec:ch02-noclipper}); the selection of the
+long test by its label; a consumer project built against the installed package; the configure step of a consumer
+that uses \code{add\_subdirectory} (section~\ref{sec:ch02-consume}). \\
+\code{long} & \code{t\_noding\_long} and the other long tests, with \code{d\_fuzz\_long} and \code{\_1} to
+\code{\_7}, and \code{config\_subdirectory} & \code{t\_noding} in its mode \code{long}: the five pencils of 1,000
+lines in eight orientations. The other long tests, the fuzz run of one million cases, and a consumer project that
+uses \code{add\_subdirectory}. They run only in the configuration \code{Long}. \\
+\code{example} & \code{example\_helix\_split}, \code{example\_stock3d} & The examples \file{examples/helix\_split}
+and \file{examples/stock3d}. Each exits with 0 only when each of its checks passes. \\
+\code{property} & \file{tests/property/*.cpp} & Property tests. \\
+\code{replay} & \file{tests/replay/*.cpp} & \code{r\_offset\_accuracy}, the offsets of the drawings. \\
+\code{bench} & \code{bench\_targets}, \code{bench\_offset} (with the sample drawings), or
+\code{bench\_targets\_standin}, \code{bench\_offset\_standin}; \code{bench\_workload},
+\code{bench\_workload\_full}, \code{bench\_workload\_ref}, \code{bench\_workload\_ab} & The timing targets
+(section~\ref{sec:ch01-timing}) and the public benchmark workload (section~\ref{sec:ch11-workload}). They run
+alone and fail on a wrong result only. The \code{bench\_workload} entries run only in the configuration
+\code{Bench} (\code{ctest -C Bench}); the default suite runs its smoke run \code{t\_workload}. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt; cmake/LongLabelTest.cmake.}
+\end{table}
+
+Use the usual options of CTest to select entries:
+
+\begin{lstlisting}[language=shell]
+ctest --test-dir build -L unit                 # the unit tests only
+ctest --test-dir build -L diff                 # the differential tests only
+ctest --test-dir build -R '^t_clip$'           # one entry
+ctest --test-dir build -E '^t_noding$' -j8     # all but one, eight at a time
+ctest --test-dir build -C Long -L long         # the long test only
+ctest --test-dir build -C Long                 # the whole gate: default suite and long test
+\end{lstlisting}
+
+\subsection{The Default Suite and the Long Test}
+
+The default suite stays short. The entry \code{t\_noding} runs \code{t\_noding 5 10000 short}: everything except the
+pencils of 1,000 lines. The pencils run as the entry \code{t\_noding\_long}, which runs \code{t\_noding 5 0 long}.
+CMake declares \code{t\_noding\_long} in a file that CTest reads (\code{TEST\_INCLUDE\_FILES}), with the label
+\code{long}. Thus each selection lists it. Unless the configuration is \code{Long}, it is disabled: \code{ctest} and
+\mbox{\code{ctest -L long}} show it as ``Not Run (Disabled)'' and run the default suite only. \mbox{\code{ctest -C Long}} runs the
+whole gate. The entry \code{config\_long\_label} checks these three selections.
+
+Table~\ref{tab:ch02-ctest} gives the properties that \file{CMakeLists.txt} sets.
+
+\begin{table}[htbp]
+\centering
+\caption{Timeouts and serial runs}\label{tab:ch02-ctest}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.3\linewidth}P{0.2\linewidth}L@{}}
+\toprule
+\textbf{Entries} & \textbf{Property} & \textbf{Reason} \\
+\midrule
+Each test of \file{tests/unit}, \file{tests/diff}, \file{tests/property}, and \file{tests/replay} & \code{TIMEOUT}
+\code{CAMCLIP\_TEST\_TIMEOUT}, 900~s by default & Far above the time of the slowest default test on a loaded machine, so that a hang is reported and a slow
+run is not. \\
+The long tests (label \code{long}) & \code{TIMEOUT} \num{7200} to \num{172800}~s & The parts of the gates and the
+large campaigns; \code{t\_noding\_long} runs the pencils of 1,000 lines. \\
+\code{t\_boxtree}, \code{t\_clip}, \code{t\_query} & \code{RUN\_SERIAL} & They have timing budgets. They run alone,
+so that the other tests of the suite do not load the machine while they are timed. \\
+\bottomrule
+\end{tabularx}
+\src{CMakeLists.txt.}
+\end{table}
+
+A loaded host runs a test several times slower than a quiet one. So that each test stays well inside its timeout
+there, \tname{t_offset} runs as four parts (\tname{t_offset} and \tname{t_offset_2} to \tname{_4}) and
+\tname{t_construct_long} as eight (\tname{t_construct_long} and \tname{t_construct_long_1} to \tname{_7}). Each
+check still runs once. \tname{p_offset} takes 145~s alone on one performance core, a sixth of its timeout of 900~s.
+
+The timing budgets of
+\code{t\_boxtree} are measured so that no load can make a slow code pass (section~\ref{sec:ch05-locator}). A load that
+keeps every hardware thread busy can still make the timed tests fail. Do not run two full suites on one machine at
+the same time.
+
+\subsection{Seed and Count}\label{sec:ch02-seed}
+
+Each test program takes two optional arguments, both decimal:
+
+\begin{lstlisting}[language=console]
+t_noding [seed] [count]
+\end{lstlisting}
+
+The \term{seed} starts the random generator. The \term{count} sets the size of the random part of the test. A test
+that gets a value that is not a number prints \code{usage: <name> [seed] [count]} and fails. CTest runs each
+program with no arguments, so each program uses its defaults. Table~\ref{tab:ch02-seeds} gives them.
+
+\begin{table}[htbp]
+\centering
+\caption{The default seed and count of the tests of the lower modules}\label{tab:ch02-seeds}
+\footnotesize
+\begin{tabularx}{\linewidth}{@{}P{0.22\linewidth}P{0.12\linewidth}P{0.12\linewidth}L@{}}
+\toprule
+\textbf{Test} & \textbf{Seed} & \textbf{Count} & \textbf{Subject} \\
+\midrule
+\code{t\_headers} & 1 & 0 & Layouts, defaults, and constants of the headers. \\
+\code{t\_tolerance} & \num{20261129} & \num{100000} & \code{tolerance} and \code{minTolerance}. \\
+\code{t\_check} & 7 & 3 & The harness: failures are counted and reported. \\
+\code{t\_gen} & \num{20261129} & \num{2000} & The generators of test geometry. \\
+\code{t\_oracle} & \num{20261129} & \num{20000} & The oracles of \file{tests/support}. \\
+\code{t\_dxfmin} & 1 & 0 & The DXF reader of the tests. \\
+\code{t\_ccl} & \num{20261129} & \num{200000} & The \file{.ccl} format. \\
+\code{t\_boxtree\_forms} & \num{20261129} & \num{2000} & The template forms of the box tree. \\
+\code{d\_oracle} & \num{20261129} & \num{5000} & A square round trip through Clipper2. \\
+\code{t\_path} & \num{20261129} & \num{20000} & Path builders and transforms. \\
+\code{t\_geom} & \num{20261129} & \num{20000} & Arc arithmetic, \code{sd}, primitive distances. \\
+\code{t\_measure} & \num{20261129} & \num{20000} & Area, length, bounds, shape tests, positions. \\
+\code{t\_polyline} & \num{20261129} & \num{6000} & \code{flatten} (P23). \\
+\code{t\_region} & \num{20261129} & \num{2000} & \code{Region} and its transforms. \\
+\code{t\_extremes} & \num{20261129} & \num{200000} & Values at the ends of the range of doubles. \\
+\code{t\_far} & 3 & 6 & Drawings moved $2^{20}$ to $2^{40}$ times their size from the origin. \\
+\code{t\_domain} & \num{20261130} & 12 & The input domain: its edges, each entry point, the corpora at each
+scale. \\
+\code{d\_measure} & \num{20261129} & \num{4000} & Measures against Clipper2. \\
+\code{t\_contacts} & 2 & \num{25000} & The contacts kernel. \\
+\code{d\_contacts} & 3 & \num{3000} & Contacts against Clipper2. \\
+\code{t\_boxtree} & 3 & 1 & The box tree against brute force; timing. \\
+\code{t\_query} & 22 & 1 & \code{locate}, winding numbers, distances, \code{nest}. \\
+\code{d\_locate} & 33 & 1 & Point location against Clipper2. \\
+\code{t\_clip} & 1 & 300 & \code{clipOpen} and the predicates. \\
+\code{d\_clip} & 44 & 1 & Clipping against Clipper2. \\
+\code{t\_noding} & 5 & \num{10000} & Noding against brute force; the catalogue. \\
+\bottomrule
+\end{tabularx}
+\src{The \code{parseArgs} call of each file in tests/unit and tests/diff.}
+\end{table}
+
+The meaning of the count is given at the start of each test file. In most tests it is the number of random cases.
+In \code{t\_boxtree}, \code{t\_query}, \code{d\_clip}, and \code{d\_locate}, it scales the size of the random sets, and its
+default is 1. A count of 0 means that the test has no random part. \code{t\_noding} takes a third argument, the
+mode: \code{short} leaves out the pencils of 1,000 lines, \code{long} runs only them, and with no mode it runs
+everything.
+
+\begin{procedure}{Run one test with a different seed}
+\begin{enumerate}
+  \item Build the test, for example \code{cmake --build build --target t\_noding}.
+  \item Run the program from the \file{bin} directory of the build, with a seed and a count:
+\begin{lstlisting}[language=shell]
+./build/bin/t_noding 7 2000
+\end{lstlisting}
+  \item Read the last line. It gives the number of checks and the number of failures.
+  \item Make sure that the exit code is 0.
+\end{enumerate}
+\end{procedure}
+
+\subsection{The Output of a Test}
+
+A test prints its seed and count first. When it ends, it prints one line for each guarantee: the bound, the worst
+case found, the fraction of the bound that it uses, and the number of cases. The last line gives the number of
+checks and the number of failures. The lines have this form:
+
+\begin{lstlisting}[language=console]
+GUARANTEE <id and name>  bound <= <bound>, worst <value>, <fraction> of the bound, <n> cases
+GUARANTEE <id and name>  bound >= <bound>, worst <value>, <fraction> of the bound, <n> cases
+<checks> checks, <failures> failures
+\end{lstlisting}
+
+A violated guarantee prints \code{VIOLATED} and the number of cases that broke it in place of the fraction.
+
+The harness is \file{tests/support/check.h}. Table~\ref{tab:ch02-check} gives its macros. A program fails, with a
+non-zero exit code, in two cases:
+
+\begin{itemize}
+  \item A check failed.
+  \item The program made no check and recorded no skip. A test whose input is missing must not pass as if it had
+        checked something.
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\caption{The macros of the test harness}\label{tab:ch02-check}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.42\linewidth}L@{}}
+\toprule
+\textbf{Macro} & \textbf{Effect} \\
+\midrule
+\code{CHECK(cond)} & Counts a check. Prints the expression if it fails. \\
+\code{CHECK\_MSG(cond, text)} & The same, with a message. \\
+\code{CHECK\_NEAR(a, b, tol)} & $\abs{a - b} \le \mathit{tol}$, and neither value is NaN. \\
+\code{GUARANTEE(id, measured, bound)} & The measured value is at most the bound. Records the worst case for the id.
+\\
+\code{GUARANTEE\_AT\_LEAST(id, measured, bound)} & The measured value is at least the bound, for ``never closer
+than.'' \\
+\code{SKIP(text)} & Records that a part of the test could not run, and why. \\
+\bottomrule
+\end{tabularx}
+\src{tests/support/check.h.}
+\end{table}
+
+The worst case of a guarantee is the case nearest its bound. The bound is often a multiple of $\tol$, and it
+changes from case to case. Thus the harness compares the fraction of the bound that each case uses. A violation is
+worse than each case that holds. Chapter~\ref{ch:verification} gives the full rule and the failure policy of the
+random campaigns.
+
+\subsection{Captured Cases}
+
+A captured case is a \file{.ccl} file. It holds the operation, its arguments, its paths, and the expected result.
+The program \code{ccl\_run} reads each case, writes it again, reads it a second time, runs it, and compares the
+result with the expected result:
+
+\begin{lstlisting}[language=console]
+ccl_run [--list] [--quiet] <file.ccl | directory>...
+\end{lstlisting}
+
+A directory stands for each \file{.ccl} file in it, in name order. \code{--list} prints the operations that have a
+runner. The CTest entry \code{ccl\_cases} runs \code{ccl\_run} on \file{tests/data/cases}. That directory holds nine
+cases: two of the format itself, six booleans and one offset. A runner for an operation is one file \file{tests/ccl/op\_<module>.cpp}.
+It registers itself, so no other file changes (\file{tests/ccl/README.txt}).
+
+% =========================================================================
+\section{Adding CamClip to Another CMake Project}\label{sec:ch02-consume}
+
+There are two methods: use an installed package with \code{find\_package}, or add the source tree with
+\code{add\_subdirectory}. Both give the target \code{camclip::camclip}. The test \code{config\_install} (default
+suite) builds a consumer project with the first method. The test \code{config\_subdirectory} (label \code{long})
+builds one with the second method. Each test builds and runs two consumer programs:
+
+\begin{itemize}
+  \item \code{consumer} includes only \file{camclip.h}. It offsets a disc and checks the area and
+        \code{versionString()}.
+  \item \code{consumer3d} includes \file{camclip3d.h} (section~\ref{sec:ch02-3d}). It makes a frame, projects a
+        point into it and lifts it back, splits a helix at a level and joins the pieces back, subtracts a pocket
+        from a prism and checks the volume, and cuts a slot with \code{cutStock} and checks the volume left.
+\end{itemize}
+
+\subsection{Install the Package}
+
+The install rules (\code{CAMCLIP\_INSTALL}, \code{ON} by default) install the static library, the headers of
+\file{include/camclip}, \file{LICENSE}, and the package files \file{CamClipConfig.cmake},
+\file{CamClipConfigVersion.cmake} and \file{CamClipTargets.cmake} (namespace \code{camclip::}) in
+\file{cmake/CamClip} under the library directory of \code{GNUInstallDirs}, usually \file{lib}. The version file accepts a request for the same major version (\code{SameMajorVersion}).
+
+\begin{procedure}{Install CamClip and use the package}
+\begin{enumerate}
+  \item Build CamClip (section~\ref{sec:ch02-build}).
+  \item Install it to a prefix of your choice:
+\begin{lstlisting}[language=shell]
+cmake --install build --prefix <prefix>
+\end{lstlisting}
+  \item In your project, find the package and link your target to \code{camclip::camclip}. Give the prefix in
+        \code{CMAKE\_PREFIX\_PATH} when you configure your project.
+\end{enumerate}
+\end{procedure}
+
+\begin{lstlisting}[language=shell]
+find_package(CamClip 1.0 REQUIRED)        # with CMAKE_PREFIX_PATH=<prefix>
+target_link_libraries(myapp PRIVATE camclip::camclip)
+\end{lstlisting}
+
+\subsection{Add the Source Tree}
+
+When the source tree is not the top-level project, \code{CAMCLIP\_BUILD\_TESTS} and \code{CAMCLIP\_WERROR} are
+always \code{OFF}. Thus your configure step does not need Clipper2 or the drawings, and a warning of your compiler
+does not stop your build.
+
+\begin{lstlisting}[language=shell]
+add_subdirectory(third_party/CamClip)     # builds the library only, no tests
+target_link_libraries(myapp PRIVATE camclip::camclip)
+\end{lstlisting}
+
+Give a binary directory as the second argument if the tree is outside your project.
+
+The target \code{camclip::camclip} gives your target the include directory \file{include} and the compile feature
+\code{cxx\_std\_17}. Include the headers with their directory, for example \code{\#include <camclip/camclip.h>}.
+The directory \file{src} is private. Do not include an internal header such as \file{arr/arrangement.h} from your
+code.
+
+Your project gets these properties from CamClip:
+
+\begin{itemize}
+  \item The warnings and \code{-ffp-contract=off} are private compile options of the target \code{camclip}. They
+        apply to the sources of CamClip, not to your sources.
+  \item \code{CAMCLIP\_PARANOID=1} is a public definition. If you set \code{CAMCLIP\_PARANOID}, your sources also
+        see it.
+  \item \code{Threads::Threads} is a public link dependency. The thread-exit key of the per-thread state needs it
+        The installed package finds it with \code{find\_dependency(Threads)}.
+\end{itemize}
+
+Through \code{add\_subdirectory}, CamClip does not change the configuration of your project:
+\begin{itemize}
+  \item It does not set \code{CMAKE\_BUILD\_TYPE}. If your project sets no build type, the build type stays empty.
+  \item It puts no entry into your cache. Its switches are normal variables. The test settings (the Clipper2 oracle, the
+        drawings, the timing gates) are defined only when the tests are built, and thus never in your project.
+        CamClip includes \code{GNUInstallDirs} only at the top level, because that module writes entries into the
+        cache.
+  \item The only target that it makes is \code{camclip}, with the alias \code{camclip::camclip}. The NoClipper
+        target \code{camclip\_noclipper}, the header check, the interface target \code{camclip\_flags}, and the
+        CMake function \code{camclip\_header\_check} are made only at the top level.
+  \item Its install rules stay, because \code{CAMCLIP\_INSTALL} is \code{ON} by default. Thus your project can
+        install and export a library of its own that links \code{camclip::camclip}: CMake requires \code{camclip}
+        in an export set for this. The rules use your \code{CMAKE\_INSTALL\_LIBDIR}, \code{\_BINDIR},
+        \code{\_INCLUDEDIR}, and \code{\_DATADIR} where you set them. Otherwise they use \file{lib}, \file{bin},
+        \file{include}, and \file{share}.
+\end{itemize}
+
+To leave out the install rules of CamClip, set the variable before you add the tree:
+
+\begin{lstlisting}[language=shell]
+set(CAMCLIP_INSTALL OFF)                  # optional: no install rules from CamClip
+add_subdirectory(third_party/CamClip)
+\end{lstlisting}
+
+The CTest entry \code{config\_subdirectory\_config} (label \code{config}, default suite) configures a consumer
+project of this type with no build type. It fails if \code{CMAKE\_BUILD\_TYPE} is not empty, if the cache of the
+consumer has an entry \code{CAMCLIP\_*} or \code{CMAKE\_INSTALL\_*DIR}, or if the directory of CamClip has a target
+other than \code{camclip}. The consumer also installs and exports a static library that links
+\code{camclip::camclip}. The long entry \code{config\_subdirectory} also builds and runs the consumer.
+
+\begin{note}
+Through \code{add\_subdirectory}, \code{CAMCLIP\_WERROR} is always \code{OFF}, so a warning of a newer compiler
+does not stop your build. At the top level it is \code{ON}. There, if a newer compiler gives a warning that
+g++~13 does not give, set \code{-DCAMCLIP\_WERROR=OFF}, and report the warning. Do not turn off
+\code{-ffp-contract=off}.
+\end{note}
+
+\subsection{Without CMake}
+
+If your build does not use CMake, compile each \file{.cpp} file under \file{src}, in all subdirectories, with the
+flags of table~\ref{tab:ch02-flags}. These include the 3D modules \file{src/geometry3}, \file{src/path3},
+\file{src/layered} and \file{src/sweep3}; the 3D geometry needs nothing else. Give \file{include} and \file{src} as include directories. Put the objects in
+one static library. Compile your own sources with \file{include} as an include directory only. With g++, one file
+of the library is compiled as follows:
+
+\begin{lstlisting}[language=shell]
+g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off -Werror \
+    -I include -I src -c src/core/path.cpp -o path.o
+\end{lstlisting}
+
+Link your program with the thread library, for example with \code{-pthread} for g++. This method has no
+NoClipper check and no header check. Use it only for a copy that you do not change.
+
+% =========================================================================
+\section{The Interface}\label{sec:ch02-planned}
+
+The headers declare the whole interface of version~1, and the library defines each function. The interface is
+frozen. The 3D headers \file{geometry3.h}, \file{path3.h}, \file{layered\_solid.h}, \file{sweep3.h} and
+\file{camclip3d.h} (chapter~\ref{ch:3d-overview}) are separate from it; \file{camclip.h} does not include them
+(section~\ref{sec:ch02-3d}). Table~\ref{tab:ch02-headers} gives the contents of each header.
+
+\begin{table}[htbp]
+\centering
+\caption{The public headers}\label{tab:ch02-headers}
+\small
+\begin{tabularx}{\linewidth}{@{}P{0.18\linewidth}L@{}}
+\toprule
+\textbf{Header} & \textbf{Contents} \\
+\midrule
+\file{types.h} & \code{Point}, \code{Box}, \code{Vertex}, \code{Tag}, \code{Path}, shapes, transforms,
+\code{arcOf}, \code{normalized}, \code{splitArcs}. \\
+\file{options.h} & \code{Status}, \code{Report}, \code{Options}, \code{tolerance}, \code{minTolerance}, the input
+domain (\code{inDomain}). \\
+\file{region.h} & \code{Contour}, \code{Region}, \code{translated}, \code{transformed}, \code{dropSmall}. \\
+\file{measure.h} & \code{area}, \code{length}, \code{bounds}, shape tests, \code{pointAt}, \code{splitAt},
+\code{rotateStart}. \\
+\file{query.h} & \code{locate}, \code{windingNumber}, \code{nearest}, \code{distance}, \code{nest},
+\code{Locator}. \\
+\file{clip.h} & \code{clipOpen}, \code{clipInside}, \code{clipOutside}, \code{sides}, \code{within},
+\code{avoids}, \code{crosses}, level intervals, \code{boundsInWindow}. \\
+\file{polyline.h} & \code{flatten}, \code{fitArcs}, \code{simplify}, \code{tidy}. \\
+\file{boolean.h} & \code{makeRegion}, \code{boolean}, \code{unite}, \code{intersect}, \code{subtract},
+\code{exclusiveOr}, \code{intersectionArea}, \code{overlaps}. \\
+\file{offset.h} & \code{offset} with round, miter and square joins, \code{offsetRings}, \code{isThickerThan},
+\code{erodedArea}, \code{sourceCoverage}. \\
+\file{openoffset.h} & \code{offsetOpen}, \code{offsetSide}. \\
+\file{sweep.h} & \code{sweep}. \\
+\file{version.h} & \code{versionMajor}, \code{versionMinor}, \code{versionPatch}, \code{versionPreRelease},
+\code{versionString}. \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{The opt-in 3D headers}} \\
+\file{geometry3.h} & \code{Point3}, \code{Vector3}, \code{Line3}, \code{Box3}, \code{Plane3}, \code{Frame3},
+\code{RigidTransform3}; \code{lift}, \code{project}, transforms, the exact predicates; \code{Status3},
+\code{Result3}, \code{Options3}, \code{Limits3}, the 3D tolerances (chapter~\ref{ch:3d-frames}). \\
+\file{path3.h} & \code{Segment3} (line, arc, helix), \code{Path3}; evaluation, length, split, join, bounds,
+contacts with a plane, \code{liftPath}, \code{planarPath}, \code{tessellate} (chapter~\ref{ch:3d-paths}). \\
+\file{layered\_solid.h} & \code{Slab3}, \code{LayeredSolid}; sections, \code{materialAbove}, \code{airAbove},
+\code{volume}, the booleans of solids, \code{applyBoolean} (chapter~\ref{ch:3d-solids}). \\
+\file{sweep3.h} & \code{removePrism}, \code{Cutter3}, \code{Removal3}, \code{removal}, \code{cutStock}
+(chapter~\ref{ch:3d-cuts}). \\
+\file{camclip3d.h} & \file{camclip.h} and the four 3D headers. \\
+\bottomrule
+\end{tabularx}
+\src{include/camclip/*.h; src.}
+\end{table}
+
+\begin{caution}
+Only the library makes a \code{Region} that is not empty. The public function that makes a region from loops is
+\code{makeRegion}. Use it to make a region for \code{locate(region, ...)} and for the functions of \file{clip.h}.
+Read the status of each region that it returns. The tests of the query and clip modules make their regions through
+an internal interface (\code{RegionAccess}), which is not part of the public interface.
+
+These items affect a caller. Section~\ref{sec:ch01-open} gives each open item with its evidence.
+\begin{itemize}
+  \item \code{makeRegion} on dense input is over some of its cost budgets. For three or
+    more circles tangent at one point with radii a few $\tol$ apart, every test gives \code{Status::Ok} at
+    attempt~0, but that is proven only for part of this family (section~\ref{sec:ch09-open7}).
+  \item Offsets are correct in every test, with and without \code{safeSide}; use \code{safeSide = true} (the
+    default) for tool paths. bird1 with an outside and an inside offset at 3~mm takes about 347~ms.
+  \item Miter and square joins are slow: several times the round joins (section~\ref{sec:ch01-timing}).
+  \item The sweep of one small move takes 0.6 to 29~ms, against a target of 30~\si{\micro\second}.
+  \item \code{tidy} can leave a segment shorter than \code{minLength} where it cannot absorb it, and the region
+    form of \code{simplify} can merge loops that are nearer each other than \code{tol}
+    (section~\ref{sec:ch07-polyline-limits}).
+  \item Most timing targets are not met; only the lead test W7 meets its target.
+\end{itemize}
+\end{caution}
+
+The interface of all headers is frozen for version~1.0. The members that cannot fail are \code{noexcept}. The top
+of \file{types.h} states the conventions of the whole interface once:
+
+\begin{itemize}
+  \item Lengths are in the units of the caller, angles are in radians, and a bulge is $\tan(\text{sweep}/4)$.
+  \item Each function is reentrant and keeps no state. Different objects can be used from different threads. No
+        function throws an exception, except \code{std::bad\_alloc}. (A thread keeps scratch memory between calls;
+        see the caution below.)
+  \item The arguments come in this order: the input geometry, its scalars, the options, and the \code{Report*}
+        (null by default).
+  \item An operation that makes a region gives its status in the region and in the report. A function without a
+        status gives the empty answer for input outside the domain.
+\end{itemize}
+
+\begin{caution}
+\textbf{Threads and the floating-point state of the caller.} Each thread that calls CamClip gets its own scratch
+objects (the workspace and the word pool of the kernel, among others). They keep their capacity between calls, and
+the thread library frees them when the thread ends, through a thread-exit key. The main thread keeps its objects
+until the end of the process.
+\begin{itemize}
+  \item A thread that used CamClip can end under MinGW g++~13.1 with no heap damage. Threads of
+        \code{std::thread}, \code{CreateThread} and \code{\_beginthreadex} are tested (\tname{t_threads},
+        section~\ref{sec:ch11-threads}).
+  \item Each public function that can reach the computations of the library sets the floating-point environment
+        for its call: rounding to nearest, no flush to zero and no denormals are zero, and on the x87 a precision of
+        64 bits. It then sets the environment of the caller again. A Windows thread of \code{CreateThread},
+        \code{\_beginthreadex}, \code{QThread} or the thread pool starts at 53 bits, and a program built with
+        \code{-ffast-math} sets flush to zero. On such a thread the results are the same as on the main thread
+        (G14). You do not have to set the environment (section~\ref{sec:platforms-env}).
+\end{itemize}
+These items are not supported:
+\begin{itemize}
+  \item Do not unmask floating-point exceptions before a CamClip call. The guard does not change the exception
+        masks, and the computations of the library raise inexact and underflow as a matter of course.
+  \item Do not call CamClip on a thread after its thread-exit key has run, for example from a pthread key
+        destructor of a later round. The call would use freed memory, and nothing detects it.
+  \item Do not unload CamClip in a DLL while a thread that used it still runs. (CamClip builds a static library.)
+  \item With \code{-DCAMCLIP\_THREAD\_EXIT\_FLS} (the fibre-local route for a Windows build with no
+        \file{pthread.h}), do not use fibres. No test builds this route.
+\end{itemize}
+\end{caution}
+
+The domain list of \file{options.h} names each scalar of each operation. For example, a NaN or infinite
+\code{minArea} of \code{overlaps} gives \code{Status::InvalidInput} and \code{false}.
+
+% =========================================================================
+\section{The Single Include and the Version Header}\label{sec:ch02-include}
+
+\file{camclip.h} includes each planar public header. Include it if you do not want to select headers:
+
+\begin{lstlisting}
+#include <camclip/camclip.h>   // types, options, region, measure, boolean, offset,
+                               // openoffset, clip, sweep, query, polyline, version
+\end{lstlisting}
+
+Each header is also complete alone. For example, \file{measure.h} includes \file{types.h}, and \file{query.h}
+includes \file{region.h} and \file{clip.h}. Each header uses \code{\#pragma once}.
+
+\file{version.h} gives the version, 1.1.0: the frozen planar interface of version~1 and the opt-in 3D geometry.
+
+\begin{lstlisting}
+namespace camclip {
+constexpr int versionMajor = 1;
+constexpr int versionMinor = 1;
+constexpr int versionPatch = 0;
+constexpr const char* versionPreRelease = "";      // empty in a release
+const char* versionString() noexcept;              // "1.1.0"
+} // namespace camclip
+\end{lstlisting}
+
+Use the constants for a check at compile time, and the function for a log line at run time:
+
+\begin{lstlisting}
+#include <camclip/version.h>
+#include <cstdio>
+
+static_assert(camclip::versionMajor == 1, "this program needs CamClip 1.x");
+
+void logVersion()
+{
+    std::printf("CamClip %s\n", camclip::versionString());
+}
+\end{lstlisting}
+
+The \code{project} command in \file{CMakeLists.txt} also sets the version 1.1.0, and the package configuration
+keeps \code{SameMajorVersion} compatibility, so \code{find\_package(CamClip 1.0)} finds it.
+\code{t\_headers} checks the values: \code{versionMajor} and \code{versionMinor} are 1, \code{versionPatch} is 0,
+\code{versionPreRelease} is empty, \code{versionString()} returns \code{"1.1.0"}, and
+\code{versionString()} is \code{noexcept}.
+
+\subsection{The 3D Headers}\label{sec:ch02-3d}
+
+\file{camclip3d.h} is the single include of the 3D geometry. It includes \file{camclip.h} and the four 3D headers
+\file{geometry3.h}, \file{path3.h}, \file{layered\_solid.h} and \file{sweep3.h}. You can also include one of the
+four headers alone. \file{camclip.h} does not include them. Thus a program that uses only the planar interface
+sees no 3D name and runs no 3D code.
+
+The 3D code is in the same static library, in the modules \code{geometry3}, \code{path3}, \code{layered} and
+\code{sweep3} under \file{src}. Linking does not change:
+
+\begin{lstlisting}[language=shell]
+target_link_libraries(myapp PRIVATE camclip::camclip)
+\end{lstlisting}
+
+The program below is the 3D consumer that \file{cmake/InstallTest.cmake} writes as \file{main3d.cpp}, as it is.
+The tests \code{config\_install} and \code{config\_subdirectory} build it against the library and run it, and each
+fails unless its exit code is 0 and it prints \code{CamClip 3D: status 0}
+(section~\ref{sec:ch02-consume}). It makes a frame and sends a point through it and back, splits a helix of three
+turns at a level and joins the pieces, subtracts a pocket from a prism, and cuts a slot with a flat-ended cutter.
+
+\begin{lstlisting}[basicstyle=\ttfamily\footnotesize]
+#include <camclip/camclip3d.h>
+#include <cmath>
+#include <cstdio>
+
+int main()
+{
+    using namespace camclip;
+    const Result3<Frame3> f = makeFrame(Point3{1, 2, 3}, Vector3{0, 0, 2}, Vector3{1, 1, 0});
+    if (!f.hasValue())
+        return 1;
+    const Result3<Point3> local = project(*f.value, Point3{4, 5, 6});
+    const Result3<Point3> back = local.hasValue() ? lift(*f.value, *local.value) : Result3<Point3>();
+    const double err = back.hasValue() ? distance(*back.value, Point3{4, 5, 6}) : 1.0;
+    const Result3<Segment3> h = arc3(Point3{10, 0, 0}, Point3{10, 0, -12}, Point3{0, 0, 0}, false, 3);
+    const Result3<std::pair<Segment3, Segment3>> parts = h.hasValue() ? splitAtLevel(*h.value, -6.0)
+                                                                      : Result3<std::pair<Segment3, Segment3>>();
+    const Result3<Segment3> joined = parts.hasValue() ? join(parts.value->first, parts.value->second)
+                                                      : Result3<Segment3>();
+    const bool helixOk = joined.hasValue() && *joined.value == *h.value;
+    const Result3<LayeredSolid> stock = extrude(makeRegion(rect(0, 0, 4, 4)), -2.0, 0.0);
+    const Result3<LayeredSolid> pocket = extrude(makeRegion(rect(1, 1, 3, 3)), -1.0, 0.0);
+    const Result3<LayeredSolid> left = stock.hasValue() && pocket.hasValue() ? subtract(*stock.value, *pocket.value)
+                                                                             : Result3<LayeredSolid>();
+    const Result3<double> v = left.hasValue() ? volume(*left.value) : Result3<double>();
+    const bool solidOk = v.hasValue() && *v.value == 28.0;
+    // A slot of a flat-ended cutter of radius 0.5 from (1, 2) to (3, 2) at tip level -1.
+    LayeredSolid slotted = stock.hasValue() ? *stock.value : LayeredSolid();
+    Cutter3 cutter;
+    cutter.radius = 0.5;
+    cutter.length = 3.0;
+    const Result3<Segment3> mv = line3(Point3{1, 2, -1}, Point3{3, 2, -1});
+    const Result3<Path3> path = mv.hasValue() ? makePath3(Frame3(), {*mv.value}) : Result3<Path3>();
+    const Result3<std::size_t> cut = path.hasValue() ? cutStock(slotted, *path.value, {true}, cutter)
+                                                     : Result3<std::size_t>();
+    const Result3<double> vs = cut.hasValue() ? volume(slotted) : Result3<double>();
+    const double slot = 3.14159265358979323846 * 0.25 + 2.0;   // pi r^2 + 2 r L, one unit deep
+    const bool slotOk = vs.hasValue() && std::fabs(*vs.value - (32.0 - slot)) < 1e-9;
+    std::printf("CamClip 3D: status %d, round trip %.3g, helix %s, solid %s, slot %s\n", static_cast<int>(back.status),
+                err, helixOk ? "joined" : "failed", solidOk ? "cut" : "failed", slotOk ? "cut" : "failed");
+    return back.status == Status3::Ok && err < 1e-12 && helixOk && solidOk && slotOk ? 0 : 1;
+}
+\end{lstlisting}
+
+Built with MinGW-w64 g++~13.1 on Windows x86-64, it prints:
+
+\begin{lstlisting}[language=console]
+CamClip 3D: status 0, round trip 0, helix joined, solid cut, slot cut
+\end{lstlisting}
+
+\begin{keyresult}
+\textbf{Key result.} Build CamClip with MinGW g++~13, CMake, and Ninja, and keep the flags of
+\code{camclip\_flags}, above all \code{-ffp-contract=off}. Run the whole CTest suite, and the long test with \code{-C Long}, before you accept a build.
+Clipper2 is a test oracle only, and two checks keep it out of \file{include} and \file{src}. Use CamClip in your
+project as an installed package with \code{find\_package(CamClip 1.0)}, or add its tree with
+\code{add\_subdirectory}. Link your target to \code{camclip::camclip}.
+\end{keyresult}

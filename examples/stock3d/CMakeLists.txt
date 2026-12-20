@@ -5,3 +5,6 @@ add_executable(stock3d stock3d.cpp)
 target_link_libraries(stock3d PRIVATE camclip camclip_flags)
 add_test(NAME example_stock3d COMMAND stock3d)
 set_tests_properties(example_stock3d PROPERTIES LABELS example TIMEOUT ${camclip_timeout_900})
+# The experimental bounded cuts of ramps and helices (camclip/experimental/ramp3.h).
+add_test(NAME example_stock3d_bounded COMMAND stock3d bounded)
+set_tests_properties(example_stock3d_bounded PROPERTIES LABELS example TIMEOUT ${camclip_timeout_900})

@@ -400,6 +400,47 @@ The other rules of the fast path are these (\file{src/boolean/fastpath.h}, items
     every subtree entering.
 \end{itemize}
 
+\paragraph{The local difference.}
+A plate with many holes is one subtree, so a cut anywhere in it makes the whole subtree enter. A difference of two
+regions therefore also sorts the loops of the entering subtrees of the subject (\file{src/boolean/localcut.h}). Let $K$
+be the box of the entering loops of the clip. A loop enters when one of its segments comes within $32\tol$ of $K$ or of
+a loop that enters. The others stay out:
+\begin{itemize}
+  \item \textbf{An enclosing loop} holds $K$ and every entering loop. It only adds a constant to the winding number
+    near the cut. If the innermost enclosing loop is an outer loop, a rectangle round the cut stands in for it in the
+    arrangement. The operation takes the rectangle out of the result again and puts the loop in its place.
+  \item \textbf{A far loop} holds neither $K$ nor an entering loop. It is copied, bit for bit, below the innermost
+    result loop that holds it.
+\end{itemize}
+The rules for the $\tol$ of a copy and for the attempt are those of the list above. If the stand-in does not come back
+as it went in, or a copied loop would change from an outer loop to a hole, the operation runs again without this step.
+\code{Report::bypassedContours} also counts the loops that stay out. The test \tname{t_localcut} makes each difference
+with and without this step and compares the two.
+
+\paragraph{The difference in a window.}
+A cut in a long outline makes the whole outline enter, although most of its segments are far from the cut. A
+difference of two regions therefore first tries to work in a rectangle $R$ round $K$ (\file{src/boolean/windowcut.h}).
+Each segment of the subject is in $R$, outside $R$, or crosses a side of $R$ cleanly, with a margin of $32\tol$. The
+places where segments cross are the \emph{ports}. The steps are these:
+\begin{enumerate}
+  \item The stretches of the subject in $R$, cut at the ports and closed along the sides of $R$, go into the
+    arrangement with the clip.
+  \item The operation takes the sides of $R$ out of the result. Each side must come back bit for bit, and each port
+    exactly once.
+  \item It joins each stretch to the segments of the subject outside $R$, which keep each point and each bulge bit
+    for bit. A segment that crosses a side and that the clip did not cut is the segment of the subject again. One
+    that the clip cut becomes a part of itself, which the exact kernel shows to lie within $\tfrac{3}{2}\tol$ of it.
+  \item The segments that cross a side pass the exact I1 test against the result in $R$; those that the clip cut also
+    pass it against everything outside. Each joined loop must hold G12, and each loop must keep its side (outer loop
+    or hole).
+\end{enumerate}
+The window is used only if at least 24 segments stay out. If the cut leaves a piece that hangs on the rest by points
+alone (an outer loop and its holes touch in a ring), the operation also runs without the window, so that the piece is
+an outer loop of its own. If no such rectangle is found, if a check fails, or if the
+arrangement had to repair its output beside a tangency, the operation runs without the window. The result obeys the
+same guarantees as the whole difference. A point that the cut makes can differ from that of the whole difference in
+its last bits.
+
 \subsection{The Area of an Intersection}\label{sec:ch07-intarea}
 
 \code{intersectionArea(a, b)} gives the area of \code{intersect(a, b)}, bit for bit. It runs the same operation and
@@ -591,7 +632,9 @@ Let $U$ be the union of all these primitives, and $U'$ the same primitives built
 Each point within $\offd$ of $R$ has its nearest boundary point inside a segment, so the point is in the strip of
 that segment, or at a convex vertex, so the point is in the sector of that vertex. Thus
 $\operatorname{grow}(R, \offd)$ is the Minkowski sum of $R$ and a disc of radius $\offd$. Each piece of the boundary of $U$ is a line or an
-arc. The offset of an arc is an arc on the same center. A join is an arc about the source vertex.
+arc. The offset of an arc is an arc on the same center. A join is an arc about the source vertex. Where a convex
+vertex turns so little that its join arc is at most $\tol/16$ from its chord, the result has no join: the two pieces
+meet in one point.
 
 \subsection{The Distance That Is Used}\label{sec:ch07-bias}
 
@@ -732,6 +775,20 @@ source segment below the limit (\code{sourceSegCloser}), not at the smallest dis
 numbers is below a limit exactly when one of them is, so each answer is that of the smallest distance, bit for bit.
 The \code{Exact} check computes the smallest distance, because it needs the value.
 
+Each source segment is prepared once for these queries: the direction and the length of a line, or the center, the
+radius and the directions to the two ends of an arc (\code{QuickSeg}). A query is answered from these values if the
+distance differs from the limit by more than $2^{-44}$ of the sizes in the computation. Otherwise the full distance
+function answers it. \tname{t_offset} O24 compares the two on \num{5760000} questions, most of them close to the limit:
+0 answers differ.
+
+\paragraph{Joins that are nearly flat.}
+A join arc whose sagitta (the largest distance from its chord) is far below $\tol$ would be written as a line, with a
+corner at each end. Each later offset would then turn each of these corners into two, and a region that a program grows
+by a small step many times would double its segments at each step. So where the sagitta $\offd\,\theta^2/8$ of a join
+with the turn $\theta$ is at most $\tol/16$, the two pieces end at one common point. The boundary moves by at most
+that sagitta, within the bounds G4 and G5. \tname{t_offset} O23 grows regions in small steps and checks that the number
+of segments stays level.
+
 The attempts are those of the driver of the booleans (section~\ref{sec:ch09-driver}): attempt~2 nodes again with
 $\tol$ multiplied by 16, and attempts 1 and 3 use the second labeller.
 
@@ -746,6 +803,8 @@ arc with offset radius $\rho = r \pm \offd$, $\rho > \tol$ & the arc on the same
   piece \\
 arc with $\rho \le \tol$ (the offset passes through the center, or nearly) & the straight chord between the two
   offset ends & connector \\
+vertex convex towards the offset side whose join arc would lie within $\tol/16$ of its chord & no join: both pieces
+  end at one common point & \\
 vertex convex towards the offset side & a join arc about the vertex, radius $\offd$, sweep equal to the turn, at most
   half a turn & offset piece, kind \code{Join} \\
 vertex whose turn is within $2^{-20}$ of half a turn (a cusp) & a join arc of half a turn, taken towards the offset
@@ -1054,7 +1113,7 @@ These items of the offsets are open (section~\ref{sec:ch01-items}):
     A search of each covered face needs one query for each edge of the face.
   \item \textbf{The run reduction.} One input is known where the reduction of covered runs (step~2) changes the
     answer.
-  \item \textbf{Speed.} bird1 at 3~mm takes about 322~ms (section~\ref{sec:ch07-offset-time}).
+  \item \textbf{Speed.} bird1 at 3~mm takes about 402~ms (section~\ref{sec:ch07-offset-time}).
 \end{itemize}
 Use \code{safeSide = true} (the default) for tool paths, and read the status of each result.
 \end{warning}
@@ -1062,42 +1121,40 @@ Use \code{safeSide = true} (the default) for tool paths, and read the status of 
 \subsection{Cost}\label{sec:ch07-offset-time}
 
 The design sets a target of 150~ms and a requirement of 300~ms for \code{makeRegion} and an outside and an inside
-offset of bird1, a drawing of \num{18684} segments, on the timing computer in a Release build. These times are
+offset of bird1, a drawing of \num{18684} segments, in a Release build. These times are
 reported, not enforced. Table~\ref{tab:ch07-offset-now} gives the rows of \code{bench 1 30}, run alone on one
-performance core of an Intel Core i9-14900T. The computer runs other work on its other cores, so the times are
-indicative. Every result is correct: \code{Status::Ok} at attempt~0, no doubtful face and no rejected edge, P9
-and G6 as sets on each offset. At 3~mm the target of 150~ms and the requirement of 300~ms are not met on bird1:
-317.6~ms with \code{bench 1 30}, and 321.8 to 322.1~ms (minimum and median of three runs) with \code{bench 3 0
-targets}. bird2 meets the requirement. The stand-in is the generated outline of \num{18688} vertices that runs
-\code{bench} where the drawings are not present. On this computer the same build measures up to about 20\,\% apart
-between sessions, so compare rows of one session only.
+core of an Intel Xeon W-2255 (Linux, GCC~15). Every result is correct: \code{Status::Ok} at attempt~0, no doubtful face
+and no rejected edge, P9 and G6 as sets on each offset. At 3~mm the target of 150~ms and the requirement of 300~ms are
+not met on bird1: 402.0~ms with \code{bench 1 30}, and 402.9 to 403.2~ms (minimum and median of three runs) with
+\code{bench 3 0 targets}. bird2 meets the requirement. The stand-in is the generated outline of \num{18688} vertices
+that runs \code{bench} where the drawings are not present.
 
 \begin{table}[htbp]
 \centering
-\caption{Time of \code{makeRegion} with an outside and an inside offset, in ms (\code{bench 1 30}, one performance
-core)}
+\caption{Time of \code{makeRegion} with an outside and an inside offset, in ms (\code{bench 1 30}, one core
+of an Intel Xeon W-2255)}
 \label{tab:ch07-offset-now}
 \small
 \begin{tabular}{@{}lrrrr@{}}
 \toprule
 \textbf{Drawing} & \textbf{0.5~mm} & \textbf{3~mm} & \textbf{25~mm} & \textbf{76~mm} \\
 \midrule
-bird1 (\num{18684} segments) & 275.8 & 317.6 & 197.6 & 188.6 \\
-bird2 (\num{20075} segments) & 176.3 & 166.2 & 128.0 & 108.1 \\
-stand-in (\num{18688} vertices) & \num{3509} & \num{2375} & 802 & 450 \\
+bird1 (\num{18684} segments) & 392.6 & 402.0 & 238.7 & 222.5 \\
+bird2 (\num{20075} segments) & 264.4 & 244.0 & 167.9 & 138.7 \\
+stand-in (\num{18688} vertices) & \num{1683} & \num{1221} & 622 & 431 \\
 \bottomrule
 \end{tabular}
-\src{\code{bench 1 30}, MinGW g++ 13, Release; \file{tools/bench.cpp} (\code{kBaseline} holds reference rows).}
+\src{\code{bench 1 30}, GCC~15, Release; \file{tools/bench.cpp} (\code{kBaseline} holds reference rows).}
 \end{table}
 
-\code{makeRegion} takes 34 to 40~ms of each total. On the stand-in, the noding and the extraction take most of the
+\code{makeRegion} takes 56 to 60~ms of each total. On the stand-in, the noding and the extraction take most of the
 time: the exact kernel decides the crossings of many short connectors and joins at the folds of its jitter. A remedy
 is not built: put each clean chain of the raw curve into the arrangement as a polyline, and put its own elements back
 after extraction.
 
-\code{OffsetCheck::Exact} is off by default. On bird1 at $\pm 3$~mm (probe, fastest of 3 runs on one core), an
-offset takes 120 to 141~ms with \code{OffsetCheck::None}; \code{Samples} adds about 10~ms and \code{Exact} 92 to
-102~ms. \code{Exact} is on in every test. On a second
+\code{OffsetCheck::Exact} is off by default. On bird1 at $\pm 3$~mm (probe, fastest of 5 runs on the same computer), an
+offset takes 147 to 165~ms with \code{OffsetCheck::None}; \code{Samples} adds about 16~ms and \code{Exact} 149 to
+162~ms. \code{Exact} is on in every test. On a second
 test computer the time is printed against the budget but does not fail the test.
 
 % =====================================================================================================================
@@ -1251,22 +1308,21 @@ for (const Tag& t : chain.dropped) {
 
 \subsection{Cost}\label{sec:ch07-open-time}
 
-The times below are the fastest of 3 runs on one performance core of an Intel Core i9-14900T in a Release build
-(indicative: the computer runs other work on its other cores), measured with a probe linked
+The times below are the fastest of 3 runs on one core of an Intel Xeon W-2255 (Linux, GCC~15, Release), measured with a probe linked
 against the library, with the default options unless stated. The main contour of the drawing bird1 has \num{18046}
 vertices. For \code{offsetSide}, this contour is opened at its first vertex.
 \begin{itemize}
-  \item \code{offsetOpen}, bands of bird1 with round joins: 0.27~s at 0.25~mm, 0.31~s at 1~mm and 0.32~s at 5~mm.
-  \item \code{offsetSide} of the opened bird1 outline: 0.26~s at $-1$~mm, 0.27~s at $+1$~mm, 0.63~s at $-5$~mm and
-    0.64~s at $+5$~mm. Each result is \code{Status::Ok} with no rejected edge.
+  \item \code{offsetOpen}, bands of bird1 with round joins: 0.36~s at 0.25~mm, 0.40~s at 1~mm and 0.40~s at 5~mm.
+  \item \code{offsetSide} of the opened bird1 outline: 0.38~s at $-1$~mm, 0.41~s at $+1$~mm, 1.02~s at $-5$~mm and
+    1.02~s at $+5$~mm. Each result is \code{Status::Ok} with no rejected edge.
   \item Miter and square joins cost much more than round joins. An offset of a region of bird1 or bird2 at
-    $\pm 3$~mm with miter joins takes 7.4 to 10.5 times the round offset, and with square joins 12.9 to 19.1 times
+    $\pm 3$~mm with miter joins takes 6.9 to 8.3 times the round offset, and with square joins 10.5 to 12.9 times
     (table~\ref{tab:ch01-joins}). On a generated outline of \num{2000} vertices (seed 2027) at $\pm 3$, the ratio is
-    9.1 to 9.9 (miter) and 17.2 to 18.3 (square).
+    8.8 to 9.1 (miter) and 14.7 to 15.1 (square).
   \item The pencil: an open polyline of $N$ segments that flattens an arc of radius 5, at \code{halfWidth} 5, with
-    the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.04, 0.09 and 0.14~s, $N = 1000$
-    takes 0.42, 0.57 and 0.77~s, and $N = 3000$ takes 3.58, 4.57 and 4.60~s (round, miter, square). The closed
-    3000-gon shrunk by its radius takes 0.001~s, and shrunk by 4.9 it takes 0.41~s.
+    the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.06, 0.11 and 0.17~s, $N = 1000$
+    takes 0.66, 0.83 and 1.04~s, and $N = 3000$ takes 5.75, 7.05 and 6.87~s (round, miter, square). The closed
+    3000-gon shrunk by its radius takes 0.003~s, and shrunk by 4.9 it takes 0.88~s.
 \end{itemize}
 
 \subsection{Limits}\label{sec:ch07-open-limits}
@@ -1452,7 +1508,7 @@ G14: not deterministic; not exact under scaling by $2^k$ & 0; 0 & 0 \\
 \tname{d_sweep} DSW2, area difference, in units of the slack & 0.051 & 1 \\
 \bottomrule
 \end{tabularx}
-\src{\file{docs/guarantees.md}: \tname{t_sweep} (\num{6512} checks), \tname{p_sweep} (531), \tname{p_sweep_h4},
+\src{\file{docs/guarantees.md}: \tname{t_sweep} (\num{11547} checks), \tname{p_sweep} (531), \tname{p_sweep_h4},
 \tname{d_sweep} (384), each with 0 failures.}
 \end{table}
 
@@ -1465,21 +1521,23 @@ one case of \tname{p_sweep_long_1} with such a line.
 \subsection{Cost}\label{sec:ch07-sweep-time}
 
 The design sets a target of 30~\si{\micro\second} for the \code{sweep} of one move of a lathe insert (W1). It is not
-met (table~\ref{tab:ch01-times}): for an 80~degree insert of 8 segments, a line move takes 0.31~ms and a 90~degree
-arc move 5.2~ms; for a polygon of 60 edges, 0.93 and 17.8~ms (medians of three runs). That is about 10 to 590 times
-the target. The public benchmark (table~\ref{tab:ch11-workload}) gives 0.17 to 0.45~ms for one move of a round tool
-and 0.21 to 13.5~ms for one move of an insert of 16 lines on an Intel Xeon W-2255. The cost is the fixed cost of each region operation: the noding, the labels, and the checks of a few
-dozen segments. The patches themselves cost little.
+met (table~\ref{tab:ch01-times}): for an 80~degree insert of 8 segments, a line move takes 0.08~ms and a 90~degree
+arc move 0.24~ms; for a polygon of 60 edges, 0.20 and 2.9~ms (medians of three runs). That is about 3 to 97 times
+the target. The public benchmark (table~\ref{tab:ch11-workload}) gives 0.06 to 0.30~ms for one move of a round tool
+and 0.06 to 2.4~ms for one move of an insert of 16 lines. Both run on an Intel Xeon W-2255. Two patches that share a
+side each hold it, once in each direction, so the operation takes such pairs out before the arrangement; they add
+nothing to any winding number. What remains is mostly the fixed cost of a region operation: the noding, the labels, and
+the checks of a few dozen segments.
 
 \subsection{Limits}\label{sec:ch07-sweep-limits}
 
 These items are open (items 19 to 21 of section~\ref{sec:ch01-items}):
 \begin{itemize}
-  \item \textbf{Speed of one move.} One move is about 10 to 590 times over its target
+  \item \textbf{Speed of one move.} One move takes about 3 to 97 times its target
     (section~\ref{sec:ch07-sweep-time}). The cause is the fixed cost of each region operation. A direct path for
     small input, for example a convex shape along one segment, and a lower fixed cost would remove it.
-  \item \textbf{Arcs.} An arc move of W1 costs about 17 to 19 times a line move. In the public benchmark an arc move of
-    the round tool costs 1.0 to 2.7 times a line move, and of the insert of 16 lines 2.3 to 64 times, the most for
+  \item \textbf{Arcs.} An arc move of W1 costs about 3 to 15 times a line move. In the public benchmark an arc move of
+    the round tool costs 1.1 to 4.9 times a line move, and of the insert of 16 lines 1.1 to 41 times, the most for
     a long arc of small radius.
   \item \textbf{Long tests.} \tname{d_sweep_long} (500 cases for each family) and \tname{p_sweep_long} pass on
     Linux x86-64 and on macOS ARM64 (section~\ref{sec:ch11-long}).

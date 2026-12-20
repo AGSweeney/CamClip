@@ -3,7 +3,8 @@
 // The fast paths of noding (setNodingFastPathsForTest: the walks of a piece whose two ends lie
 // in two cells, the ends of an arc piece also at its circle's x-extremes), the shortcuts of the
 // cell walks (cells.cpp, setCellShortcutsForTest), the bound by the
-// second common point of two arcs with a common end (pieces.cpp, setSharedEndMeetBoundForTest)
+// second common point of two arcs with a common end (pieces.cpp, setSharedEndMeetBoundForTest),
+// the bound by the sweep of an arc at its corner with a line (setSharedEndCornerBoundForTest)
 // and the identities of X7 (exact.cpp, setKernelIdentityShortcutsForTest): every order the first
 // and the last take without the stages of X7 is the order X7 gives, and every pair the second
 // finds apart has no other common point, so node() must give the same arrangement with
@@ -44,7 +45,7 @@
 //
 // Arguments: [seed] [cases per family and seed] [part/parts]. The default suite runs 12 cases
 // of each family and seed; t_cell_shortcuts_long (label long, configuration Long) runs 1,500 in
-// four parts.
+// ten parts.
 
 #include <chrono>
 #include <cmath>
@@ -132,6 +133,7 @@ void runOne(const Case& c, const std::string& label)
 
     setCellShortcutsForTest(true);
     setSharedEndMeetBoundForTest(true);
+    setSharedEndCornerBoundForTest(true);
     setKernelIdentityShortcutsForTest(true);
     setNodingFastPathsForTest(true);
     long long x0 = x7Decisions();
@@ -141,6 +143,7 @@ void runOne(const Case& c, const std::string& label)
 
     setCellShortcutsForTest(false);
     setSharedEndMeetBoundForTest(false);
+    setSharedEndCornerBoundForTest(false);
     setKernelIdentityShortcutsForTest(false);
     setNodingFastPathsForTest(false);
     x0 = x7Decisions();
@@ -149,6 +152,7 @@ void runOne(const Case& c, const std::string& label)
     const long long e2 = xKernelErrors();
     setCellShortcutsForTest(true);
     setSharedEndMeetBoundForTest(true);
+    setSharedEndCornerBoundForTest(true);
     setKernelIdentityShortcutsForTest(true);
     setNodingFastPathsForTest(true);
 

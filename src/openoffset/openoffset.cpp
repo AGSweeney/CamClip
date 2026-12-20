@@ -90,6 +90,7 @@ void buildOpenSource(const OpenInput& in, OffsetSource& src)
 {
     src.seg.clear();
     src.box.clear();
+    src.quick.clear();
     src.tag.clear();
     src.loopFirst.clear();
     src.capEnd.clear();
@@ -101,6 +102,7 @@ void buildOpenSource(const OpenInput& in, OffsetSource& src)
         s.bulge = bulge;
         src.seg.push_back(s);
         src.box.push_back(segBounds(a, b, bulge));
+        src.quick.push_back(quickSeg(s));
         src.tag.push_back(tag);
         src.capEnd.push_back(cap ? 1 : 0);
     };

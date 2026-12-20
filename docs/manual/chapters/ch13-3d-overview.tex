@@ -29,6 +29,8 @@ Table~\ref{tab:ch13-functions} lists the types and functions that this chapter g
 \file{sweep3.h} & \code{removePrism}; \code{Cutter3}, \code{Removal3}, \code{removal}, \code{cutStock} &
   \ref{ch:3d-cuts} \\
 \file{camclip3d.h} & \file{camclip.h} and the four headers above & this chapter \\
+\file{experimental/}\allowbreak\file{ramp3.h} & Experimental, not in \file{camclip3d.h}: bounds of ramps, helices and curved tools &
+  \ref{sec:ch17-ramp3} \\
 \bottomrule
 \end{tabularx}
 \src{\file{include/camclip/camclip3d.h}}
@@ -121,8 +123,9 @@ The remaining stock after a pocket and a drill pattern & \code{removePrism} for 
 The material that a tool meets when it goes down to a level & \code{materialAbove} & \ref{ch:3d-solids} \\
 The air where a tool can move at a level, in a window & \code{airAbove} & \ref{ch:3d-solids} \\
 The volume of the remaining stock & \code{volume} & \ref{ch:3d-solids} \\
-A sloped floor, a ramp as a cut, a ball-end or bull-nose finish & Not supported; refused &
-  \ref{ch:3d-guarantees} \\
+A ramp or a helix as a cut, a ball-end, bull-nose or drill tool & Not supported; \code{cutStock} refuses it. The
+  experimental \code{cutPathBounded} bounds it & \ref{sec:ch17-ramp3} \\
+A sloped floor, held exactly & Not supported & \ref{ch:3d-guarantees} \\
 \bottomrule
 \end{tabularx}
 \src{\file{include/camclip/camclip3d.h}, \file{docs/geometry3d.md} section~1}
@@ -161,7 +164,7 @@ of the four headers of table~\ref{tab:ch13-headers}:
     least one 3D type, so the overloads never collide. Other 3D functions take planar inputs as well:
     \code{extrude} and \code{removePrism} take a planar \code{Region}, \code{liftPath} a planar \code{Path}.
   \item The CMake package keeps \code{SameMajorVersion} compatibility. \code{find\_package(CamClip 1.0)} finds the
-    package of version 1.1.0. The installed-package check (\tname{config_install}) builds one consumer that
+    package of version 1.2.0. The installed-package check (\tname{config_install}) builds one consumer that
     includes only \file{camclip.h} and one that includes \file{camclip3d.h}.
 \end{itemize}
 
@@ -1013,7 +1016,8 @@ stage makes: 0 differing bits. Check V26 of \tname{t_layered} does the same for 
   \item[Chapter~\ref{ch:3d-solids}] Slabs and the half-open rule; sections, the material above a level, volume, the
     Booleans and the strong guarantee (\file{layered\_solid.h}, V15 to V19, V26, V27).
   \item[Chapter~\ref{ch:3d-cuts}] The tool-free \code{removePrism}; the flat-ended cutter, removal volumes and
-    \code{cutStock}; the replay of a program; the release fixtures (\file{sweep3.h}, V20 to V25).
+    \code{cutStock}; the replay of a program; the release fixtures (\file{sweep3.h}, V20 to V25); the experimental bounds
+    of sloped and curved cuts.
   \item[Chapter~\ref{ch:3d-guarantees}] The guarantee table V1 to V28, the platforms, what is not verified, what is
     not supported, and the speed.
 \end{description}

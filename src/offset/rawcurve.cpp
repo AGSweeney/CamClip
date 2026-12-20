@@ -11,6 +11,9 @@
 //     centre with the same bulge, a line moved by d along its normal);
 //   join: the arc about a vertex convex towards the offset side from the end of the previous
 //     piece to the start of the next, sweep equal to the turn (at most half a turn);
+//   flat corner: where the turn of a convex vertex is so small that the join would be flat, the
+//     pieces are drawn on to the point where they meet instead (flatCorner), at most eps / 16
+//     farther than d from the source;
 //   trim: at a concave vertex of two lines whose offset segments meet at X, both end at X: the
 //     parts removed lie strictly inside the other segment's d-neighbourhood (a stadium, convex,
 //     which the offset line leaves once, through X); trims are made greedily in loop order on
@@ -804,6 +807,7 @@ void buildOffsetSource(const Region& region, OffsetSource& src)
 {
     src.seg.clear();
     src.box.clear();
+    src.quick.clear();
     src.tag.clear();
     src.loopFirst.clear();
     src.open = false;
@@ -815,6 +819,7 @@ void buildOffsetSource(const Region& region, OffsetSource& src)
             const Seg s = segOf(c.path, i);
             src.seg.push_back(s);
             src.box.push_back(segBounds(s.a, s.b, s.bulge));
+            src.quick.push_back(quickSeg(s));
             src.tag.push_back(c.path.v[i].tag);
         }
     }
@@ -826,11 +831,72 @@ void buildOffsetSource(const Region& region, OffsetSource& src)
     src.bounds = region.bounds();
 }
 
+QuickSeg quickSeg(const Seg& s)
+{
+    QuickSeg q;
+    q.a = s.a;
+    q.b = s.b;
+    if (s.bulge == 0.0) {
+        const Point d = sub(s.b, s.a);
+        q.size = norm(d);
+        if (q.size > 0.0 && std::isfinite(q.size)) {
+            q.c = pt(d.x / q.size, d.y / q.size);
+            q.kind = QuickSeg::Line;
+        }
+    } else if (std::fabs(s.bulge) <= 1.0) {
+        arcCentre(s.a, s.b, s.bulge, q.c, q.size);
+        q.u = sub(s.bulge > 0.0 ? s.a : s.b, q.c);
+        q.v = sub(s.bulge > 0.0 ? s.b : s.a, q.c);
+        q.reach = q.size + std::fmax(std::fabs(q.c.x), std::fabs(q.c.y));
+        if (q.size > 0.0 && std::isfinite(q.reach))
+            q.kind = QuickSeg::Arc;
+    }
+    return q;
+}
+
+// The distance is worked in doubles from the prepared values and compared with limit at a margin.
+// The errors. A line: the unit direction and w = p - a err by a few units in the last place, so
+// the squared distance errs by a few 2^-52 of |w|^2. An arc: the centre and the radius err by a few units
+// in the last place of reach (arcCentre: of the radius, and the rounding of the centre's coordinates),
+// p - c by one of |p|, so the distance from the circle errs by a few 2^-52 of reach + |p|. Whether the
+// nearest point is inside the arc or an end may be decided wrongly only for a direction within such an
+// error of an end's, where both distances agree to it. distPointSeg itself errs by a few units in the
+// last place of the same sizes. The margins are 2^-44 of them, 256 units. Where the radius is
+// large against limit the margin is too, and the answer is 0.
+int quickCloser(const QuickSeg& q, Point p, double limit)
+{
+    constexpr double kMargin = 0x1p-44;
+    if (q.kind == QuickSeg::None || !(limit >= 0x1p-400) || !(limit <= 0x1p+400))
+        return 0;
+    const auto compare = [](double value, double bound, double margin) {
+        return value - bound > margin ? -1 : (bound - value > margin ? 1 : 0);   // 0 for a NaN
+    };
+    const double limit2 = limit * limit;
+    if (q.kind == QuickSeg::Line) {
+        const Point w = sub(p, q.a);
+        const double along = dot(w, q.c), off = cross(q.c, w);
+        const double past = along < 0.0 ? along : (along > q.size ? along - q.size : 0.0);
+        return compare(past * past + off * off, limit2, kMargin * (norm2(w) + q.size * q.size + limit2));
+    }
+    const Point w = sub(p, q.c);
+    // The arc is at most half a turn: its directions are those left of u and right of v.
+    if (cross(q.u, w) >= 0.0 && cross(w, q.v) >= 0.0) {
+        const double size = q.reach + std::fmax(std::fabs(p.x), std::fabs(p.y)) + limit;
+        return compare(std::fabs(std::sqrt(norm2(w)) - q.size), limit, kMargin * size);
+    }
+    const double end2 = std::fmin(norm2(sub(p, q.a)), norm2(sub(p, q.b)));
+    const double size = q.reach + std::fmax(std::fabs(p.x), std::fabs(p.y)) + limit;
+    return compare(end2, limit2, kMargin * size * (std::sqrt(end2) + limit));
+}
+
 bool sourceCloser(const OffsetSource& src, Point p, double limit, std::int32_t hint)
 {
     if (src.tree.empty())
         return false;
-    return src.tree.anyCloser(p, limit, hint, [&](std::int32_t i) {
+    return src.tree.anyCloser(p, limit, hint, [&](std::int32_t i) -> double {
+        const int quick = quickCloser(src.quick[static_cast<std::size_t>(i)], p, limit);
+        if (quick != 0)
+            return quick > 0 ? 0.0 : INFINITY;      // only compared with limit
         const Seg& s = src.seg[static_cast<std::size_t>(i)];
         return distPointSeg(s.a, s.b, s.bulge, p);
     });
@@ -932,6 +998,26 @@ bool popTrim(const OffsetSource& src, std::int32_t first, std::size_t i, double 
         return true;
     }
     return false;
+}
+
+// Whether a convex vertex with this small a turn needs no join as far as one of its two pieces goes
+// (a line, or an arc of offset radius rho): the pieces are drawn on to the point X where their
+// tangents at the vertex meet, at distance d / cos(turn / 2) from it. X is d turn^2 / 8 outside
+// the join, on the clear side, and e^2 / (2 rho) off the circle of an arc, e = d tan(turn / 2)
+// being the length drawn on; both are at most kFlatCorner eps, half of the margin of popTrim.
+// A join this flat would be output as a line (its sagitta is below eps), with a corner of half the
+// turn at each end, and the next offset would give each of those a join: without this rule the pieces
+// of a corner double with every offset of an offset. A join that the welding removes (at most
+// eps / 2 long) is left to it, and so are arcs near half a turn.
+constexpr double kFlatCorner = 0x1p-4;
+bool flatCorner(double turn, double d, double eps, bool line, bool arc, double bulge, double rho)
+{
+    const double len = d * std::fabs(turn);
+    if (!(len > 0.5 * eps) || !(len * std::fabs(turn) <= 8.0 * kFlatCorner * eps) || !(std::fabs(turn) < 0x1p-4))
+        return false;
+    if (line)
+        return true;
+    return arc && std::fabs(bulge) < 0.9 && len <= 0x1p-4 * rho && len * len <= 8.0 * kFlatCorner * eps * rho;
 }
 
 } // namespace
@@ -1062,6 +1148,19 @@ void buildRawCurve(const OffsetSource& src, double d, int side, double eps, bool
                 continue;
             }
             if (side * turn > 0.0) {
+                if (prev != i && flatCorner(turn, d, eps, line[prev] != 0, arcPiece[prev] != 0, bulge[prev], arcRho[prev]) &&
+                    flatCorner(turn, d, eps, line[i] != 0, arcPiece[i] != 0, bulge[i], arcRho[i])) {
+                    const Point n1 = sideNormal(t1, side), n2 = sideNormal(t2, side);
+                    const Point v = src.seg[static_cast<std::size_t>(first) + i].a;
+                    const Point X = add(v, mul(add(n1, n2), d / (1.0 + dot(n1, n2))));
+                    P1[prev] = X;
+                    P0[i] = X;
+                    trimmedArc[prev] = trimmedArc[prev] || arcPiece[prev];
+                    trimmedArc[i] = trimmedArc[i] || arcPiece[i];
+                    rule[i] = RuleTrim;
+                    ++raw.stats.flatCorners;
+                    continue;
+                }
                 rule[i] = RuleJoin;
                 joinBulge[i] = std::tan(turn / 4.0);
                 ++raw.stats.joins;

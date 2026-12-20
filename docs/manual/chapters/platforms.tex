@@ -135,13 +135,13 @@ library's \code{sin} and \code{cos} are written out as exact values, or are comp
 platform tests the same inputs.
 
 Table~\ref{tab:platforms-results} gives the default suite (\code{ctest -E "t\_noding\_long\_f8|bench\_offset"}) on each
-platform. These runs had Clipper2, so the suite holds the differential tests: 85 tests. Six of them,
+platform. These runs had Clipper2, so the suite holds the differential tests: 91 tests. Six of them,
 \tname{t_manual3d_overview} to \tname{t_manual3d_guarantees}, compile the listings of Part~IV and read the chapters
 of this manual. Most runs also had the sample
 drawings, which add checks inside the tests, not tests. A wall time is given with the processor and the parallel
-jobs of its run. A clean clone, without Clipper2, runs 72 tests, the six listing tests among them
-(section~\ref{sec:ch11-suite}); on Windows x86-64 with MinGW-w64 g++ 13.1 (Intel Core i9-14900T) it passes 72 of 72
-in 568\,s with \code{-j4}.
+jobs of its run. A clean clone, without Clipper2, runs 78 tests, the six listing tests among them
+(section~\ref{sec:ch11-suite}). The Windows computer ran other work during its runs. With MSVC, the
+configuration tests ran in a build made with Ninja, and the other tests in one made with the Visual Studio generator.
 
 \begin{table}[ht]
 \centering\small
@@ -150,18 +150,18 @@ in 568\,s with \code{-j4}.
 \toprule
 Platform & Result & Wall time \\
 \midrule
-Windows x86-64, MinGW-w64 g++ 13.1 (Intel Core i9-14900T, \code{-j8}) & 85 of 85 & 350\,s \\
-Windows x86-64, MSVC 2022 (Intel Core i9-14900T, \code{-j8}) & 85 of 85 & 846\,s \\
-Alpine Linux x86-64, musl, g++ 13.2 (AMD EPYC 4124P, \code{-j8}) & 85 of 85 & 378\,s \\
-macOS ARM64, Apple clang 21 (Apple M4, \code{-j10}) & 85 of 85 & 496\,s \\
-Linux ARM64, glibc, g++ 13.3 (NVIDIA Jetson Orin Nano, \code{-j6}) & 85 of 85 & 1959\,s \\
-Linux x86-64, glibc, g++ 15.3 (Intel Xeon W-2255, \code{-j20}) & 85 of 85 & 359\,s \\
-Linux x86-64, glibc, g++ 11.4 (Intel Xeon E5-2690 v2, \code{-j20}) & 85 of 85 & 452\,s \\
+Windows x86-64, MinGW-w64 g++ 13.1 (Intel Core i9-14900T, \code{-j8}) & 91 of 91 & 601\,s \\
+Windows x86-64, MSVC 2022 (Intel Core i9-14900T, \code{-j8}) & 91 of 91 & 1440\,s \\
+Alpine Linux x86-64, musl, g++ 13.2 (AMD EPYC 4124P, \code{-j8}) & 91 of 91 & 355\,s \\
+macOS ARM64, Apple clang 21 (Apple M4, \code{-j10}) & 91 of 91 & 386\,s \\
+Linux ARM64, glibc, g++ 13.3 (NVIDIA Jetson Orin Nano, \code{-j6}) & 91 of 91 & 2396\,s \\
+Linux x86-64, glibc, g++ 15.3 (Intel Xeon W-2255, \code{-j20}) & 91 of 91 & 342\,s \\
+Linux x86-64, glibc, g++ 11.4 (Intel Xeon E5-2690 v2, \code{-j20}) & 91 of 91 & 424\,s \\
 \bottomrule
 \end{tabular}
 \end{table}
 
 Every test of the default suite runs in under 900\,s on each of these platforms. The slowest test on the Linux ARM64
-board, \code{p\_offset}, takes 604\,s. A slower machine can multiply every test timeout by a whole factor with the CMake cache
+board, \code{t\_offset\_4}, takes 653\,s. A slower machine can multiply every test timeout by a whole factor with the CMake cache
 variable \code{CAMCLIP\_TEST\_TIMEOUT\_SCALE} (default 1). This changes no check and no time budget. Timeouts exist only
 to report a test that hangs.

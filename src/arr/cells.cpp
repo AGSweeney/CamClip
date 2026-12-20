@@ -591,7 +591,9 @@ VisitScratch& visitScratch()
 }
 
 // The direction of piece P on its key coordinate (xComparePosition): the sign of that coordinate
-// at e minus that at s, exactly (two doubles compared, else X7); 0 if not decided.
+// at e minus that at s, exactly (two doubles compared; an arc piece runs counter-clockwise inside
+// one half of its circle, so towards -x on the upper half and +x on the lower; else X7); 0 if not
+// decided.
 int pieceDirection(const XPiece& P)
 {
     const int axis = xPieceAxis(P);
@@ -599,6 +601,8 @@ int pieceDirection(const XPiece& P)
         const double s = axis == 0 ? P.s.p.x : P.s.p.y, e = axis == 0 ? P.e.p.x : P.e.p.y;
         return e > s ? 1 : (e < s ? -1 : 0);
     }
+    if (P.curve.circle() && P.half != 0)
+        return -P.half;
     return xPieceDirection(P);
 }
 

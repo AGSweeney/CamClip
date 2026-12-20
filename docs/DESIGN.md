@@ -373,6 +373,8 @@ Extraction (`src/arr/extract.cpp`) turns a face selection into a `Region`:
    each choice accepted only if the exact check of the whole output passes. If no repair
    passes, C5 fires. So a region with status `Ok` or `Repaired` holds I1 by an exact check,
    not by an argument.
+   Pairs that a line separates, or whose circles do not meet, by a margin far above the rounding, and
+   pairs with the same two ends (one segment, or two that meet there only) need no exact arithmetic.
 7. **Tree.** `nest` builds the containment tree, and C5 checks it.
 
 Manual: chapter 9.
@@ -393,6 +395,21 @@ operand's entering subtrees is copied into the result or dropped, as the operati
 for a union, an xor and the subject of a difference; dropped for an intersection and the clip of
 a difference. Such a subtree is far enough from everything else that its membership, I1 and its
 place in the tree follow without computing; `src/boolean/fastpath.h` gives the argument.
+
+In a difference the same holds loop by loop. A loop of the subject that comes within `32 eps`
+neither of the box of the clip nor of a loop that enters stays out, so a cut in a plate with a
+thousand holes costs the holes beside the cut. Where the plate's own outline stays out, a rectangle
+round the cut stands in for it. `src/boolean/localcut.h` gives the rules and the argument; the test
+`t_localcut` compares each result with that of the whole difference.
+
+A loop that the clip cuts is itself long in most stocks. Where enough of it is out of reach, the
+difference is made in a **window**: a rectangle round the clip, into which go the stretches of the
+subject inside it, closed along its sides. The sides are taken out of the result again and the
+stretches joined to the subject's own segments outside, bit for bit. So the arrangement costs what
+lies beside the cut, not the length of the outline. The argument (`src/boolean/windowcut.h`) rests on
+checks of the result: the sides must come back as they went in, and the few segments that cross them
+pass the exact I1 test against everything that they could meet. Where a check fails, the difference
+is made without the window.
 
 Guarantee G3: each point of a result boundary is within `4 eps` of an input curve, and a point
 farther than `4 eps` from all input curves is inside the result exactly when the fill rule and
@@ -418,7 +435,10 @@ the raw offset pieces, so every face of an arrangement that contains those piece
 clear or entirely covered. The operation:
 
 1. **Raw curve.** Walks each loop and makes the raw pieces: an offset piece per segment, a join
-   arc per convex vertex, a trim or a connecting chord at each concave vertex. A run of line
+   arc per convex vertex, a trim or a connecting chord at each concave vertex. At a convex vertex
+   whose turn is so small that the join's sagitta is at most `eps / 16`, the two pieces meet in one
+   point and there is no join: a join that flat would become a line with a corner at each end, and
+   the pieces would double with every offset of an offset. A run of line
    trims keeps a stack, so a densely flattened arc offset by about its radius does not become a
    pencil of near-concurrent chords.
 2. **Covered runs.** A run of raw pieces that lies within `d - eps` of the source is covered on
@@ -431,6 +451,9 @@ clear or entirely covered. The operation:
 6. **Distance check** (C8). The result edges are measured against the source, independently
    of the votes (sampled by default, exact with `OffsetCheck::Exact`). An edge closer than the
    limit makes its clear face covered.
+   Each source segment is prepared once (direction and length, or centre, radius and end directions),
+   and a question is answered from that where the distance is not close to the limit; the full
+   distance function decides the others.
 
 Covered is the safe side: a grown region can only become larger, a shrunk region smaller. A face
 that fails C6 to C8 is made covered and counted, and the status becomes `Repaired`.
@@ -466,8 +489,10 @@ of each). Only the front-facing parts of each patch are needed: a point the shap
 be left through a boundary point whose outward normal points along the motion. Each patch is cut
 where the two tangents are parallel, so each kept part is a simple, positively oriented piece
 bounded by translated copies of the two segments and by envelope arcs of radius `rs + rg` or
-`|rs - rg|`. Shared copies are split identically, so they match bit for bit. All pieces go into
-one channel and the faces with winding number at least 1 are kept.
+`|rs - rg|`. Shared copies are split identically, so they match bit for bit. A segment that is
+there once in each direction adds nothing to any winding number, so such pairs are taken out
+(`cancelSharedSides`) and the rest joined into closed loops again. These go into one channel and
+the faces with winding number at least 1 are kept.
 
 A circular shape (a lathe nose, a round tool) takes a shortcut: the sweep is the band of the
 path at the circle's radius, with the tags changed to the kinds of a sweep.
@@ -598,7 +623,7 @@ The tests are built to find wrong answers, not to confirm expected ones:
 - **The guarantee report** (`docs/guarantees.md`) lists every numbered check of one run of the
   default suite: its bound, the measured worst case, and the fraction of the bound used. That run
   includes Clipper2 and the optional sample drawings (bird1, bird2, Breakme), which are not
-  distributed with CamClip. A clean clone runs 72 tests; the differential tests and the checks
+  distributed with CamClip. A clean clone runs 78 tests; the differential tests and the checks
   and timings of the sample drawings run only when that optional data is set up.
 
 The default suite passes on Windows x86-64 MinGW-w64 GCC 13.1, Windows x86-64 MSVC 2022, Linux
@@ -613,7 +638,7 @@ The manual's section "Limits and Open Items" lists each open item with its evide
 ones:
 
 - **Speed.** Correctness comes first. Several timing targets are not met: one sweep move takes
-  about 0.3 to 18 ms, a pocket ladder of 14 rings about 33 ms, and a closed pencil of 1,000
+  about 0.3 to 18 ms, a pocket ladder of 14 rings about 7 ms, and a closed pencil of 1,000
   lines meeting within `eps` takes minutes. `makeRegion` and noding of an ordinary drawing
   meet their targets.
 - **Miter and square joins** are several times slower than round joins.

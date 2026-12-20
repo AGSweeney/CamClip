@@ -23,6 +23,8 @@
 
 #include "arr/topology.h"
 #include "boolean/fastpath.h"
+#include "boolean/localcut.h"
+#include "boolean/windowcut.h"
 #include "camclip/boolean.h"
 #include "core/region_access.h"
 #include "geom/arcmath.h"
@@ -142,15 +144,16 @@ bool copiedBy(BoolOp op, int channel)
 }
 
 Region regionOperationAt(const Region* const* operands, const std::uint8_t* channelOf,
-                         const std::uint8_t* copy, std::size_t count, double eps, bool none,
+                         const std::uint8_t* copy, std::size_t count, double eps, bool none, bool local,
                          detail::FaceSelect select, const void* ctx, Report& rep);
 
 // A region operation on `count` regions: operand k goes into channel channelOf[k]; the faces by
 // select(ctx); the bypassed subtrees copied where copy[k] says (fastpath.h, items 1 to 5). The
 // status of the result is that of the driver (Fallback with an empty region when every attempt
-// failed: the caller puts its safe result in place).
+// failed: the caller puts its safe result in place). `local`: a difference of two regions, whose
+// far loops stay out too (localcut.h).
 Region regionOperation(const Region* const* operands, const std::uint8_t* channelOf,
-                       const std::uint8_t* copy, std::size_t count, const Options& opt,
+                       const std::uint8_t* copy, std::size_t count, const Options& opt, bool local,
                        detail::FaceSelect select, const void* ctx, Report& rep)
 {
     rep = Report();
@@ -164,16 +167,75 @@ Region regionOperation(const Region* const* operands, const std::uint8_t* channe
         return emptyRegion(0.0, Status::InvalidInput);
     }
     const double eps = operationEps(operands, count, opt);
-    Region out = regionOperationAt(operands, channelOf, copy, count, eps, false, select, ctx, rep);
+    Region out = regionOperationAt(operands, channelOf, copy, count, eps, false, local, select, ctx, rep);
     // fastpath.h item 5: a result of attempt 2 or 3 is not assembled with copied subtrees.
     if (rep.bypassedContours > 0 && rep.attempt >= 2 && rep.status == Status::Repaired)
-        out = regionOperationAt(operands, channelOf, copy, count, eps, true, select, ctx, rep);
+        out = regionOperationAt(operands, channelOf, copy, count, eps, true, false, select, ctx, rep);
     return out;
+}
+
+// A difference of two regions at its eps in a window round the clip (windowcut.h). False when it is
+// to be made without one.
+bool differenceInWindow(const Region* const* operands, const std::uint8_t* channelOf, double eps,
+                        const std::vector<detail::Subtree>& subtrees, const std::vector<std::uint8_t>& enters,
+                        detail::FaceSelect select, const void* ctx, Report& rep, Region& out)
+{
+    const std::vector<Contour>&c = operands[0]->contours(), &d = operands[1]->contours();
+    Box K;
+    bool subjectEnters = false;
+    for (std::size_t s = 0; s < subtrees.size(); ++s) {
+        if (enters[s] && subtrees[s].operand == 1)
+            detail::extendBox(K, d[static_cast<std::size_t>(subtrees[s].first)].bounds);
+        subjectEnters = subjectEnters || (enters[s] && subtrees[s].operand == 0);
+    }
+    if (K.empty() || !subjectEnters)
+        return false;
+    detail::WindowCut plan;
+    if (!detail::planWindowCut(*operands[0], K, eps, plan) ||
+        !detail::mayBypass(*operands[0], 0, static_cast<std::int32_t>(c.size()), eps))
+        return false;
+    std::vector<detail::NodingPath> np;
+    auto add = [&](const Path& p, std::uint8_t channel) {
+        detail::NodingPath n;
+        n.path = &p;
+        n.channel = channel;
+        n.role = detail::Boundary;
+        n.loopOfRegion = true;
+        np.push_back(n);
+    };
+    for (std::size_t i = 0; i < c.size(); ++i)
+        if (plan.kind[i] == detail::WindowCut::Inside)
+            add(c[i].path, channelOf[0]);
+    for (const Path& p : plan.paths)
+        add(p, channelOf[0]);
+    for (std::size_t s = 0; s < subtrees.size(); ++s)
+        if (enters[s] && subtrees[s].operand == 1)
+            for (std::int32_t i = subtrees[s].first; i < subtrees[s].last; ++i)
+                add(d[static_cast<std::size_t>(i)].path, channelOf[1]);
+    Report r;
+    const Region arrangement = detail::runRegionOperation(np.data(), np.size(), eps, select, ctx, &r);
+    detail::WindowCutCounts& counts = detail::windowCutCounts();
+    // Where the output had to be repaired beside a tangency or a near touch, the form of the result
+    // (one loop or two that touch) can depend on what the stretches are joined to: no window.
+    const bool usable = r.status != Status::Fallback && r.status != Status::InvalidInput && r.attempt < 2 &&
+                        r.eps == eps && detail::lastTopologyStats().i1Rounds == 0;
+    if (!usable || !detail::assembleWindowCut(arrangement, *operands[0], plan, eps, out)) {
+        if (!usable)
+            counts.reason = 0;
+        ++counts.refused;
+        return false;
+    }
+    ++counts.made;
+    rep = r;
+    rep.bypassedContours = plan.keptLoops;
+    RegionAccess::setTolerance(out, r.eps);
+    RegionAccess::setStatus(out, r.status);
+    return true;
 }
 
 // One run of regionOperation at its eps: every subtree enters if `none`, else the fast path.
 Region regionOperationAt(const Region* const* operands, const std::uint8_t* channelOf,
-                         const std::uint8_t* copy, std::size_t count, double eps, bool none,
+                         const std::uint8_t* copy, std::size_t count, double eps, bool none, bool local,
                          detail::FaceSelect select, const void* ctx, Report& rep)
 {
     rep = Report();
@@ -181,15 +243,27 @@ Region regionOperationAt(const Region* const* operands, const std::uint8_t* chan
     std::vector<std::uint8_t> enters;
     detail::bypassPartition(operands, count, eps, none, subtrees, enters);
 
+    if (local && !none && detail::windowCutEnabled()) {
+        Region out;
+        if (differenceInWindow(operands, channelOf, eps, subtrees, enters, select, ctx, rep, out))
+            return out;
+    }
+
+    detail::LocalCut cut;
+    if (local && !none && detail::localCutEnabled())
+        detail::planLocalCut(*operands[0], *operands[1], subtrees, enters, eps, cut);
+
     std::vector<detail::NodingPath> np;
     std::vector<detail::Subtree> copied;
-    int bypassed = 0;
+    int bypassed = cut.active ? cut.kept : 0;
     for (std::size_t s = 0; s < subtrees.size(); ++s) {
         const detail::Subtree& T = subtrees[s];
         const std::size_t k = static_cast<std::size_t>(T.operand);
         const std::vector<Contour>& c = operands[k]->contours();
         if (enters[s]) {
             for (std::int32_t i = T.first; i < T.last; ++i) {
+                if (cut.active && k == 0 && cut.kind[static_cast<std::size_t>(i)] != detail::LocalEnters)
+                    continue;
                 detail::NodingPath n;
                 n.path = &c[static_cast<std::size_t>(i)].path;
                 n.channel = channelOf[k];
@@ -203,6 +277,14 @@ Region regionOperationAt(const Region* const* operands, const std::uint8_t* chan
                 copied.push_back(T);
         }
     }
+    if (cut.active && cut.standIn) {
+        detail::NodingPath n;
+        n.path = &cut.frame;
+        n.channel = channelOf[0];
+        n.role = detail::Boundary;
+        n.loopOfRegion = true;
+        np.push_back(n);
+    }
     Region arrangement;
     if (np.empty()) {
         arrangement = emptyRegion(eps, Status::Ok);
@@ -215,7 +297,17 @@ Region regionOperationAt(const Region* const* operands, const std::uint8_t* chan
         }
     }
     rep.bypassedContours = bypassed;
-    Region out = detail::withCopiedSubtrees(arrangement, operands, copied);
+    Region out;
+    if (cut.active) {
+        detail::LocalCutCounts& counts = detail::localCutCounts();
+        if (!detail::assembleLocalCut(arrangement, *operands[0], copied, cut, out)) {
+            ++counts.refused;
+            return regionOperationAt(operands, channelOf, copy, count, eps, none, false, select, ctx, rep);
+        }
+        ++counts.made;
+    } else {
+        out = detail::withCopiedSubtrees(arrangement, operands, copied);
+    }
     RegionAccess::setTolerance(out, rep.eps);
     if (out.status() == Status::InvalidInput)
         rep.status = Status::InvalidInput;      // finish() refused the tree (never: fastpath.h)
@@ -233,7 +325,7 @@ Region booleanOfRegions(BoolOp op, const Region& a, const Region& b, const Optio
                                   static_cast<std::uint8_t>(copiedBy(op, 1))};
     const BoolSelect sel{op, FillRule::NonZero};
     Report rep;
-    Region out = regionOperation(operands, channels, copy, 2, opt, selectBoolean, &sel, rep);
+    Region out = regionOperation(operands, channels, copy, 2, opt, op == BoolOp::Difference, selectBoolean, &sel, rep);
     if (rep.status == Status::Fallback) {
         out = a;
         RegionAccess::setTolerance(out, rep.eps);
@@ -367,7 +459,7 @@ Region unite(const std::vector<Region>& regions, const Options& opt, Report* rep
     const std::vector<std::uint8_t> copy(n, 1);
     const FillRule rule = FillRule::NonZero;
     Report rep;
-    Region out = regionOperation(operands.data(), channels.data(), copy.data(), n, opt, selectChannel0, &rule, rep);
+    Region out = regionOperation(operands.data(), channels.data(), copy.data(), n, opt, false, selectChannel0, &rule, rep);
     if (rep.status == Status::Fallback) {
         // The safe result: the union of the leading regions that could be united
         // pairwise, in order; the status stays Fallback.

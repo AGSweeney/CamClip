@@ -28,8 +28,21 @@
 //      distances and scales, some far from the origin, where eps is at its floor), every part it
 //      finds uncovered is also tested by the halving it replaces (setCoverPreQueryCheckForTest):
 //      no leaf of those may be covered.
+//   E3 xSharedEndApart (pieces.cpp): a line and an arc with a common stored end `at`, said to meet
+//      only there, against the exact kernel as in E1, on whole segments and on noding pieces; also
+//      with the bound by the arc's sweep off (setSharedEndCornerBoundForTest), which must not decide
+//      a pair that is open with it. Lines: in a random direction, along the tangent or near it, at
+//      half the sweep from the tangent (the chord to the arc's far end) and within 2^-55 to 2^-2 of
+//      that, to the far end and to points of the arc, also moved by up to 3 units in the last place;
+//      of lengths 2^-30 to 2^30 of the radius.
+//   E4 the answers of the output check without exact arithmetic (extract.cpp meetBadly: segments with
+//      the same two ends, segments clearly apart) against the same check with them off
+//      (setMeetShortcutsForTest): lines and arcs with no common end, next to each other on two
+//      circles that are concentric, tangent, crossing or equal, with gaps and overlaps from 2^-2 down to
+//      2^-52 of their size; two segments with both ends in common, their bulges equal, opposite,
+//      next to each other or of any size; pairs with one common end.
 //
-// Arguments: seed, pairs per family of S1 and S2 (scaled down for S3 and E2), and "long" for the
+// Arguments: seed, pairs per family of S1, S2, E3 and E4 (scaled down for S3 and E2), and "long" for the
 // larger chains of the long variant. An optional file in the format of step150.txt (regions of
 // contours of "x y bulge" in hex floats) adds its regions to S3 and E2: `t_shared_end 5 20000
 // file <path>`.
@@ -46,6 +59,7 @@
 
 #include "arr/exact.h"
 #include "arr/noding.h"
+#include "arr/topology.h"
 #include "arr/workspace.h"
 #include "camclip/boolean.h"
 #include "camclip/offset.h"
@@ -70,7 +84,7 @@ struct Tally {
     long long byMeetBound = 0;    //   apart only with the bound by the second common point
 };
 
-Tally g_s1, g_s2, g_s3;
+Tally g_s1, g_s2, g_s3, g_e3, g_e3n;
 
 double nowMs()
 {
@@ -544,6 +558,86 @@ void offsetsWithCheck(const Region& region, const std::vector<double>& deltas, T
     }
 }
 
+// ---- E3.
+
+// X, on the line of the segment, on the closed segment: in the disc on it as diameter.
+bool onLineSegment(const SegD& s, const XPoint& X) { return xConditionSign(XCurve::segment(s.a, s.b, 1.0), X) <= 0; }
+
+void compareCorner(const SegD& line, const XPiece& C, Point at, Tally& t, const char* what)
+{
+    XPiece L;
+    L.curve = XCurve::segment(line.a, line.b, 0.0);
+    L.s = XPoint::at(line.a);
+    L.e = XPoint::at(line.b);
+    const bool ends = (C.s.kind == XPoint::Kind::Double && same(C.s.p, at)) || (C.e.kind == XPoint::Kind::Double && same(C.e.p, at));
+    if (!ends)
+        return;                             // the piece at the other end of the arc
+    Point got, got0;
+    const bool apart = xSharedEndApart(L, C, got), swapped = xSharedEndApart(C, L, got0);
+    CHECK_MSG(apart == swapped, std::string(what) + ": another answer for the pair in the other order");
+    setSharedEndCornerBoundForTest(false);
+    const bool opposite = xSharedEndApart(L, C, got0);
+    setSharedEndCornerBoundForTest(true);
+    CHECK_MSG(apart || !opposite, std::string(what) + ": the bound by the sweep took back a decision");
+    XPoint X[2];
+    const int n = xCurvesMeet(L.curve, C.curve, X);
+    const XPoint A = XPoint::at(at);
+    bool other = false;
+    for (int k = 0; k < n; ++k)
+        other = other || (onLineSegment(line, X[k]) && onPiece(C, X[k]) && xDistanceCompare(X[k], A, XLen{0, 0}, 1.0) != 0);
+    ++t.pairs;
+    t.onlyAt += other ? 0 : 1;
+    if (!apart)
+        return;
+    ++t.decided;
+    t.byMeetBound += opposite ? 0 : 1;
+    if (other || !same(got, at)) {
+        ++t.disagreements;
+        char buf[400];
+        std::snprintf(buf, sizeof buf, "%s: apart, but another common point: line (%a %a)-(%a %a), arc (%a %a)-(%a %a) bulge %a half %d",
+                      what, line.a.x, line.a.y, line.b.x, line.b.y, C.curve.a.x, C.curve.a.y, C.curve.b.x, C.curve.b.y,
+                      C.curve.bulge, C.half);
+        CHECK_MSG(false, buf);
+    }
+}
+
+void corner(Rng& rng, int eLo, int eHi)
+{
+    const int e = rng.range(eLo, eHi);
+    const double r = std::ldexp(rng.uniform(1.0, 2.0), e);
+    const double reach = rng.coin(0.7) ? std::ldexp(r, rng.range(-2, 3)) : std::ldexp(1.0, std::max(eLo, std::min(eHi, e + rng.range(0, 40))));
+    const Point A = pt(reach * rng.uniform(-1.0, 1.0), reach * rng.uniform(-1.0, 1.0));
+    const double sigma = sweepSample(rng), tau = rng.uniform(0.0, 2.0 * kPi);
+    const bool ccw = rng.coin();
+    SegD arc = arcFrom(A, tau, sigma, r, ccw, true);
+    if (!usable(arc))
+        return;
+    const double turn = ccw ? 1.0 : -1.0;
+    Point B;
+    const int config = rng.range(0, 5);
+    if (config <= 2) {
+        const double dir = config == 0   ? rng.uniform(0.0, 2.0 * kPi)
+                           : config == 1 ? tau + (rng.coin(0.2) ? kPi : 0.0) + smallAngle(rng)
+                                         : tau + turn * 0.5 * sigma * (1.0 + smallAngle(rng));
+        const double len = rng.coin() ? r * rng.uniform(0.1, 3.0) : std::ldexp(r, rng.range(-30, 30));
+        B = pt(A.x + len * std::cos(dir), A.y + len * std::sin(dir));
+    } else {
+        B = config == 3 ? arc.b : pointOnSeg(arc.a, arc.b, arc.bulge, rng.uniform(0.0, 1.0), nullptr);
+        if (config == 5 || rng.coin()) {
+            const double ulp = std::ldexp(std::fmax(std::fabs(B.x), std::fabs(B.y)), -52);
+            B = pt(B.x + ulp * rng.range(-3, 3), B.y + ulp * rng.range(-3, 3));
+        }
+    }
+    if (!finite(B) || same(A, B))
+        return;
+    if (rng.coin())
+        arc = SegD{arc.b, arc.a, -arc.bulge};
+    const SegD line = rng.coin() ? SegD{A, B, 0.0} : SegD{B, A, 0.0};
+    compareCorner(line, wholePiece(arc), A, g_e3, "E3");
+    for (const XPiece& C : classPieces(arc))
+        compareCorner(line, C, A, g_e3n, "E3 noding piece");
+}
+
 // The regions of a file in the format of step150.txt.
 std::vector<Region> readRegions(const char* path)
 {
@@ -580,6 +674,104 @@ std::vector<Region> readRegions(const char* path)
     }
     std::fclose(f);
     return out;
+}
+
+// ---- E4.
+
+struct MeetTally {
+    long long pairs = 0, bad = 0, badBothEnds = 0, badApart = 0, differ = 0;
+};
+MeetTally g_e4;
+
+void compareMeet(const SegD& s, const SegD& t)
+{
+    double size = 0.0;
+    for (const Point p : {s.a, s.b, t.a, t.b})
+        size = std::fmax(size, std::fmax(std::fabs(p.x), std::fabs(p.y)));
+    const double eps = std::ldexp(size, -40);
+    const bool on = storedSegmentsMeetBadly(s.a, s.b, s.bulge, t.a, t.b, t.bulge, eps);
+    setMeetShortcutsForTest(false);
+    const bool off = storedSegmentsMeetBadly(s.a, s.b, s.bulge, t.a, t.b, t.bulge, eps);
+    setMeetShortcutsForTest(true);
+    const int ends = (same(s.a, t.a) || same(s.a, t.b) ? 1 : 0) + (same(s.b, t.a) || same(s.b, t.b) ? 1 : 0);
+    ++g_e4.pairs;
+    g_e4.bad += off ? 1 : 0;
+    g_e4.badBothEnds += off && ends == 2 ? 1 : 0;
+    g_e4.badApart += off && ends == 0 ? 1 : 0;
+    if (on != off) {
+        ++g_e4.differ;
+        char buf[400];
+        std::snprintf(buf, sizeof buf, "E4: (%a %a)-(%a %a) bulge %a and (%a %a)-(%a %a) bulge %a: %d with the shortcuts, %d without", s.a.x, s.a.y,
+                      s.b.x, s.b.y, s.bulge, t.a.x, t.a.y, t.b.x, t.b.y, t.bulge, on ? 1 : 0, off ? 1 : 0);
+        CHECK_MSG(false, buf);
+    }
+}
+
+void meetPair(Rng& rng)
+{
+    const double R = std::ldexp(rng.uniform(1.0, 2.0), rng.range(-40, 40));
+    const double away = rng.coin(0.6) ? 0.0 : std::ldexp(R, rng.range(0, 20));
+    const Point A = pt(away * rng.uniform(-1.0, 1.0), away * rng.uniform(-1.0, 1.0));
+    const double tau = rng.uniform(0.0, 2.0 * kPi), sweep = sweepSample(rng);
+    const bool ccw = rng.coin();
+    SegD s = arcFrom(A, tau, sweep, R, ccw, true), t;
+    if (rng.coin(0.15))
+        s.bulge = 0.0;
+    const auto reversed = [](SegD x) { return SegD{x.b, x.a, -x.bulge}; };
+    const double tiny = (rng.coin() ? 1.0 : -1.0) * std::ldexp(rng.uniform(1.0, 2.0), -rng.range(2, 52));
+    switch (rng.range(0, 5)) {
+    case 0: {   // the same two ends
+        t = s;
+        const int kind = rng.range(0, 4);
+        t.bulge = kind == 0 ? s.bulge : kind == 1 ? -s.bulge : kind == 2 ? std::nextafter(s.bulge, 2.0) : kind == 3 ? 0.0 : rng.uniform(-1.0, 1.0);
+        if (std::fabs(t.bulge) > 1.0)
+            t.bulge = 1.0;
+        break;
+    }
+    case 1: {   // on along the same curve, after a gap or an overlap, also on a circle of another radius there
+        const double dir = tau + (ccw ? sweep : -sweep), gap = tiny * R;
+        const Point B = pt(s.b.x + gap * std::cos(dir), s.b.y + gap * std::sin(dir));
+        t = arcFrom(B, dir + (ccw ? 1.0 : -1.0) * tiny, sweepSample(rng), R * (rng.coin() ? 1.0 : rng.uniform(0.2, 3.0)), rng.coin(0.8) ? ccw : !ccw, true);
+        break;
+    }
+    case 2: {   // beside it: the concentric arc, farther out or in by a gap, shifted along
+        const double side = tau + (ccw ? 0.5 * kPi : -0.5 * kPi);
+        const Point c = pt(A.x + R * std::cos(side), A.y + R * std::sin(side));
+        const double r2 = R * (1.0 + tiny), turn = rng.uniform(-1.0, 1.0) * sweep, from = side + kPi + turn;
+        t = arcFrom(pt(c.x + r2 * std::cos(from), c.y + r2 * std::sin(from)), tau + turn, sweepSample(rng), r2, ccw, true);
+        break;
+    }
+    case 3: {   // touching from the other side, or almost
+        const double f = rng.uniform(0.0, 1.0);
+        const Point m = pointOnSeg(s.a, s.b, s.bulge, f, nullptr);
+        const double dir = tau + (ccw ? f * sweep : -f * sweep), off = tiny * R;
+        const SegD h = arcFrom(pt(m.x + (ccw ? off : -off) * std::sin(dir), m.y - (ccw ? off : -off) * std::cos(dir)), dir, 0.5 * sweepSample(rng),
+                               R * rng.uniform(0.1, 4.0), rng.coin(0.8) ? !ccw : ccw, true);
+        t = h;
+        if (rng.coin(0.3))
+            t.bulge = 0.0;
+        break;
+    }
+    case 4: {   // anywhere near
+        const double r2 = R * std::ldexp(1.0, rng.range(-4, 4));
+        t = arcFrom(pt(A.x + 2.0 * R * rng.uniform(-1.0, 1.0), A.y + 2.0 * R * rng.uniform(-1.0, 1.0)), rng.uniform(0.0, 2.0 * kPi), sweepSample(rng), r2,
+                    rng.coin(), true);
+        if (rng.coin(0.3))
+            t.bulge = 0.0;
+        break;
+    }
+    default:    // one common end
+        t = arcFrom(s.b, rng.uniform(0.0, 2.0 * kPi), sweepSample(rng), R * rng.uniform(0.1, 4.0), rng.coin(), true);
+    }
+    if (rng.coin())
+        t = reversed(t);
+    if (!finite(s.a) || !finite(s.b) || !finite(t.a) || !finite(t.b) || same(s.a, s.b) || same(t.a, t.b) || !(std::fabs(s.bulge) <= 1.0) ||
+        !(std::fabs(t.bulge) <= 1.0))
+        return;
+    if (rng.coin())
+        compareMeet(s, t);
+    else
+        compareMeet(t, s);
 }
 
 void printTally(const char* name, const Tally& t)
@@ -632,6 +824,24 @@ int main(int argc, char** argv)
             if (ok)
                 comparePieces(classPieces(s1), classPieces(s2), g_s2, "S2");
         }
+    }
+    // E3: lines and arcs.
+    {
+        Rng rng = root.fork(4);
+        for (long k = 0; k < args.count; ++k) {
+            const int band = rng.range(0, 19);
+            corner(rng, band == 0 ? -560 : band == 1 ? 480 : -40, band == 0 ? -480 : band == 1 ? 560 : 40);
+        }
+    }
+    // E4: pairs of output segments.
+    {
+        Rng rng = root.fork(5);
+        for (long k = 0; k < 4 * args.count; ++k)
+            meetPair(rng);
+        std::printf("E4: %lld pairs, %lld meet badly (%lld with both ends in common, %lld with none), %lld answers differ\n", g_e4.pairs, g_e4.bad,
+                    g_e4.badBothEnds, g_e4.badApart, g_e4.differ);
+        GUARANTEE("E4 output check with and without its shortcuts: answers that differ", static_cast<double>(g_e4.differ), 0.0);
+        CHECK_MSG(g_e4.badBothEnds > args.count / 100 && g_e4.badApart > args.count / 100, "E4 reaches pairs that meet badly of both kinds");
     }
     const double t2 = nowMs();
 
@@ -692,14 +902,21 @@ int main(int argc, char** argv)
     printTally("E1 S1 whole segments", g_s1);
     printTally("E1 S2 noding pieces of one-segment classes", g_s2);
     printTally("E1 S3 pieces of node() on chains and their offsets", g_s3);
+    for (const Tally* t : {&g_e3, &g_e3n})
+        std::printf("E3 %s: %lld pairs, %lld decided (%lld only by the sweep), %lld with no other common point (exact), %lld "
+                    "disagreements\n",
+                    t == &g_e3 ? "whole segments" : "noding pieces", t->pairs, t->decided, t->byMeetBound, t->onlyAt, t->disagreements);
     std::printf("E2: %lld offsets, %lld parts given the whole-part query, %lld found uncovered by it (%lld leaves of "
                 "the halving checked), %lld disagreements\n",
                 g_offsets, g_e2.eligible, g_e2.decided, g_e2.leaves, g_e2.disagreements);
     std::printf("E2: %lld offsets with eps at its floor of 32 units in the last place (smallest eps %.0f units)\n",
                 g_floorOffsets, g_minEpsUlp);
-    std::printf("time: S1 %.0f ms, S2 %.0f ms, S3 and E2 %.0f ms\n", t1 - t0, t2 - t1, t3 - t2);
+    std::printf("time: S1 %.0f ms, S2 and E3 %.0f ms, S3 and E2 %.0f ms\n", t1 - t0, t2 - t1, t3 - t2);
     CHECK(g_s1.disagreements == 0 && g_s2.disagreements == 0 && g_s3.disagreements == 0);
     CHECK_MSG(g_s1.decided > 0 && g_s2.decided > 0 && g_s3.decided > 0, "the shortcut decided no pair of some family");
+    CHECK(g_e3.disagreements == 0 && g_e3n.disagreements == 0);
+    CHECK_MSG(g_e3.byMeetBound > 0 && g_e3n.byMeetBound > 0, "the bound by the sweep decided no corner");
+    CHECK_MSG(g_e3.onlyAt < g_e3.pairs && g_e3n.onlyAt < g_e3n.pairs, "no corner with another common point");
     CHECK_MSG(g_e2.decided > 0, "the whole-part query decided no part");
     return finish();
 }

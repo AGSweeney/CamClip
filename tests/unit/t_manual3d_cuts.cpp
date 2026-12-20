@@ -21,6 +21,7 @@
 //   t_manual3d_cuts print     the output of every program, nothing checked
 
 #include <camclip/camclip3d.h>
+#include <camclip/experimental/ramp3.h>
 
 #include <cmath>
 #include <cstdint>
@@ -34,12 +35,7 @@
 
 #include "../../examples/stock3d/fixtures3.h"
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "capture.h"
 #include "check.h"
 #include "gen.h"
 
@@ -413,6 +409,52 @@ int main()
 #undef main
 } // namespace lst_ch17_fixtures
 
+// ---- Listing lst:ch17-bounded: a ramp with a ball-end tool (experimental).
+namespace lst_ch17_bounded {
+#define main run
+#include <camclip/camclip3d.h>
+#include <camclip/experimental/ramp3.h>
+#include <cstdio>
+#include <vector>
+using namespace camclip;
+namespace ex = camclip::experimental;
+
+int main()
+{
+    // A block 60 x 40 x 20 with its top at Z 0, and a ball of radius 3.
+    Path outline;
+    outline.moveTo({0, 0}).lineTo({60, 0}).lineTo({60, 40}).lineTo({0, 40}).close();
+    const LayeredSolid block = *extrude(makeRegion(outline), -20, 0).value;
+    ex::Tool3 ball;
+    ball.profile = CutterProfile3::BallEnd;
+    ball.radius = 3;
+    ball.length = 25;
+
+    // A ramp from Z 0 down to Z -4, then a level move.
+    const Segment3 ramp = *line3({10, 20, 0}, {30, 20, -4}).value;
+    const Segment3 level = *line3({30, 20, -4}, {50, 20, -4}).value;
+    const Path3 path = *makePath3(block.frame(), {ramp, level}).value;
+    const std::vector<bool> cutting = {true, true};
+
+    for (double step : {0.4, 0.2, 0.1}) {
+        LayeredSolid stock = block;           // each step budget cuts a new block
+        ex::RampOptions3 budget;
+        budget.step = step;
+        const Result3<ex::RampReport3> cut =
+            ex::cutPathBounded(stock, path, cutting, ball, budget);
+        if (!cut.hasValue()) {
+            std::printf("%s: %s\n", statusText(cut.status), reasonText(cut.reason));
+            return 1;
+        }
+        const double removed = *volume(block).value - *volume(stock).value;
+        std::printf("step %.1f: %zu slabs, removed %.1f, uncertain %.1f\n", step,
+                    cut.value->slabs, removed, cut.value->uncertainVolume);
+    }
+    return 0;
+}
+#undef main
+} // namespace lst_ch17_bounded
+
 using namespace camclip;
 
 namespace {
@@ -635,43 +677,6 @@ std::vector<Listing> parseListings(const std::string& tex)
     return out;
 }
 
-// Runs program with its stdout captured into text; returns its value. No CHECK may run here,
-// because check.h prints.
-int captureStdout(const std::function<int()>& program, std::string& text)
-{
-    text.clear();
-    std::fflush(stdout);
-#ifdef _WIN32
-    const int fd = _dup(_fileno(stdout));
-#else
-    const int fd = dup(fileno(stdout));
-#endif
-    std::FILE* t = std::tmpfile();
-    if (fd < 0 || t == nullptr)
-        return -1;
-#ifdef _WIN32
-    _dup2(_fileno(t), _fileno(stdout));
-#else
-    dup2(fileno(t), fileno(stdout));
-#endif
-    const int rc = program();
-    std::fflush(stdout);
-#ifdef _WIN32
-    _dup2(fd, _fileno(stdout));
-    _close(fd);
-#else
-    dup2(fd, fileno(stdout));
-    close(fd);
-#endif
-    std::rewind(t);
-    char buf[4096];
-    std::size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, t)) > 0)
-        text.append(buf, n);
-    std::fclose(t);
-    return rc;
-}
-
 void checkChapter(const std::string& texFile, const std::string& selfFile,
                   const std::map<std::string, std::function<int()>>& programs, std::size_t wantPrograms,
                   std::size_t wantHeaders, std::size_t wantOutputs)
@@ -686,7 +691,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
     std::map<std::string, std::string> printed;
     std::map<std::string, int> returned;
     for (const auto& p : programs)
-        returned[p.first] = captureStdout(p.second, printed[p.first]);
+        printed[p.first] = test::captureStdout(p.second, returned[p.first]);
     for (const auto& r : returned)
         CHECK_MSG(r.second == 0, "program " + r.first + " returned " + std::to_string(r.second));
 
@@ -750,7 +755,7 @@ int main(int argc, char** argv)
         {"removal", lst_ch17_removal::run},   {"slot", lst_ch17_slot::run},
         {"refusals", lst_ch17_refusals::run}, {"small", lst_ch17_small::run},
         {"replay", lst_ch17_replay::run},     {"replay-refusals", lst_ch17_replay_refusals::run},
-        {"fixtures", lst_ch17_fixtures::run}};
+        {"fixtures", lst_ch17_fixtures::run}, {"bounded", lst_ch17_bounded::run}};
     // "print": the output of every program, for writing the chapter.
     if (argc > 1 && std::string(argv[1]) == "print") {
         for (const auto& p : programs) {
@@ -762,7 +767,7 @@ int main(int argc, char** argv)
     test::parseArgs(argc, argv, 1, 1);
     drillFragment();
     chapterClaims();
-    // 7 worked examples and 1 fragment; the excerpts of sweep3.h and moves3.h; 7 outputs.
-    checkChapter("ch17-3d-cuts.tex", "t_manual3d_cuts.cpp", programs, 8, 7, 7);
+    // 8 worked examples and 1 fragment; the excerpts of sweep3.h, moves3.h and ramp3.h; 8 outputs.
+    checkChapter("ch17-3d-cuts.tex", "t_manual3d_cuts.cpp", programs, 9, 8, 8);
     return test::finish();
 }

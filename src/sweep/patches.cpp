@@ -35,6 +35,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <numeric>
 
 #include "core/pathops.h"
 #include "sweep/patches.h"
@@ -50,6 +52,7 @@ const double kPi = 3.14159265358979323846;
 
 struct SweepTestState {
     bool shortcut = true;
+    bool cancel = true;
     SweepStats stats;
 };
 
@@ -385,6 +388,109 @@ void putArc(Path& path, const SweepSeg& s, Point v, double t0, double t1, const 
     put(at, t1);
 }
 
+int cancelSharedSides(Paths& loops)
+{
+    // Every segment from its smaller point to its larger one, dir telling which way it ran.
+    struct Side {
+        Point  p, q;
+        double bulge;
+        Tag    tag;
+        int    dir;
+    };
+    auto less = [](Point a, Point b) { return a.x < b.x || (a.x == b.x && a.y < b.y); };
+    std::vector<Side> side;
+    for (const Path& L : loops) {
+        const std::size_t n = L.v.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const camclip::Vertex& a = L.v[i];
+            const Point b = L.v[(i + 1) % n].p;
+            if (same(a.p, b))
+                continue;                      // no length: |bulge| <= 1, so not a circle
+            if (less(a.p, b))
+                side.push_back(Side{a.p, b, a.bulge, a.tag, 1});
+            else
+                side.push_back(Side{b, a.p, -a.bulge, a.tag, -1});
+        }
+    }
+    std::vector<std::size_t> order(side.size());
+    std::iota(order.begin(), order.end(), std::size_t(0));
+    auto before = [&](std::size_t i, std::size_t j) {
+        const Side &a = side[i], &b = side[j];
+        if (!same(a.p, b.p))
+            return less(a.p, b.p);
+        if (!same(a.q, b.q))
+            return less(a.q, b.q);
+        return a.bulge != b.bulge ? a.bulge < b.bulge : i < j;
+    };
+    std::sort(order.begin(), order.end(), before);
+    std::vector<char> keep(side.size(), 0);
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < order.size();) {
+        const Side& a = side[order[i]];
+        std::size_t j = i;
+        int sum = 0;
+        for (; j < order.size(); ++j) {
+            const Side& b = side[order[j]];
+            if (!same(a.p, b.p) || !same(a.q, b.q) || a.bulge != b.bulge)
+                break;
+            sum += b.dir;
+        }
+        int left = std::abs(sum);
+        for (std::size_t k = i; k < j && left > 0; ++k)
+            if ((side[order[k]].dir > 0) == (sum > 0)) {
+                keep[order[k]] = 1;
+                ++kept;
+                --left;
+            }
+        i = j;
+    }
+    if (kept == side.size())
+        return 0;
+
+    // The closed walks, each from the first segment left, in the order of the call.
+    std::vector<std::size_t> out;              // the kept segments by the point they start at
+    auto from = [&](std::size_t i) { return side[i].dir > 0 ? side[i].p : side[i].q; };
+    auto to = [&](std::size_t i) { return side[i].dir > 0 ? side[i].q : side[i].p; };
+    for (std::size_t i = 0; i < side.size(); ++i)
+        if (keep[i])
+            out.push_back(i);
+    const std::vector<std::size_t> inCall = out;
+    std::sort(out.begin(), out.end(), [&](std::size_t i, std::size_t j) {
+        const Point a = from(i), b = from(j);
+        return same(a, b) ? i < j : less(a, b);
+    });
+    Paths joined;
+    for (const std::size_t first : inCall) {
+        if (!keep[first])
+            continue;                          // in a walk already
+        Path walk;
+        walk.closed = true;
+        const Point start = from(first);
+        for (std::size_t at = first;;) {
+            keep[at] = 0;
+            camclip::Vertex v;
+            v.p = from(at);
+            v.bulge = side[at].dir > 0 ? side[at].bulge : -side[at].bulge;
+            v.tag = side[at].tag;
+            walk.v.push_back(v);
+            const Point end = to(at);
+            if (same(end, start))
+                break;
+            auto next = std::lower_bound(out.begin(), out.end(), end, [&](std::size_t i, Point p) { return less(from(i), p); });
+            while (next != out.end() && !keep[*next] && same(from(*next), end))
+                ++next;
+            if (next == out.end() || !same(from(*next), end))
+                return 0;                      // never (see patches.h): loops is as it was
+            at = *next;
+        }
+        joined.push_back(std::move(walk));
+    }
+    loops.swap(joined);
+    return static_cast<int>(side.size() - kept);
+}
+
+void setSweepCancelForTest(bool on) { testState().cancel = on; }
+bool sweepCancelEnabled() { return testState().cancel; }
 void setSweepShortcutForTest(bool on) { testState().shortcut = on; }
 bool sweepShortcutEnabled() { return testState().shortcut; }
 

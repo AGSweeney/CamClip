@@ -241,6 +241,15 @@ bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ct
 Region runRegionOperation(const NodingPath* paths, std::size_t count, double eps, FaceSelect select,
                           const void* ctx, Report* report);
 
+// Whether two segments of stored ends (|bulge| <= 1) have a common point other than a shared stored
+// end, decided exactly: the test that every output loop passes (I1). And a box that holds such a
+// segment for certain.
+bool storedSegmentsMeetBadly(Point a, Point b, double bulge, Point c, Point d, double bulge2, double eps);
+Box  storedSegmentBox(Point a, Point b, double bulge);
+// For the tests only (per thread): the answers of that test without exact arithmetic (segments with the same two
+// ends, segments clearly apart) on (default) or off. The answer does not change.
+void setMeetShortcutsForTest(bool on);
+
 // For gate P19 and the tests only (per thread): the checks of the next `count` attempts fail as
 // if C2 had fired (count < 0: off).
 void setTopologyCheckFailForTest(int count);

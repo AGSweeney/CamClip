@@ -155,6 +155,8 @@ bool xOnPiece(const XPiece& piece, const XPoint& X);
 // roundings are finite. NaN if X does not exist (a Meet index beyond the roots) or an input is
 // not finite.
 double xRound(const XPoint& X, int axis, double eps);
+// Both coordinates, with one evaluation of the point: {xRound(X, 0, eps), xRound(X, 1, eps)}.
+Point xRoundPoint(const XPoint& X, double eps);
 
 // X3. The sign of |p - v|^2 - (eps/2)^2.
 int xWeldCompare(Point p, Point v, double eps);
@@ -179,6 +181,9 @@ int xComparePosition(const XPiece& piece, const XPoint& A, const XPoint& B, int 
 // X7. The direction of the piece on its key coordinate: the sign of that coordinate at e minus
 // that at s (0 only after a kernel error).
 int xPieceDirection(const XPiece& piece);
+// X7. The sign of coordinate `axis` of the end a (end 0) or b (end 1) of the arc c (a Segment with
+// a bulge) minus that of its centre.
+int xEndFromCentre(const XCurve& c, int end, int axis);
 
 // For the tests only (per thread): the identities of X7 beyond equal descriptions (a meet with
 // the bisector of v and u against the same meet with that of u and v) on (default) or off. No
@@ -243,9 +248,9 @@ void xKernelResetStats();
 // meet one reads this counter and fails (node() and construct() return Status::InvalidInput with
 // NodingStats::kernelErrors set). Inside the domain it stays 0 (Theorem 14). Not reset by xKernelResetStats.
 long long xKernelErrors();
-// The decisions of stage 1 taken on this thread with the x87 precision control below 64 bits:
-// stage 1's bound assumes 64 bits, which every public entry sets for its
-// call (core/fpenv.h). 0 unless a path into the kernel misses its guard. Not reset by
+// The times this thread came to stage 1, or to a decision in long double before the stages, with
+// the x87 precision control below 64 bits: the bounds of both assume 64 bits, which every public
+// entry sets for its call (core/fpenv.h). The decisions before the stages are then not tried. 0 unless a path into the kernel misses its guard. Not reset by
 // xKernelResetStats.
 long long xKernelLowPrecision();
 // For the regression of the kernel errors only: after `after` further decisions of `family`, the

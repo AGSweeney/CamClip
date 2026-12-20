@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -421,7 +422,13 @@ struct FilterFrame {
     bool   disabled = false;    // xKernelSetFilterFrame(false)
 };
 
+struct PointIntervals;
+const std::size_t kPointSlots = 256;
+
 struct KernelState {
+    KernelState();
+    ~KernelState();
+    std::unique_ptr<PointIntervals[]> points;   // pointIntervals: made at its first use
     FilterFrame frame;                // the thread's frame, here so that a decision reads its
                                       // state once
     XFamilyStats stats[static_cast<int>(XFamily::Count)];
@@ -434,14 +441,11 @@ struct KernelState {
                                       // value that is not finite (xKernelErrors)
     int failFamily = -1;              // xKernelFailForTest: the family made to fail, and the
     long long failAfter = -1;         // number of its decisions to take before it fails
-    long long lowPrecision = 0;       // decisions of stage 1 taken with the x87 precision below
+    long long lowPrecision = 0;       // decisions entered in long double with the x87 precision below
                                       // 64 bits (xKernelLowPrecision)
 };
 
-KernelState& kstate()
-{
-    return perThread<KernelState>();
-}
+KernelState& kstate();
 
 // ---- Stage 0: doubles, value v, a bound m >= the sum of the absolute values of the terms of
 // the exact value, and the number c of operations on the longest chain. With u = 2^-53, the
@@ -998,6 +1002,21 @@ template <class N> N lenOf(XLen r, double eps)
     return scale2(cst<N>(static_cast<double>(r.num)) * inp<N>(eps), r.shift);
 }
 
+// Whether the constant term of the Segment c is taken from its end b rather than a. Both ends lie
+// on the curve, so the term is the same; in a filter's frame its error grows with the distance of
+// that end from the origin, and is 0 for an end at the origin (the curve next to its own end,
+// where it leaves its tangent by less than the error of the far form). The exact stage, which has
+// no frame, takes a.
+bool constantFromEndB(const XCurve& c)
+{
+    const FilterFrame& f = filterFrame();
+    if (!f.on)
+        return false;
+    const double da = std::fabs(c.a.x - f.o[0]) + std::fabs(c.a.y - f.o[1]);
+    const double db = std::fabs(c.b.x - f.o[0]) + std::fabs(c.b.y - f.o[1]);
+    return db < da;
+}
+
 template <class N> CurveN<N> curveOf(const XCurve& c)
 {
     CurveN<N> e;
@@ -1006,23 +1025,25 @@ template <class N> CurveN<N> curveOf(const XCurve& c)
     case XCurve::Kind::Segment: {
         const N bx = crd<N>(c.b.x, 0), by = crd<N>(c.b.y, 1);
         const N dx = bx - ax, dy = by - ay;
+        const bool fromB = constantFromEndB(c);
+        const N &kx = fromB ? bx : ax, &ky = fromB ? by : ay;      // the end that gives K
         if (c.bulge == 0.0) {
             e.W = cst<N>(0.0);
             e.Gx = -dy;
             e.Gy = dx;
-            e.K = dy * ax - dx * ay;
+            e.K = dy * kx - dx * ky;
             e.circle = false;
             return e;
         }
         // S c = 2 beta (a + b) + (1 - beta^2) perp(b - a), S = 4 beta; E = S |X|^2 - 2 C.X + K
-        // with K from E(a) = 0; negated for beta < 0 so that W > 0.
+        // with K from E(a) = 0 (or E(b) = 0); negated for beta < 0 so that W > 0.
         const N beta = inp<N>(c.bulge);
         const N w = cst<N>(1.0) - beta * beta;
         const N tb = scale2(beta, 1);
         const N Cx = tb * (ax + bx) - w * dy;
         const N Cy = tb * (ay + by) + w * dx;
         const N S = scale2(beta, 2);
-        N K = scale2(Cx * ax + Cy * ay, 1) - S * (ax * ax + ay * ay);
+        N K = scale2(Cx * kx + Cy * ky, 1) - S * (kx * kx + ky * ky);
         N Gx = scale2(Cx, 1), Gy = scale2(Cy, 1);
         if (c.bulge > 0.0) {
             e.W = S;
@@ -1539,6 +1560,19 @@ bool kernelShortcut(XFamily family)
     return kernelShortcutIn(kstate(), family);
 }
 
+// Whether the decisions from distances and intervals in long double, taken before the stages, may be
+// tried: with all stages on, and the x87 precision that their bounds assume. Without it the miss is
+// counted, as stage 1 counts its own (xKernelLowPrecision), and the stages decide.
+bool shortcutsOn(KernelState& ks)
+{
+    if (ks.stage != XStage::All)
+        return false;
+    if (extendedPrecisionOn())
+        return true;
+    ++ks.lowPrecision;
+    return false;
+}
+
 #define KDECIDE(family, ...)                                    \
     decideK(family, [&](auto* tag) -> int {                     \
         using N = std::remove_pointer_t<decltype(tag)>;         \
@@ -1578,20 +1612,21 @@ inline int extremeSideOf(const XPoint& X, const XCurve& c)
 }
 
 // Whether X lies on the curve c by its description: a meet of c with a curve, an extreme of c,
-// or a foot on c (a circle's nearest or farthest point, a line's foot). A double point is not
-// known to (that needs arithmetic).
+// a foot on c (a circle's nearest or farthest point, a line's foot), or a stored end of c. Any other
+// double point is not known to (that needs arithmetic).
 inline bool onCurveByDescription(const XPoint& X, const XCurve& c)
 {
     switch (X.kind) {
     case XPoint::Kind::Meet: return sameDescription(X.c1, c) || sameDescription(X.c2, c);
     case XPoint::Kind::Extreme:
     case XPoint::Kind::Foot: return sameDescription(X.c1, c);
-    case XPoint::Kind::Double: return false;
+    case XPoint::Kind::Double:
+        return c.kind == XCurve::Kind::Segment && !same(c.a, c.b) && (same(X.p, c.a) || same(X.p, c.b));
     }
     return false;
 }
 
-inline int pieceAxis(const XPiece& P)
+int pieceAxis(const XPiece& P)
 {
     return (!P.curve.circle() && P.curve.a.x == P.curve.b.x) ? 1 : 0;
 }
@@ -2214,37 +2249,375 @@ double wideToDouble(const Wide& a)
     return toDoubleM(a.m, static_cast<int>(a.e));
 }
 
-// The relative width up to which the intervals of stage 1 give the estimate where long double
-// has 57 digits or more: 2^-56, an estimate within 2^-3 units of a double (x87: 2^8 of its
-// units). A 53-bit long double gives no such estimate: there the exact values and the D2 form of
-// Wide give it. Unused where long double has 53 digits.
-[[maybe_unused]] const Ld kEstWidth = Ld(0x1p-56);
+bool sameDescription(const XPoint& X, const XPoint& Y);
+int pieceAxis(const XPiece& P);
 
-// An estimate of coordinate `axis` of X, within a few units in the last place of a double.
+// Coordinate `axis` of r, minus the origin of the frame r was evaluated in: an interval that holds
+// it (bad where the denominator is not known to be positive).
+IV coordinateInterval(const RP<F1>& r, int axis)
+{
+    const IV n = ivAdd(ivOf(axis == 0 ? r.px : r.py), ivMul(ivOf(axis == 0 ? r.qx : r.qy), ivSqrt(ivOf(r.D))));
+    const IV d = ivOf(r.den);
+    IV v;
+    v.bad = n.bad || d.bad || !(d.lo > Ld(0.0));
+    if (v.bad)
+        return v;
+    v.lo = downL(n.lo / (n.lo >= Ld(0.0) ? d.hi : d.lo));
+    v.hi = upL(n.hi / (n.hi >= Ld(0.0) ? d.lo : d.hi));
+    v.bad = !std::isfinite(v.lo) || !std::isfinite(v.hi);
+    return v;
+}
+
+// A point, and the circle of an arc, in long double relative to an origin, each coordinate (and
+// the radius) within e.
+struct LPoint {
+    Ld x = Ld(0.0), y = Ld(0.0), e = Ld(0.0);
+};
+struct LCircle {
+    Ld x = Ld(0.0), y = Ld(0.0), r = Ld(0.0), e = Ld(0.0);
+};
+
+LPoint localDouble(Point p, Point o)
+{
+    LPoint q;
+    q.x = static_cast<Ld>(p.x) - o.x;
+    q.y = static_cast<Ld>(p.y) - o.y;
+    q.e = kLdEps * (std::fabs(q.x) + std::fabs(q.y));
+    return q;
+}
+
+// The coordinates of X minus those of anchorOf(X), each as an interval that holds it, from one
+// evaluation in stage 1 in the frame of that anchor. They depend on the description of X alone,
+// so the thread keeps the last ones in a table by description: the passes of one operation ask for
+// the same ends, meets and joints many times. Null where stage 1 does not give them.
+struct PointIntervals {
+    XPoint key;
+    IV x, y;
+    bool used = false, known = false;
+};
+
+KernelState::KernelState() = default;
+KernelState::~KernelState() = default;
+
+KernelState& kstate()
+{
+    return perThread<KernelState>();
+}
+
+// The place of X in the table.
+std::size_t pointSlot(const XPoint& X)
+{
+    auto mix = [](std::uint64_t h, double v) {
+        std::uint64_t b = 0;
+        std::memcpy(&b, &v, sizeof b);
+        return (h ^ b) * 0x9e3779b97f4a7c15ULL ^ (h >> 29);
+    };
+    std::uint64_t h = static_cast<std::uint64_t>(static_cast<int>(X.kind) * 8 + X.index + 1);
+    h = mix(mix(h, X.c1.a.x), X.c1.a.y);
+    h = mix(mix(h, X.c1.b.x), X.c1.b.y);
+    if (X.kind == XPoint::Kind::Meet) {
+        h = mix(mix(h, X.c2.a.x), X.c2.a.y);
+        h = mix(mix(h, X.c2.b.x), X.c2.b.y);
+    } else {
+        h = mix(mix(h, X.p.x), X.p.y);
+    }
+    return static_cast<std::size_t>(h >> 32) % kPointSlots;
+}
+
+// Whether the point is a double or in the table: asking for it costs no evaluation.
+bool pointKept(const KernelState& ks, const XPoint& X)
+{
+    if (X.kind == XPoint::Kind::Double)
+        return true;
+    if (!ks.points)
+        return false;
+    const PointIntervals& e = ks.points[pointSlot(X)];
+    return e.used && sameDescription(e.key, X);
+}
+
+const PointIntervals* pointIntervals(KernelState& ks, const XPoint& X)
+{
+    const Point anc = anchorOf(X);
+    if (ks.frame.disabled || !std::isfinite(anc.x) || !std::isfinite(anc.y))
+        return nullptr;
+    if (!ks.points)
+        ks.points.reset(new PointIntervals[kPointSlots]);
+    PointIntervals& e = ks.points[pointSlot(X)];
+    if (e.used && sameDescription(e.key, X))
+        return e.known ? &e : nullptr;
+    if (!extendedPrecisionOn())
+        return nullptr;
+    e.used = false;
+    e.key = X;
+    FrameScope frame(ks.frame, &anc);
+    RP<F1> r;
+    e.known = pointRP(X, r) == 1;
+    if (e.known) {
+        e.x = coordinateInterval(r, 0);
+        e.y = coordinateInterval(r, 1);
+        e.known = !e.x.bad && !e.y.bad;
+    }
+    e.used = true;
+    return e.known ? &e : nullptr;
+}
+
+bool localPoint(KernelState& ks, const XPoint& X, Point o, LPoint& q)
+{
+    if (X.kind == XPoint::Kind::Double) {
+        q = localDouble(X.p, o);
+        return true;
+    }
+    const PointIntervals* v = pointIntervals(ks, X);
+    if (!v)
+        return false;
+    const LPoint a = localDouble(anchorOf(X), o);
+    const Ld mx = Ld(0.5) * (v->x.lo + v->x.hi), my = Ld(0.5) * (v->y.lo + v->y.hi);
+    q.x = a.x + mx;
+    q.y = a.y + my;
+    q.e = a.e + (v->x.hi - v->x.lo) + (v->y.hi - v->y.lo) +
+          Ld(2.0) * kLdEps * (std::fabs(mx) + std::fabs(my) + std::fabs(q.x) + std::fabs(q.y)) + kLdTiny;
+    return true;
+}
+
+// c = (a + b) / 2 + (1 - h^2) / (4 h) perp(b - a), r = |b - a| (1 + h^2) / (4 |h|), h the bulge:
+// at most 8 roundings of terms of at most |a| + |b| + r.
+LCircle localCircle(const XCurve& c, Point o)
+{
+    const LPoint a = localDouble(c.a, o), b = localDouble(c.b, o);
+    const Ld dx = static_cast<Ld>(c.b.x) - c.a.x, dy = static_cast<Ld>(c.b.y) - c.a.y;
+    const Ld h = c.bulge, q = (Ld(1.0) - h * h) / (Ld(4.0) * h);
+    LCircle k;
+    k.x = Ld(0.5) * (a.x + b.x) - q * dy;
+    k.y = Ld(0.5) * (a.y + b.y) + q * dx;
+    k.r = ldHypot(dx, dy) * (Ld(1.0) + h * h) / (Ld(4.0) * std::fabs(h));
+    k.e = Ld(16.0) * kLdEps * (std::fabs(a.x) + std::fabs(a.y) + std::fabs(b.x) + std::fabs(b.y) + k.r);
+    return k;
+}
+
+// The signs below are taken from such points where the value is farther from 0 than its error,
+// else they are kUnk. They are tried before the stages, with all stages on only.
+
+int clearSign(Ld v, Ld err)
+{
+    return v > err ? 1 : (v < -err ? -1 : kUnk);      // kUnk also where a value is not a number
+}
+
+// Coordinate `axis` of X where a double is exactly that by the description of X: a double point, or
+// a point of a line along the other axis.
+bool exactCoordinate(const XPoint& X, int axis, double& out)
+{
+    auto flat = [axis, &out](const XCurve& c) {
+        if (c.kind != XCurve::Kind::Segment || c.bulge != 0.0 || (axis == 0 ? c.a.x != c.b.x : c.a.y != c.b.y))
+            return false;
+        out = axis == 0 ? c.a.x : c.a.y;
+        return true;
+    };
+    if (X.kind == XPoint::Kind::Double) {
+        out = axis == 0 ? X.p.x : X.p.y;
+        return true;
+    }
+    if (X.kind == XPoint::Kind::Meet)
+        return flat(X.c1) || flat(X.c2);
+    return X.kind == XPoint::Kind::Foot && flat(X.c1);
+}
+
+// Coordinate `axis` of X minus that of Y where both are doubles by their descriptions, else kUnk.
+int exactCoordinateSign(const XPoint& X, const XPoint& Y, int axis)
+{
+    double x = 0.0, y = 0.0;
+    if (!exactCoordinate(X, axis, x) || !exactCoordinate(Y, axis, y))
+        return kUnk;
+    return x > y ? 1 : (x < y ? -1 : (x == y ? 0 : kUnk));
+}
+
+// The number of common points of two curves where it is clear: from the distance between two
+// centres, or of a centre from a line, against the radii, and from the angle of two lines. A
+// tangency, parallel lines and one curve given twice are kUnk.
+int clearMeetCount(const XCurve& c1, const XCurve& c2)
+{
+    const Point o = curvesAnchor(c1, c2);
+    if (!std::isfinite(o.x) || !std::isfinite(o.y))
+        return kUnk;
+    auto circleOf = [o](const XCurve& c) {
+        if (c.kind == XCurve::Kind::Segment)
+            return localCircle(c, o);
+        const LPoint a = localDouble(c.a, o);
+        LCircle k;
+        k.x = a.x;
+        k.y = a.y;
+        k.r = std::ldexp(static_cast<Ld>(c.r.num) * c.eps, c.r.shift);
+        k.e = Ld(4.0) * kLdEps * (std::fabs(a.x) + std::fabs(a.y) + k.r);
+        return k;
+    };
+    if (c1.circle() && c2.circle()) {
+        const LCircle a = circleOf(c1), b = circleOf(c2);
+        if (!(a.r > kLdSquareSafe) || !(b.r > kLdSquareSafe))
+            return kUnk;
+        const Ld d = ldHypot(a.x - b.x, a.y - b.y);
+        const Ld err = Ld(4.0) * (a.e + b.e) + Ld(8.0) * kLdEps * (d + a.r + b.r);
+        const int outer = clearSign(d - (a.r + b.r), err), inner = clearSign(d - std::fabs(a.r - b.r), err);
+        return outer == 1 || inner == -1 ? 0 : (outer == -1 && inner == 1 ? 2 : kUnk);
+    }
+    // The line g.X + k = 0 of a Segment or a Bisector (curveOf), k within e.
+    struct Line {
+        Ld gx, gy, n, k, e;
+    };
+    auto lineOf = [o](const XCurve& c) {
+        const LPoint a = localDouble(c.a, o), b = localDouble(c.b, o);
+        const Ld dx = static_cast<Ld>(c.b.x) - c.a.x, dy = static_cast<Ld>(c.b.y) - c.a.y;
+        Line l;
+        const Ld a1 = std::fabs(a.x) + std::fabs(a.y), b1 = std::fabs(b.x) + std::fabs(b.y);
+        if (c.kind == XCurve::Kind::Segment) {
+            l.gx = -dy;
+            l.gy = dx;
+            l.k = dy * a.x - dx * a.y;
+            l.e = Ld(8.0) * kLdEps * (std::fabs(dx) + std::fabs(dy)) * a1;
+        } else {
+            l.gx = Ld(2.0) * dx;
+            l.gy = Ld(2.0) * dy;
+            const Ld unit = std::ldexp(static_cast<Ld>(c.eps) * c.eps, -96);
+            const Ld ja = static_cast<Ld>(c.ja), jb = static_cast<Ld>(c.jb);
+            l.k = (a.x * a.x + a.y * a.y) - (b.x * b.x + b.y * b.y) - (ja - jb) * unit;
+            l.e = Ld(16.0) * kLdEps * (a1 * a1 + b1 * b1 + (std::fabs(ja) + std::fabs(jb)) * unit);
+        }
+        l.n = ldHypot(l.gx, l.gy);
+        l.e += kLdTiny;
+        return l;
+    };
+    const bool first = c1.circle();
+    const Line l = lineOf(first ? c2 : c1);
+    if (!(l.n > kLdSquareSafe))
+        return kUnk;
+    if (!first && !c2.circle()) {
+        const Line m = lineOf(c2);
+        if (!(m.n > kLdSquareSafe))
+            return kUnk;
+        return clearSign(std::fabs(l.gx * m.gy - l.gy * m.gx), Ld(16.0) * kLdEps * l.n * m.n) == 1 ? 1 : kUnk;
+    }
+    const LCircle c = circleOf(first ? c1 : c2);
+    if (!(c.r > kLdSquareSafe))
+        return kUnk;
+    const Ld h = std::fabs(l.gx * c.x + l.gy * c.y + l.k) / l.n;
+    const Ld err = Ld(4.0) * c.e + Ld(2.0) * l.e / l.n + Ld(16.0) * kLdEps * (std::fabs(c.x) + std::fabs(c.y) + c.r + h);
+    const int s = clearSign(h - c.r, err);
+    return s == 1 ? 0 : (s == -1 ? 2 : kUnk);
+}
+
+// Coordinate `axis` of X minus that of Y, two points on the piece P: directly, or where that is
+// not clear on an arc by y inside one quarter (pieceAxisSign).
+int clearAxisSign(KernelState& ks, const XPiece& P, const XPoint& X, const XPoint& Y, int axis)
+{
+    const int byDoubles = exactCoordinateSign(X, Y, axis);
+    if (byDoubles != kUnk)
+        return byDoubles;
+    const Point o = anchorOf(X);
+    LPoint a, b;
+    if (!std::isfinite(o.x) || !std::isfinite(o.y) || !localPoint(ks, X, o, a) || !localPoint(ks, Y, o, b))
+        return kUnk;
+    const Ld err = Ld(2.0) * (a.e + b.e) + Ld(4.0) * kLdEps * (std::fabs(a.x) + std::fabs(a.y) + std::fabs(b.x) + std::fabs(b.y));
+    const int plain = clearSign(axis == 0 ? a.x - b.x : a.y - b.y, err);
+    if (plain != kUnk || axis != 0 || !P.curve.circle() || P.curve.kind != XCurve::Kind::Segment || P.half == 0)
+        return plain;
+    const LCircle c = localCircle(P.curve, o);
+    const Ld e2 = err + Ld(2.0) * c.e;
+    const int qX = clearSign(a.x - c.x, e2);
+    if (qX == kUnk || clearSign(b.x - c.x, e2) != qX || clearSign(a.y - c.y, e2) != P.half ||
+        clearSign(b.y - c.y, e2) != P.half)
+        return kUnk;
+    const int sy = clearSign(a.y - b.y, err);
+    return sy == kUnk ? kUnk : P.half * (qX < 0 ? 1 : -1) * sy;
+}
+
+// Whether X, a point of the curve of P, lies on P (onPieceN).
+int clearOnPiece(KernelState& ks, const XPiece& P, const XPoint& X)
+{
+    if (P.curve.circle() && P.half != 0) {
+        const Point o = anchorOf(X);
+        LPoint a;
+        if (P.curve.kind != XCurve::Kind::Segment || !std::isfinite(o.x) || !std::isfinite(o.y) || !localPoint(ks, X, o, a))
+            return kUnk;
+        const LCircle c = localCircle(P.curve, o);
+        const int sy = clearSign(a.y - c.y, Ld(2.0) * (a.e + c.e) + Ld(4.0) * kLdEps * (std::fabs(a.y) + std::fabs(c.y)));
+        if (sy == kUnk)
+            return kUnk;
+        if (sy != P.half)
+            return 0;
+    }
+    const int axis = pieceAxis(P);
+    const int a = clearAxisSign(ks, P, X, P.s, axis);
+    if (a == kUnk)
+        return kUnk;
+    const int b = clearAxisSign(ks, P, X, P.e, axis);
+    return b == kUnk ? kUnk : (a * b <= 0 ? 1 : 0);
+}
+
+// |X - Y|^2 - r^2.
+int clearDistanceSign(KernelState& ks, const XPoint& X, const XPoint& Y, XLen r, double eps)
+{
+    const Point o = anchorOf(X);
+    const Ld R = std::ldexp(static_cast<Ld>(r.num) * eps, r.shift);
+    LPoint a, b;
+    if (!(R > kLdSquareSafe) || !std::isfinite(o.x) || !std::isfinite(o.y) || !localPoint(ks, X, o, a) || !localPoint(ks, Y, o, b))
+        return kUnk;
+    const Ld d = ldHypot(a.x - b.x, a.y - b.y);
+    return clearSign(d - R, Ld(2.0) * (a.e + b.e) +
+                                Ld(8.0) * kLdEps * (std::fabs(a.x) + std::fabs(a.y) + std::fabs(b.x) + std::fabs(b.y) + d + R));
+}
+
+// The answer of xAngleCompare.
+int clearAngleOrder(KernelState& ks, Point v, const XPoint& b1, const XPoint& b2)
+{
+    LPoint a, b;
+    if (!std::isfinite(v.x) || !std::isfinite(v.y) || !localPoint(ks, b1, v, a) || !localPoint(ks, b2, v, b))
+        return kUnk;
+    // The half of each ray: y > 0, or y = 0 and x > 0, is the first.
+    auto halfOf = [v](const XPoint& X, const LPoint& p) {
+        double y = 0.0;
+        int sy = clearSign(p.y, p.e);
+        if (sy == kUnk && exactCoordinate(X, 1, y))
+            sy = y > v.y ? 1 : (y < v.y ? -1 : 0);
+        if (sy == 0)
+            sy = clearSign(p.x, p.e);
+        return sy == kUnk ? kUnk : (sy > 0 ? 0 : 1);
+    };
+    const int h1 = halfOf(b1, a), h2 = halfOf(b2, b);
+    if (h1 == kUnk || h2 == kUnk)
+        return kUnk;
+    if (h1 != h2)
+        return h1 < h2 ? -1 : 1;
+    const Ld na = std::fabs(a.x) + std::fabs(a.y), nb = std::fabs(b.x) + std::fabs(b.y);
+    const int c = clearSign(a.x * b.y - a.y * b.x,
+                            Ld(2.0) * (na * b.e + nb * a.e + a.e * b.e) + Ld(8.0) * kLdEps * na * nb + kLdTiny);
+    return c == kUnk ? kUnk : -c;
+}
+
+// The rounding of x = o + t for t in the interval v: Certain if every such x rounds to d (the
+// interval lies strictly between the midpoints of d and its neighbours, and above the flush of
+// xRound to 0), Near if d is an estimate within a few units in the last place, else None.
+enum class RoundGuess { None, Near, Certain };
+
+RoundGuess roundInterval(const IV& v, double o, double eps, double& d)
+{
+    if (v.bad)
+        return RoundGuess::None;
+    d = static_cast<double>(static_cast<Ld>(o) + Ld(0.5) * (v.lo + v.hi));
+    if (!(std::fabs(d) < 0x1p1000) || !(std::fabs(d) > 0x1p-900) || !(std::fabs(d) > eps * 0x1p-599))
+        return RoundGuess::None;
+    const Ld dl = d;
+    const Ld up = Ld(0.5) * (static_cast<Ld>(std::nextafter(d, std::numeric_limits<double>::infinity())) - dl);
+    const Ld dn = Ld(0.5) * (dl - static_cast<Ld>(std::nextafter(d, -std::numeric_limits<double>::infinity())));
+    // x - d = (o - d) + t: one rounding in the difference and one in each sum.
+    const Ld rel = static_cast<Ld>(o) - dl;
+    const Ld slack = Ld(4.0) * kLdEps * (std::fabs(rel) + std::fabs(v.lo) + std::fabs(v.hi)) + kLdTiny;
+    if (rel + v.hi + slack < up && rel + v.lo - slack > -dn)
+        return RoundGuess::Certain;
+    return v.hi - v.lo <= Ld(16.0) * up ? RoundGuess::Near : RoundGuess::None;
+}
+
+// An estimate of coordinate `axis` of X, within a few units in the last place of a double, by the
+// exact values and a long mantissa.
 double roundEstimate(const XPoint& X, int axis)
 {
-    if constexpr (kLdDigits >= 57) {
-        RP<F1> r;
-        if (pointRP(X, r) == 1) {
-            const F1& p = axis == 0 ? r.px : r.py;
-            const F1& q = axis == 0 ? r.qx : r.qy;
-            const IV v = ivAdd(ivOf(p), ivMul(ivOf(q), ivSqrt(ivOf(r.D))));
-            const IV d = ivOf(r.den);
-            // Both the numerator and the denominator must be known to kEstWidth relative (a
-            // denominator that cancels, as for two nearly parallel lines, would give an
-            // estimate many units away). Only the speed depends on it (xRound walks to the
-            // exact rounding from any estimate).
-            if (!v.bad && !d.bad && d.lo > Ld(0.0) && d.hi - d.lo <= d.lo * kEstWidth) {
-                const Ld mid = Ld(0.5) * (v.lo + v.hi);
-                const Ld w = v.hi - v.lo;
-                if (std::fabs(mid) > Ld(0.0) && w <= std::fabs(mid) * kEstWidth) {
-                    const Ld x = mid / (Ld(0.5) * (d.lo + d.hi));
-                    if (std::isfinite(x))
-                        return static_cast<double>(x);
-                }
-            }
-        }
-    }
     RP<Ex> r;
     if (pointRP(X, r) != 1)
         return 0.0;
@@ -2424,6 +2797,17 @@ int xCurvesMeet(const XCurve& c1, const XCurve& c2, XPoint out[2])
             return 1;
         }
     }
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        const int q = clearMeetCount(c1, c2);
+        if (q != kUnk) {
+            if (!kernelShortcutIn(ks, XFamily::X1))
+                return 0;
+            for (int i = 0; i < q; ++i)
+                out[i] = XPoint::meet(c1, c2, i);
+            return q;
+        }
+    }
     const Point anc = curvesAnchor(c1, c2);
     const bool second = meetOnSecond(c1, c2);
     const int n = KDECIDE_AT(XFamily::X1, anc, { return meetCount(curveOf<N>(c1), curveOf<N>(c2), second); });
@@ -2434,6 +2818,12 @@ int xCurvesMeet(const XCurve& c1, const XCurve& c2, XPoint out[2])
 
 bool xOnPiece(const XPiece& piece, const XPoint& X)
 {
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        const int q = clearOnPiece(ks, piece, X);
+        if (q != kUnk)
+            return kernelShortcutIn(ks, XFamily::X7) && q == 1;
+    }
     const Point anc = anchorOf(X);
     const bool onCurve = onCurveByDescription(X, piece.curve);
     const int sideX = extremeSideOf(X, piece.curve);
@@ -2445,7 +2835,10 @@ bool xOnPiece(const XPiece& piece, const XPoint& X)
            }) == 1;
 }
 
-double xRound(const XPoint& X, int axis, double eps)
+namespace {
+
+// xRound by the stages, from the estimate `near` where there is one.
+double roundByStages(const XPoint& X, int axis, double eps, const double* near)
 {
     // |coordinate| < eps 2^-600: +0.0. In the frame of the filters: the
     // filters see x - o, o the frame's origin, and o is added back as an input (it is a double),
@@ -2472,7 +2865,7 @@ double xRound(const XPoint& X, int axis, double eps)
     if (flush == kInvalid)
         return std::numeric_limits<double>::quiet_NaN();   // no such point, or a non-finite input
     const double big = std::numeric_limits<double>::max();
-    double d = roundEstimate(X, axis);
+    double d = near ? *near : roundEstimate(X, axis);
     if (!std::isfinite(d) || std::fabs(d) >= 0x1p1023) {
         // Near or beyond the top of the doubles. IEEE 754 round to nearest: a magnitude of at
         // least DBL_MAX + 2^970 (the midpoint between DBL_MAX and 2^1024, a tie that goes to
@@ -2549,6 +2942,43 @@ double xRound(const XPoint& X, int axis, double eps)
     return s < 0 ? a : (s > 0 ? b : evenOf(a, b));
 }
 
+// The roundings of the coordinates axis0 .. axis1 of X. The point is evaluated once in stage 1, in
+// the frame of its anchor; a coordinate whose interval lies between two midpoints is decided
+// (a shortcut of X2), any other goes through the stages, from the estimate where it is near.
+void roundCoordinates(const XPoint& X, int axis0, int axis1, double eps, double out[2])
+{
+    KernelState& ks = kstate();
+    const Point anc = anchorOf(X);
+    const bool on = shortcutsOn(ks);
+    const PointIntervals* v = std::isfinite(eps) && (on || ks.stage != XStage::All) ? pointIntervals(ks, X) : nullptr;
+    for (int axis = axis0; axis <= axis1; ++axis) {
+        double d = 0.0;
+        RoundGuess g = RoundGuess::None;
+        if (v)
+            g = axis == 0 ? roundInterval(v->x, anc.x, eps, d) : roundInterval(v->y, anc.y, eps, d);
+        if (g == RoundGuess::Certain && on)
+            out[axis] = kernelShortcutIn(ks, XFamily::X2) ? d : std::numeric_limits<double>::quiet_NaN();
+        else
+            out[axis] = roundByStages(X, axis, eps, g != RoundGuess::None ? &d : nullptr);
+    }
+}
+
+} // namespace
+
+double xRound(const XPoint& X, int axis, double eps)
+{
+    double out[2] = {0.0, 0.0};
+    roundCoordinates(X, axis, axis, eps, out);
+    return out[axis];
+}
+
+Point xRoundPoint(const XPoint& X, double eps)
+{
+    double out[2] = {0.0, 0.0};
+    roundCoordinates(X, 0, 1, eps, out);
+    return Point{out[0], out[1]};
+}
+
 namespace {
 
 // The sign of |p - q|^2 - r^2 for two double points and r = num 2^shift eps, decided in long
@@ -2567,6 +2997,10 @@ int quickDistanceSign(Point p, Point q, std::int32_t num, std::int32_t shift, do
         return 2;
     if (same(p, q))
         return -1;
+    if (!extendedPrecisionOn()) {        // counted, as in shortcutsOn
+        ++kstate().lowPrecision;
+        return 2;
+    }
     const Ld dx = static_cast<Ld>(p.x) - q.x, dy = static_cast<Ld>(p.y) - q.y;
     const Ld d2 = dx * dx + dy * dy;
     const Ld r = std::ldexp(static_cast<Ld>(num) * eps, shift);
@@ -2641,6 +3075,12 @@ int xConditionSign(const XCurve& curve, const XPoint& X)
         if (q != 2)
             return kernelShortcut(f) ? q : 0;
     }
+    if (curve.kind == XCurve::Kind::Disc) {
+        KernelState& ks = kstate();
+        const int q = shortcutsOn(ks) ? clearDistanceSign(ks, X, XPoint::at(curve.a), curve.r, curve.eps) : kUnk;
+        if (q != kUnk)
+            return kernelShortcutIn(ks, f) ? q : 0;
+    }
     const Point anc = anchorOf(X);
     const int r = KDECIDE_AT(f, anc, {
         RP<N> p;
@@ -2667,6 +3107,11 @@ int xDistanceCompare(const XPoint& X, const XPoint& Y, XLen r, double eps)
         const int q = quickDistanceSign(X.p, Y.p, r.num, r.shift, eps);
         if (q != 2)
             return kernelShortcut(XFamily::X5) ? q : 0;
+    } else {
+        KernelState& ks = kstate();
+        const int q = shortcutsOn(ks) ? clearDistanceSign(ks, X, Y, r, eps) : kUnk;
+        if (q != kUnk)
+            return kernelShortcutIn(ks, XFamily::X5) ? q : 0;
     }
     const Point anc = anchorOf(X);
     const int s = KDECIDE_AT(XFamily::X5, anc, {
@@ -2684,12 +3129,22 @@ int xPieceMeets(const XPiece& piece, const XCurve& cond, XPoint out[2])
 {
     const Point anc = curvesAnchor(piece.curve, cond);
     const bool second = meetOnSecond(piece.curve, cond);
-    const int n = KDECIDE_AT(XFamily::X6, anc, { return meetCount(curveOf<N>(piece.curve), curveOf<N>(cond), second); });
+    KernelState& ks = kstate();
+    const bool all = shortcutsOn(ks);
+    const int q = all ? clearMeetCount(piece.curve, cond) : kUnk;
+    const int n = q != kUnk ? (kernelShortcutIn(ks, XFamily::X6) ? q : kInvalid)
+                            : KDECIDE_AT(XFamily::X6, anc, { return meetCount(curveOf<N>(piece.curve), curveOf<N>(cond), second); });
     if (n == -1)
         return -1;
     int m = 0;
     for (int i = 0; i < n && i < 2; ++i) {
         const XPoint X = XPoint::meet(piece.curve, cond, i);
+        const int known = all ? clearOnPiece(ks, piece, X) : kUnk;
+        if (known != kUnk) {
+            if (kernelShortcutIn(ks, XFamily::X6) && known == 1)
+                out[m++] = X;
+            continue;
+        }
         const int on = KDECIDE_AT(XFamily::X6, anc, {
             RP<N> r;
             KTRY(ok, pointRP(X, r));
@@ -2804,6 +3259,21 @@ int xComparePosition(const XPiece& piece, const XPoint& A, const XPoint& B)
     return xComparePosition(piece, A, B, 0);
 }
 
+int xEndFromCentre(const XCurve& c, int end, int axis)
+{
+    // With h the bulge, d = b - a: 4 h (a - c) = -(2 h d + (1 - h^2) perp(d)) and
+    // 4 h (b - c) = 2 h d - (1 - h^2) perp(d) (curveOf), perp(d) = (-dy, dx).
+    const int r = KDECIDE_AT(XFamily::X7, c.a, {
+        const N dx = crd<N>(c.b.x, 0) - crd<N>(c.a.x, 0), dy = crd<N>(c.b.y, 1) - crd<N>(c.a.y, 1);
+        const N h = inp<N>(c.bulge);
+        const N w = cst<N>(1.0) - h * h;
+        const N along = scale2(h * (axis == 0 ? dx : dy), 1);
+        const N across = axis == 0 ? -(w * dy) : w * dx;
+        return sgn(end == 0 ? -(along + across) : along - across);
+    });
+    return r == kInvalid ? 0 : (c.bulge > 0.0 ? r : -r);
+}
+
 int xPieceDirection(const XPiece& piece)
 {
     int sideS = extremeSideOf(piece.s, piece.curve), sideE = extremeSideOf(piece.e, piece.curve);
@@ -2811,6 +3281,12 @@ int xPieceDirection(const XPiece& piece)
         sideS = 0;
     if (sideE != 0 && sideS == 0 && !onCurveByDescription(piece.s, piece.curve))
         sideE = 0;
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        const int q = clearAxisSign(ks, piece, piece.e, piece.s, pieceAxis(piece));
+        if (q != kUnk)
+            return kernelShortcutIn(ks, XFamily::X7) ? q : 0;
+    }
     const Point anc = anchorOf(piece.s);
     const int r = KDECIDE_AT(XFamily::X7, anc, {
         RP<N> s, e;
@@ -2841,6 +3317,14 @@ int xComparePosition(const XPiece& piece, const XPoint& A, const XPoint& B, int 
     if (sameDescription(A, B) && std::isfinite(A.p.x) && std::isfinite(A.p.y)) {
         kernelShortcut(XFamily::X7);
         return 0;
+    }
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        const int axis = pieceAxis(piece);
+        const int c = clearAxisSign(ks, piece, A, B, axis);
+        const int d = c == kUnk || dir != 0 ? dir : clearAxisSign(ks, piece, piece.e, piece.s, axis);
+        if (c != kUnk && d != kUnk)
+            return !kernelShortcutIn(ks, XFamily::X7) ? 0 : (d < 0 ? -c : c);
     }
     // One meet given through the bisector of v and u and through that of u and v (the end of a
     // run of v and the start of the next run, of u, in the walk's check): equal, as above.
@@ -2945,14 +3429,29 @@ int xAngleCompare(Point v, const XPoint& b1, const XPoint& b2)
         if (o != 2)
             return kernelShortcut(XFamily::X8) ? -o : 0;
     }
-    const int r = KDECIDE_AT(XFamily::X8, v, {
+    auto order = [&](auto* tag) -> int {
+        using N = std::remove_pointer_t<decltype(tag)>;
         RP<N> p1, p2;
         KTRY(o1, pointRP(b1, p1));
         KTRY(o2, pointRP(b2, p2));
         (void)o1;
         (void)o2;
         return angleN(v, p1, p2);
-    });
+    };
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        // Points not in the table: stage 0 first, which decides most fans for less than an entry.
+        int q = kUnk;
+        if (!pointKept(ks, b1) || !pointKept(ks, b2)) {
+            FrameScope frame(ks.frame, &v);
+            q = order(static_cast<F0*>(nullptr));
+        }
+        if (q == kUnk)
+            q = clearAngleOrder(ks, v, b1, b2);
+        if (q != kUnk && q != kInvalid)
+            return kernelShortcutIn(ks, XFamily::X8) ? q : 0;
+    }
+    const int r = decideK(XFamily::X8, order, &v);
     return r == kInvalid ? 0 : r;
 }
 
@@ -3041,8 +3540,142 @@ int xBelow(const XPrim& prim, Point y)
     return r == kInvalid ? 0 : r;
 }
 
+namespace {
+
+// Whether the primitive lies in N(S, R) for an arc S of at most half a turn, centre c, radius r,
+// where long double shows it: 1 or 0, else kUnk.
+//
+// 0: one of its points X (an end, or the point M below) is farther than R from S: | |X - c| - r |
+// > R, or X is outside the cone of S, where the nearest point of S is an end, and both ends are
+// farther than R.
+//
+// 1: For a point X write f = |X - c| and psi for
+// the angle of X - c beyond the cone of S (0 inside it). Then dist(X, S) <= |f - r| + r psi: along
+// the ray to the circle, then along the circle to the end of S.
+//   f on the primitive: on a chord of length L, f^2 is a quadratic of second derivative 2, so it is
+// at most the larger end value and at least the smaller less L^2 / 4. On an arc of radius rp,
+// centre cp, sweep w <= pi, f^2 = |c - cp|^2 + rp^2 + 2 rp |c - cp| cos(angle), so it is within
+// rp |c - cp| w^2 / 4 of the line through its end values, and w^2 / 4 <= 0.62 L^2 / rp^2.
+//   psi on the primitive: with |c - cp| <= rp / 4 the angle about c is monotone along the arc, and
+// each half of it (cut at a point M) turns by at most (4/3)(pi / 2) about c; a chord that
+// qualifies below turns by less than 1. The cone of S widened by asin(1/4) on both sides is
+// narrower than 2 pi less that, so between two points in the widened cone the primitive stays in
+// it, and psi is at most the larger of its values at the two. M, the ends: psi <= 1.02 sin psi.
+// The errors of the values are gathered in `err`, with a factor of 4 or more to spare.
+int insideByDistance(KernelState& ks, const XPrim& P, const XCurve& S, XLen Rlen, double eps)
+{
+    if (S.kind != XCurve::Kind::Segment || S.bulge == 0.0 || !(std::fabs(S.bulge) <= 1.0))
+        return kUnk;
+    const Ld R = std::ldexp(static_cast<Ld>(Rlen.num) * eps, Rlen.shift);
+    if (!(R > Ld(0x1p-400)) || !(R < Ld(0x1p400)))
+        return kUnk;
+    const Point o = S.a;
+    const LCircle C = localCircle(S, o);
+    if (!(C.e <= R * Ld(0x1p-8)))                // also where a value is not finite
+        return kUnk;
+    LPoint pt3[3];                               // the ends, and M for an arc
+    LCircle K;
+    bool arc = false;
+    if (P.kind == XPrim::Kind::Spoke) {
+        pt3[0] = localDouble(P.v, o);
+        if (!localPoint(ks, P.b, o, pt3[1]))
+            return kUnk;
+    } else {
+        const bool isArc = P.kind == XPrim::Kind::Arc;
+        const XCurve& pc = isArc ? P.arc : P.piece.curve;
+        if (pc.kind != XCurve::Kind::Segment || !(std::fabs(pc.bulge) <= 1.0))
+            return kUnk;
+        arc = pc.bulge != 0.0 && !same(pc.a, pc.b);
+        if (arc)
+            K = localCircle(pc, o);
+        if (isArc) {
+            pt3[0] = localDouble(pc.a, o);
+            pt3[1] = localDouble(pc.b, o);
+            if (arc) {
+                // The apex: h / 2 |b - a| to the right of a -> b for h > 0.
+                const Ld h2 = Ld(0.5) * static_cast<Ld>(pc.bulge);
+                pt3[2].x = Ld(0.5) * (pt3[0].x + pt3[1].x) + h2 * (static_cast<Ld>(pc.b.y) - pc.a.y);
+                pt3[2].y = Ld(0.5) * (pt3[0].y + pt3[1].y) - h2 * (static_cast<Ld>(pc.b.x) - pc.a.x);
+                pt3[2].e = K.e;
+            }
+        } else {
+            if (!localPoint(ks, P.piece.s, o, pt3[0]) || !localPoint(ks, P.piece.e, o, pt3[1]))
+                return kUnk;
+            if (arc) {
+                // The part lies in one half of its circle: it is the shorter arc between its ends,
+                // and where they are nearly opposite it holds the top (bottom) of the circle.
+                if (P.piece.half == 0)
+                    return kUnk;
+                Ld vx = pt3[0].x + pt3[1].x - Ld(2.0) * K.x, vy = pt3[0].y + pt3[1].y - Ld(2.0) * K.y;
+                Ld n = ldHypot(vx, vy);
+                if (!(n >= Ld(0.5) * K.r)) {
+                    vx = Ld(0.0);
+                    vy = P.piece.half > 0 ? Ld(1.0) : Ld(-1.0);
+                    n = Ld(1.0);
+                }
+                pt3[2].x = K.x + K.r * (vx / n);
+                pt3[2].y = K.y + K.r * (vy / n);
+                pt3[2].e = Ld(8.0) * (K.e + pt3[0].e + pt3[1].e);
+            }
+        }
+    }
+    // The ends, and M, seen from c: f, and sin psi from the crosses with the rays to the ends of S
+    // (on the side of the middle of S, so that a point behind c does not pass).
+    const Ld ax = -C.x, ay = -C.y;
+    const LPoint sb = localDouble(S.b, o);
+    const Ld bx = sb.x - C.x, by = sb.y - C.y;
+    const Ld sg = S.bulge > 0.0 ? Ld(1.0) : Ld(-1.0);
+    const Ld ux = sg * sb.y, uy = -sg * sb.x;    // towards the middle of S
+    Ld f[3] = {Ld(0.0), Ld(0.0), Ld(0.0)}, sine = Ld(0.0), err = C.e + K.e;
+    for (int i = 0; i < (arc ? 3 : 2); ++i) {
+        const Ld yx = pt3[i].x - C.x, yy = pt3[i].y - C.y;
+        f[i] = ldHypot(yx, yy);
+        const Ld c1 = sg * (ax * yy - ay * yx), c2 = sg * (yx * by - yy * bx);
+        const Ld slack = Ld(32.0) * (C.e + pt3[i].e) + Ld(64.0) * kLdEps * (C.r + f[i]);
+        const Ld far = R * (Ld(1.0) + Ld(0x1p-20)) + slack;
+        if (std::fabs(f[i] - C.r) > far)
+            return 0;
+        if (std::min(c1, c2) < -slack * (C.r + f[i]) && ldHypot(pt3[i].x, pt3[i].y) > far &&
+            ldHypot(pt3[i].x - sb.x, pt3[i].y - sb.y) > far)
+            return 0;
+        if (!(f[i] >= Ld(0.5) * C.r) || !(f[i] <= Ld(2.0) * C.r))
+            return kUnk;
+        if (!(ux * yx + uy * yy >= -Ld(0.25) * ldHypot(ux, uy) * f[i]))
+            return kUnk;
+        sine = std::max(sine, -std::min(c1, c2) / (C.r * f[i]));
+        err += pt3[i].e;
+    }
+    if (!(sine <= Ld(0.24)))
+        return kUnk;
+    const Ld fmin = std::min(f[0], f[1]), fmax = std::max(f[0], f[1]);
+    const Ld lx = pt3[1].x - pt3[0].x, ly = pt3[1].y - pt3[0].y, L2 = lx * lx + ly * ly;
+    Ld below = Ld(0.25) * L2, above = Ld(0.0);
+    if (arc) {
+        const Ld delta = ldHypot(C.x - K.x, C.y - K.y) + Ld(2.0) * (C.e + K.e);
+        if (!(delta <= Ld(0.24) * K.r))
+            return kUnk;
+        below = above = Ld(0.63) * delta * L2 / K.r;
+    } else if (!(L2 <= Ld(0.2) * C.r * C.r)) {
+        return kUnk;
+    }
+    const Ld low2 = fmin * fmin - below;
+    if (!(low2 >= Ld(0.1) * C.r * C.r))
+        return kUnk;
+    const Ld rho = std::max(std::sqrt(fmax * fmax + above) - C.r, C.r - std::sqrt(low2));
+    err = Ld(32.0) * err + Ld(64.0) * kLdEps * C.r;
+    return std::max(rho, Ld(0.0)) + Ld(1.02) * C.r * sine + err <= R * (Ld(1.0) - Ld(0x1p-20)) ? 1 : kUnk;
+}
+
+} // namespace
+
 bool xInside(const XPrim& prim, const XCurve& S, XLen r, double eps)
 {
+    KernelState& ks = kstate();
+    if (shortcutsOn(ks)) {
+        const int known = insideByDistance(ks, prim, S, r, eps);
+        if (known != kUnk)
+            return kernelShortcutIn(ks, XFamily::X10) && known == 1;
+    }
     const Point anc = prim.kind == XPrim::Kind::Spoke ? prim.v
                     : prim.kind == XPrim::Kind::Arc ? prim.arc.a
                                                     : anchorOf(prim.piece.s);

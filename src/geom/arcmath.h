@@ -135,6 +135,8 @@ double loopsArea(const Path* const* loops, std::size_t count);
 // The sign of the area (+1 counter-clockwise, -1 clockwise, 0 none) at every scale: the sign of
 // the exact sum above, so for a loop of segments the sign of its exact area.
 int    pathOrientation(const Path& path);
+// Both from one sum: the area, and its sign in `orientation` (0 for a path that is not finite).
+double pathAreaSigned(const Path& path, int& orientation);
 double pathLength(const Path& path);
 Box    pathBounds(const Path& path);
 // The exact box of the path (exactbox.cpp; I5): each side the

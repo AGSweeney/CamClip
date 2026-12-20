@@ -40,15 +40,23 @@
 //        round join about the middle vertex has a sagitta under eps and is written as its chord;
 //        every such line is tagged with the half circle its outward direction lies in (T1), at
 //        least one line join a case.
+//   SW12 the shared sides of the patches (cancelSharedSides): on random closed loops over a few
+//        points (many equal, reversed and repeated segments), the count of every directed segment
+//        less that of its reverse is the same before and after, no segment is left with its
+//        reverse, and the first of equal segments stays (its tag); the sweeps of SW3 and SW4 with
+//        the sides taken out and with them left in: the same set (xor area under 8 eps times the
+//        perimeters), both checked against the definition.
 //
-// Arguments: seed, count (random paths of SW3 and SW4).
+// Arguments: seed, count (random paths of SW3, SW4 and SW12).
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -719,17 +727,23 @@ void sw10()
 void sw11()
 {
     Rng rng(1111);
-    long cases = 0, lineJoins = 0, without = 0;
+    // A turn whose join has a sagitta of `sag` eps: above 1/16 (a flatter join is not made, rawcurve.cpp
+    // flatCorner) and below 1 it is a line; below 1/16 the two pieces meet and there is none.
+    long cases = 0, lineJoins = 0, without = 0, flat = 0;
     for (const Point c : {mkpt(0, 0), mkpt(0.21, -0.13)})
         for (const double r : {0.7, 3.0})
             for (int dir = 0; dir < 16; ++dir)
-                for (const double turn : {-2e-5, -1e-6, 1e-6, 2e-5}) {
+                for (const double sag : {-0.8, -0.1, -0.04, -0.001, 0.001, 0.04, 0.1, 0.8}) {
                     const double a = 2.0 * 3.14159265358979323846 * dir / 16.0 + 0.01;
                     const Point p1 = mkpt(10 * std::cos(a), 10 * std::sin(a));
-                    const Point p2 = mkpt(p1.x + 10 * std::cos(a + turn), p1.y + 10 * std::sin(a + turn));
-                    const Path P = openOf({mkpt(0, 0), p1, p2}, {}, 0);
                     const Region S = regionOf({stamped(genCircle(c, r), 100)});
+                    const auto path = [&](double turn) {
+                        return openOf({mkpt(0, 0), p1, mkpt(p1.x + 10 * std::cos(a + turn), p1.y + 10 * std::sin(a + turn))}, {}, 0);
+                    };
                     Report rep;
+                    runSweep(S, path(1e-3), rep, true);       // for the eps of the sweep
+                    const double turn = std::copysign(std::sqrt(8.0 * std::fabs(sag) * rep.eps / r), sag);
+                    const Path P = path(turn);
                     const Region R = runSweep(S, P, rep, true);
                     CHECK_MSG(detail::sweepStats().shortcut, "SW11 the shortcut was taken");
                     long lines = 0;
@@ -739,13 +753,133 @@ void sw11()
                                 ++lines;
                     ++cases;
                     lineJoins += lines;
-                    if (lines == 0)
+                    if (std::fabs(sag) < 0.0625)
+                        flat += lines;
+                    else if (lines == 0)
                         ++without;
                     checkResult("SW11 disc r " + std::to_string(r) + " direction " + std::to_string(dir) + " turn " + std::to_string(turn), S,
                                 P, R, rep, rng, 40);
                 }
     std::printf("SW11: %ld cases, %ld round joins written as lines\n", cases, lineJoins);
+    CHECK_MSG(flat == 0, "SW11 joins at corners too flat for one: " + std::to_string(flat));
     CHECK_MSG(without == 0, "SW11 cases with no join written as a line (not exercised): " + std::to_string(without));
+}
+
+// ---- SW12.
+
+using Directed = std::tuple<double, double, double, double, double>;   // from, to, bulge
+
+// The tags of every directed segment in the order of the call, those of no length left out.
+std::map<Directed, std::vector<std::int32_t>> directed(const Paths& loops)
+{
+    std::map<Directed, std::vector<std::int32_t>> m;
+    for (const Path& L : loops)
+        for (std::size_t i = 0; i < L.v.size(); ++i) {
+            const camclip::Vertex &a = L.v[i], &b = L.v[(i + 1) % L.v.size()];
+            if (a.p.x != b.p.x || a.p.y != b.p.y)
+                m[Directed(a.p.x, a.p.y, b.p.x, b.p.y, a.bulge)].push_back(a.tag.seg);
+        }
+    return m;
+}
+
+long copies(const std::map<Directed, std::vector<std::int32_t>>& m, const Directed& d)
+{
+    const auto it = m.find(d);
+    return it == m.end() ? 0 : static_cast<long>(it->second.size());
+}
+
+Directed reverseOf(const Directed& d)
+{
+    return Directed(std::get<2>(d), std::get<3>(d), std::get<0>(d), std::get<1>(d), -std::get<4>(d));
+}
+
+void sw12(long count)
+{
+    Rng rng(1212);
+    long taken = 0, untouched = 0;
+    const double bulge[] = {0.0, 0.0, 0.5, -0.5, 1.0, -1.0};
+    for (long k = 0; k < 400 * count; ++k) {
+        const int points = static_cast<int>(rng.range(2, 8));
+        Paths loops;
+        std::int32_t id = 0;
+        const int n = static_cast<int>(rng.range(1, 10));
+        for (int i = 0; i < n; ++i) {
+            Path L;
+            L.closed = true;
+            const int m = static_cast<int>(rng.range(2, 6));
+            for (int j = 0; j < m; ++j) {
+                camclip::Vertex v;
+                const int at = static_cast<int>(rng.range(0, points - 1));
+                v.p = mkpt(at % 3, at / 3);
+                v.bulge = bulge[rng.range(0, 5)];
+                v.tag.seg = id++;
+                L.v.push_back(v);
+            }
+            loops.push_back(L);
+        }
+        const auto before = directed(loops);
+        long sides = 0;
+        for (const auto& e : before)
+            sides += static_cast<long>(e.second.size());
+        const int out = detail::cancelSharedSides(loops);
+        const auto after = directed(loops);
+        long left = 0, wrong = 0;
+        for (const auto& e : before)
+            wrong += copies(after, e.first) != std::max(0L, copies(before, e.first) - copies(before, reverseOf(e.first)));
+        for (const auto& e : after) {
+            left += static_cast<long>(e.second.size());
+            const auto was = before.find(e.first);
+            std::vector<std::int32_t> tags = e.second;
+            std::sort(tags.begin(), tags.end());
+            wrong += was == before.end() || !std::equal(tags.begin(), tags.end(), was->second.begin());
+        }
+        CHECK_MSG(wrong == 0, "SW12 loops " + std::to_string(k) + ": " + std::to_string(wrong) + " segments wrong");
+        CHECK_MSG(sides - left == out, "SW12 loops " + std::to_string(k) + ": the number taken out");
+        taken += out;
+        untouched += out == 0;
+    }
+    CHECK_MSG(taken > 0 && untouched > 0, "SW12 loops with and without shared sides");
+
+    const std::vector<Paths> shapes = {
+        {insert(80, 12.7 / 2, 0.4, 225, 100)},
+        {loopOf({mkpt(0, 0), mkpt(3, 0), mkpt(3, 1), mkpt(1, 1), mkpt(1, 3), mkpt(0, 3)}, {}, 100)},
+        {stamped(randomStarLoop(rng, 9, mkpt(0, 0), 0.8, 2.0, 0.5), 100)},
+        {loopOf({mkpt(-2, -2), mkpt(2, -2), mkpt(2, 2), mkpt(-2, 2)}, {}, 100),
+         loopOf({mkpt(-1, -1), mkpt(-1, 1), mkpt(1, 1), mkpt(1, -1)}, {}, 101)}};
+    std::vector<Path> paths = {openOf({mkpt(0, 0), mkpt(6, 3)}, {}, 0), openOf({mkpt(20, 10), mkpt(10, 20)}, {0.4142135623730951}, 0),
+                               openOf({mkpt(0, 0), mkpt(5, 2), mkpt(0, 0)}, {}, 0), stamped(genCircle(mkpt(1, 1), 3), 0),
+                               openOf({mkpt(0, 0), mkpt(4, 0), mkpt(5, 1), mkpt(5, 4)}, {0.0, 0.4142135623730951, 0.0}, 0)};
+    Box box;
+    box.xmin = box.ymin = -6;
+    box.xmax = box.ymax = 6;
+    for (long k = 0; k < count; ++k)
+        paths.push_back(stamped(randomOpenPath(rng, static_cast<int>(rng.range(2, 8)), box, 0.4, 0.8), 0));
+    double worst = 0;
+    long sidesOut = 0, sidesAll = 0;
+    for (std::size_t s = 0; s < shapes.size(); ++s)
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            const std::string name = "SW12 shape " + std::to_string(s) + " path " + std::to_string(i);
+            const Region S = regionOf(shapes[s]);
+            Report r1, r2;
+            const Region A = runSweep(S, paths[i], r1);
+            const int out = detail::sweepStats().cancelled, in = detail::sweepStats().loopSegments;
+            detail::setSweepCancelForTest(false);
+            const Region B = runSweep(S, paths[i], r2);
+            detail::setSweepCancelForTest(true);
+            CHECK_MSG(out > 0 && detail::sweepStats().cancelled == 0, name + ": sides taken out and left in");
+            // Segments without length go too and are not counted.
+            CHECK_MSG(out + in <= detail::sweepStats().loopSegments, name + ": the count of the sides");
+            sidesOut += out;
+            sidesAll += out + in;
+            const double x = xorArea(A, B);
+            const double lim = 8 * std::max(r1.eps, r2.eps) * (offsetcheck::perimeter(A) + offsetcheck::perimeter(B));
+            CHECK_MSG(x <= lim, name + ": with and without the shared sides");
+            worst = std::max(worst, x / lim * 8);
+            checkResult(name, S, paths[i], A, r1, rng, 60, 2);
+            checkResult(name + ", sides left in", S, paths[i], B, r2, rng, 60, 2);
+        }
+    std::printf("SW12: %ld random segments taken out; of the sweeps %ld of %ld\n", taken, sidesOut, sidesAll);
+    GUARANTEE("SW12 P21 sweep: shared sides taken out xor left in (eps times the perimeters)", worst, 8.0);
 }
 
 } // namespace
@@ -769,6 +903,7 @@ int main(int argc, char** argv)
     timed("SW9", [] { sw9(); });
     timed("SW10", [] { sw10(); });
     timed("SW11", [] { sw11(); });
+    timed("SW12", [&] { sw12(args.count); });
     std::printf("%ld results (%ld not clean); P21: %ld points, %ld classified (%ld inside, %ld outside), %ld wrong; "
                 "boundary %ld points, worst %.3g eps; tags: %ld segments (%ld shape, %ld path, %ld envelope)\n",
                 g_results, g_notClean, g_st.points, g_st.classified, g_st.inside, g_st.outside, g_st.wrong,

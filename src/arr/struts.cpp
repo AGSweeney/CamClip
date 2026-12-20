@@ -68,7 +68,7 @@ Box pointBox(Point p)
 // and the exact checks of the strut rules. False if a check fails.
 bool crossingStrut(XKernel K, const XSeg& S, const XCurve& C, Point p, int side, const XPoint& f, double eps, Point& E)
 {
-    const Point fr = pt(xRound(f, 0, eps), xRound(f, 1, eps));
+    const Point fr = xRoundPoint(f, eps);
     if (!finite(fr))
         return false;
     Point n;

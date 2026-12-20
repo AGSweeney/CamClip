@@ -884,6 +884,16 @@ int pathOrientation(const Path& path)
     return acc.settle();
 }
 
+double pathAreaSigned(const Path& path, int& orientation)
+{
+    orientation = 0;
+    ExactArea acc;
+    if (!areaTerms(path, acc))
+        return std::numeric_limits<double>::quiet_NaN();
+    orientation = acc.settle();
+    return orientation == 0 ? 0.0 : acc.value();
+}
+
 double pathLength(const Path& path)
 {
     const std::size_t count = segCount(path);

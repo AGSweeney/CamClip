@@ -109,7 +109,7 @@ void touchCandidate(Workspace& ws, const XPieceRec& P0, const XPieceRec& Q0)
     const XPoint X = XPoint::foot(C.x.curve, p, side);
     if (!xOnPiece(C.x, X))
         return;
-    const Point T = pt(xRound(X, 0, eps), xRound(X, 1, eps));
+    const Point T = xRoundPoint(X, eps);
     if (!finite(T))
         return;
     if (D.x.curve.circle() && T.x == dc.x && T.y == dc.y)
@@ -208,7 +208,7 @@ void crossingPass(Workspace& ws, std::int32_t allPairsBelow)
             } else {
                 if (!xOnPiece(P.x, X[k]) || !xOnPiece(Q.x, X[k]))
                     continue;
-                r = pt(xRound(X[k], 0, eps), xRound(X[k], 1, eps));
+                r = xRoundPoint(X[k], eps);
             }
             if (!finite(r)) {
                 // Never inside the domain (Theorem 14 (b)): a kernel error, counted, and

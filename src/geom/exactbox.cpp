@@ -497,6 +497,15 @@ bool outwardDD(DD x, double err, int s, double& out)
     return false;
 }
 
+// Whether x is within err of the double t = x.hi and clear of t's neighbours: its outward rounding
+// is then t or the next double outward, and one exact sign (t against the extreme) tells which.
+bool besideDouble(DD x, double err)
+{
+    const double up = std::nextafter(x.hi, HUGE_VAL), dn = std::nextafter(x.hi, -HUGE_VAL);
+    const double off = std::fabs(x.lo) + err;
+    return std::isfinite(up) && std::isfinite(dn) && off < 0.25 * (up - x.hi) && off < 0.25 * (x.hi - dn);
+}
+
 void extendExact(Box& box, Point a, Point b, double bulge)
 {
     extendBox(box, a);
@@ -534,6 +543,11 @@ void extendExact(Box& box, Point a, Point b, double bulge)
                 double err = 0.0;
                 const DD e = extremeDD(F, axis, s, err);
                 done = outwardDD(e, err, s, x);
+                if (!done && besideDouble(e, err)) {
+                    const int g = signFromExtreme(exact(), axis, s, e.hi);
+                    x = (s > 0 ? g >= 0 : g <= 0) ? e.hi : std::nextafter(e.hi, s > 0 ? HUGE_VAL : -HUGE_VAL);
+                    done = true;
+                }
             }
             if (!done)
                 x = outwardExtreme(exact(), axis, s, (axis == 0 ? c.x : c.y) + s * r);

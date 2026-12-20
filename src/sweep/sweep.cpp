@@ -28,6 +28,11 @@
 // result (the contributor first in the call wins on coincident edges; the shape at p0
 // comes first).
 //
+// Before that, the sides that two pieces share go, and those that a piece shares with the shape at p0
+// (cancelSharedSides): each is there once in each direction, bit for bit, and adds nothing to any
+// winding number. For a convex shape they are most of the segments, and the copies of a path arc
+// among them touch one another and the envelopes, the slowest input of the arrangement.
+//
 // The circle shortcut: when the shape is one loop for which isCircle holds, with centre c and
 // radius r, the sweep is offsetOpen(path + c, r) without safeSide (G6: within 3 eps of the exact
 // band, and the shape is within its own tolerance of that circle, at most eps: G3's 4 eps holds).
@@ -410,6 +415,8 @@ Region sweep(const Region& shape, const Path& path, const Options& opt, Report* 
                 stats.pieces += k;
             }
         }
+    if (detail::sweepCancelEnabled())
+        stats.cancelled = detail::cancelSharedSides(loops);
     for (const Path& q : loops)
         stats.loopSegments += static_cast<int>(q.v.size());
 

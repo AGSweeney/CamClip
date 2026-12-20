@@ -48,7 +48,7 @@
 #   tools/<name>.cpp               one executable each
 
 cmake_minimum_required(VERSION 3.20)
-project(CamClip VERSION 1.1.0 LANGUAGES CXX)
+project(CamClip VERSION 1.2.0 LANGUAGES CXX)
 
 # Built on its own, CamClip builds its tests and tools and treats warnings as errors. Added to
 # another project with add_subdirectory(), it builds the library and nothing else, and leaves the
@@ -174,7 +174,7 @@ endif()
 # ---- The library --------------------------------------------------------------------------
 
 set(CAMCLIP_MODULE_DIRS
-    core geom measure polyline index query kernel arr boolean offset openoffset clip sweep geometry3 path3 layered sweep3)
+    core geom measure polyline index query kernel arr boolean offset openoffset clip sweep geometry3 path3 layered sweep3 ramp3)
 
 set(CAMCLIP_SOURCES "")
 foreach(module IN LISTS CAMCLIP_MODULE_DIRS)
@@ -496,7 +496,7 @@ set(CAMCLIP_TEST_ARGS_p_offset 8 400)
 set(CAMCLIP_TEST_ARGS_p_openoffset 9 60)
 set(CAMCLIP_TEST_ARGS_d_open 9 24)
 # p_openoffset_h4 (default suite): case 864 of seed 91, an open path with an arc above the radius
-# cap, whose offset has joins about the chords' vertices written as lines; the line tags of
+# cap, whose offset has flat corners (no join) at the chords' vertices; the line tags of
 # offsetOpen measured against the chorded arc. Under a second.
 # The fuzz driver: d_fuzz in the default suite runs 3,300
 # cases (150 of each of the 22 operations, under a minute on one core); the fuzz block below
@@ -512,12 +512,17 @@ set(CAMCLIP_TEST_ARGS_t_boolean 7 200 part 1/4)
 # together they run every section of t_offset 8 6 once. The whole run on one generator is
 # `t_offset 8 6` by hand; t_offset_long and t_offset_long_2 to _4 run the long form in the same parts.
 set(CAMCLIP_TEST_ARGS_t_offset 8 6 part 1/4)
-# The shared-end shortcuts: t_shared_end compares the shared-end shortcut of two arc
-# pieces with the exact kernel and the whole-part cover query of the run reduction with the
+# The shared-end shortcuts: t_shared_end compares the shared-end shortcuts of two arc pieces, and
+# of a line and an arc, with the exact kernel and the whole-part cover query of the run reduction with the
 # halving, on 60,000 pairs of each family and the offsets of 30 chains (about 20 s on one core);
-# t_shared_end_long (label long, configuration Long) runs 2,000,000 pairs of each family and
-# 1,000 larger chains.
+# t_shared_end_long and t_shared_end_long_1 to _4 (label long, configuration Long) run 2,000,000
+# pairs of each family and 1,000 larger chains between them.
 set(CAMCLIP_TEST_ARGS_t_shared_end 5 60000)
+# The decisions of the kernel taken from distances and intervals before its stages:
+# t_clear_decisions compares them with the exact stage alone on 1,500 scenes of nearly coincident
+# arcs, lines and vertices (about 25 s on one core); t_clear_decisions_long and _1, _2 (label
+# long, configuration Long) run 8,000 scenes each with their own seeds.
+set(CAMCLIP_TEST_ARGS_t_clear_decisions 7 1500)
 
 camclip_add_tests(unit)
 if(TARGET t_boolean)
@@ -671,15 +676,45 @@ endif()
         endforeach()
         camclip_test_include(t_construct_long "${construct_long}")
     endif()
-    if(TARGET t_shared_end)
-        # The shared-end shortcuts at 33 times the pairs of the default suite, with larger chains.
-        camclip_test_include(t_shared_end_long
-"add_test(t_shared_end_long \"$<TARGET_FILE:t_shared_end>\" 17 2000000 long)
-set_tests_properties(t_shared_end_long PROPERTIES LABELS long TIMEOUT 7200 COST 600)
+    if(TARGET t_clear_decisions)
+        set(clear_long "")
+        foreach(part RANGE 0 2)
+            if(part EQUAL 0)
+                set(name t_clear_decisions_long)
+            else()
+                set(name t_clear_decisions_long_${part})
+            endif()
+            math(EXPR seed "41 + ${part}")
+            string(APPEND clear_long
+"add_test(${name} \"$<TARGET_FILE:t_clear_decisions>\" ${seed} 8000)
+set_tests_properties(${name} PROPERTIES LABELS long TIMEOUT 7200 COST 200)
 if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Ll][Oo][Nn][Gg]$\")
-    set_tests_properties(t_shared_end_long PROPERTIES DISABLED TRUE)
+    set_tests_properties(${name} PROPERTIES DISABLED TRUE)
 endif()
 ")
+        endforeach()
+        camclip_test_include(t_clear_decisions_long "${clear_long}")
+    endif()
+    if(TARGET t_shared_end)
+        # The shared-end shortcuts at 33 times the pairs of the default suite, with larger chains, in
+        # five parts with their own seeds.
+        set(shared_end_long "")
+        foreach(part RANGE 0 4)
+            if(part EQUAL 0)
+                set(name t_shared_end_long)
+            else()
+                set(name t_shared_end_long_${part})
+            endif()
+            math(EXPR seed "17 + ${part}")
+            string(APPEND shared_end_long
+"add_test(${name} \"$<TARGET_FILE:t_shared_end>\" ${seed} 400000 long)
+set_tests_properties(${name} PROPERTIES LABELS long TIMEOUT 7200 COST 200)
+if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Ll][Oo][Nn][Gg]$\")
+    set_tests_properties(${name} PROPERTIES DISABLED TRUE)
+endif()
+")
+        endforeach()
+        camclip_test_include(t_shared_end_long "${shared_end_long}")
     endif()
     if(TARGET t_geometry3)
         # The frames and primitives (V1 to V5 of docs/geometry3d.md) on 1,000,000 random cases
@@ -765,6 +800,43 @@ endif()
         endforeach()
         camclip_test_include(t_sweep3_long "${sweep3_long}")
     endif()
+    if(TARGET t_localcut)
+        # The local difference at six times the random cases of the default suite a part.
+        set(localcut_long "")
+        foreach(part RANGE 1 8)
+            math(EXPR seed "20261219 + 100 * ${part}")
+            string(APPEND localcut_long
+"add_test(t_localcut_long_${part} \"$<TARGET_FILE:t_localcut>\" ${seed} 80)
+set_tests_properties(t_localcut_long_${part} PROPERTIES LABELS long TIMEOUT ${camclip_timeout_7200} COST 100)
+if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Ll][Oo][Nn][Gg]$\")
+    set_tests_properties(t_localcut_long_${part} PROPERTIES DISABLED TRUE)
+endif()
+")
+        endforeach()
+        camclip_test_include(t_localcut_long "${localcut_long}")
+    endif()
+    if(TARGET t_ramp3)
+        # The experimental ramps, helices and curved cutters at 20 times the random cases of the
+        # default suite, in six parts with their own seeds. Time budget: 5 minutes per part on
+        # the slowest host.
+        set(ramp3_long "")
+        foreach(part RANGE 0 5)
+            if(part EQUAL 0)
+                set(name t_ramp3_long)
+            else()
+                set(name t_ramp3_long_${part})
+            endif()
+            math(EXPR seed "20261818 + 100 * ${part}")
+            string(APPEND ramp3_long
+"add_test(${name} \"$<TARGET_FILE:t_ramp3>\" ${seed} 40)
+set_tests_properties(${name} PROPERTIES LABELS long TIMEOUT ${camclip_timeout_7200} COST 100)
+if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Ll][Oo][Nn][Gg]$\")
+    set_tests_properties(${name} PROPERTIES DISABLED TRUE)
+endif()
+")
+        endforeach()
+        camclip_test_include(t_ramp3_long "${ramp3_long}")
+    endif()
     if(TARGET r_release3)
         # The release fixtures and the seeded random invariants (V24, V25 and V28 of
         # docs/geometry3d.md) at 50 times the random cases of the default suite, in four parts
@@ -830,17 +902,17 @@ endif()
     endif()
     if(TARGET t_cell_shortcuts)
         # The shortcuts of the cell walks against the walks without them, bit for bit: 1,500 cases
-        # of each family and seed, every orientation of the catalogue, in four parts.
+        # of each family and seed, every orientation of the catalogue, in ten parts.
         set(cell_shortcuts_long "")
-        foreach(part RANGE 0 3)
+        foreach(part RANGE 0 9)
             if(part EQUAL 0)
                 set(name t_cell_shortcuts_long)
             else()
                 set(name t_cell_shortcuts_long_${part})
             endif()
             string(APPEND cell_shortcuts_long
-"add_test(${name} \"$<TARGET_FILE:t_cell_shortcuts>\" 5 1500 ${part}/4)
-set_tests_properties(${name} PROPERTIES LABELS long TIMEOUT ${camclip_timeout_14400} COST 3000)
+"add_test(${name} \"$<TARGET_FILE:t_cell_shortcuts>\" 5 1500 ${part}/10)
+set_tests_properties(${name} PROPERTIES LABELS long TIMEOUT ${camclip_timeout_14400} COST 250)
 if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Ll][Oo][Nn][Gg]$\")
     set_tests_properties(${name} PROPERTIES DISABLED TRUE)
 endif()
@@ -1240,6 +1312,19 @@ if(TARGET bench3d)
 set_tests_properties(bench3d PROPERTIES LABELS bench RUN_SERIAL TRUE TIMEOUT ${camclip_timeout_14400})
 if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Bb][Ee][Nn][Cc][Hh]$\")
     set_tests_properties(bench3d PROPERTIES DISABLED TRUE)
+endif()
+")
+endif()
+# The experimental ramp benchmark (tools/bench_ramp3.cpp): t_bench_ramp3 (label unit, default
+# suite) runs bench_ramp3 --quick; bench_ramp3 (label bench, configuration Bench) the table.
+if(TARGET bench_ramp3)
+    add_test(NAME t_bench_ramp3 COMMAND bench_ramp3 --quick)
+    set_tests_properties(t_bench_ramp3 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+    camclip_test_include(bench_ramp3
+"add_test(bench_ramp3 \"$<TARGET_FILE:bench_ramp3>\")
+set_tests_properties(bench_ramp3 PROPERTIES LABELS bench RUN_SERIAL TRUE TIMEOUT ${camclip_timeout_7200})
+if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Bb][Ee][Nn][Cc][Hh]$\")
+    set_tests_properties(bench_ramp3 PROPERTIES DISABLED TRUE)
 endif()
 ")
 endif()

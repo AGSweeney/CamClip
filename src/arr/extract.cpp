@@ -441,10 +441,93 @@ bool shareStretch(const OutSeg& s, const OutSeg& t)
     return sameDir ? (s.bulge > 0.0) == (t.bulge > 0.0) : (s.bulge > 0.0) != (t.bulge > 0.0);
 }
 
+thread_local bool t_meetShortcutsOn = true;
+
+// The centre and radius of an arc of at most half a turn, the directions from the centre to its ends
+// in counter-clockwise order, and the size its errors are measured by. A line has r = 0.
+struct ArcFrame {
+    Point  c, u, v;
+    double r = 0.0, size = 0.0;
+};
+
+ArcFrame arcFrame(const OutSeg& s)
+{
+    ArcFrame f;
+    f.size = std::max({std::fabs(s.a.x), std::fabs(s.a.y), std::fabs(s.b.x), std::fabs(s.b.y)});
+    if (s.bulge != 0.0) {
+        arcCentre(s.a, s.b, s.bulge, f.c, f.r);
+        f.u = sub(s.bulge > 0.0 ? s.a : s.b, f.c);
+        f.v = sub(s.bulge > 0.0 ? s.b : s.a, f.c);
+        f.size += f.r + std::max(std::fabs(f.c.x), std::fabs(f.c.y));
+    }
+    return f;
+}
+
+// The largest value of dot(x - o, n) over the segment: at an end, or where n points from the centre into
+// the arc at the point of the circle in that direction.
+double farthestAlong(const OutSeg& s, const ArcFrame& f, Point o, Point n, double length)
+{
+    double most = std::fmax(dot(sub(s.a, o), n), dot(sub(s.b, o), n));
+    if (f.r > 0.0 && cross(f.u, n) >= 0.0 && cross(n, f.v) >= 0.0)
+        most = std::fmax(most, dot(sub(f.c, o), n) + f.r * length);
+    return most;
+}
+
+// Whether two segments (lines, arcs of at most half a turn) are proved to have no common point: their
+// circles do not meet, or a line across the way from an end of one to the nearest end of the other
+// separates them, as it does two pieces of an outline with a short piece between them. Worked in
+// doubles: the centres, radii and products err by a few 2^-52 of the sizes (arcFrame), a direction
+// n next to the end of an arc gives the same value to that error on either side of the choice
+// in farthestAlong, and the margin is 2^-44 of them. False says nothing.
+bool clearlyApart(const OutSeg& s, const OutSeg& t)
+{
+    if (!(std::fabs(s.bulge) <= 1.0) || !(std::fabs(t.bulge) <= 1.0))
+        return false;
+    const ArcFrame f = arcFrame(s), g = arcFrame(t);
+    const double size = f.size + g.size, margin = 0x1p-44 * size;
+    if (!(size >= 0x1p-400) || !(size <= 0x1p+400))
+        return false;
+    if (f.r > 0.0 && g.r > 0.0) {
+        const double d = dist(f.c, g.c);
+        if (d > f.r + g.r + margin || d < std::fabs(f.r - g.r) - margin)
+            return true;
+    }
+    Point p = s.a, q = t.a;
+    double best = norm2(sub(t.a, s.a));
+    for (const Point a : {s.a, s.b})
+        for (const Point b : {t.a, t.b}) {
+            const double d2 = norm2(sub(b, a));
+            if (d2 < best) {
+                best = d2;
+                p = a;
+                q = b;
+            }
+        }
+    const Point n = sub(q, p);
+    const double length = norm(n);
+    if (!(length > 0.0))
+        return false;
+    // s lies below the value most along n, t above -least.
+    const double most = farthestAlong(s, f, p, n, length), least = farthestAlong(t, g, p, pt(-n.x, -n.y), length);
+    return -least - most > margin * length;
+}
+
 // Whether the two segments have a common point other than a stored end of both, or share a
 // stretch. Exact.
 bool meetBadly(const OutSeg& s, const OutSeg& t, double eps)
 {
+    if (t_meetShortcutsOn) {
+        const bool along = same(s.a, t.a) && same(s.b, t.b), against = same(s.a, t.b) && same(s.b, t.a);
+        if (along || against) {
+            // Two segments with the same two ends are one segment where the bulge is the same, taken in one
+            // direction. If not, their circles (or lines) differ, and meet at the two ends only, or are
+            // one circle, of which the two are the parts on either side of the chord.
+            if (std::fabs(s.bulge) <= 1.0 && std::fabs(t.bulge) <= 1.0 && !same(s.a, s.b))
+                return s.bulge == (along ? t.bulge : -t.bulge);
+        } else if (!same(s.a, t.a) && !same(s.a, t.b) && !same(s.b, t.a) && !same(s.b, t.b) && clearlyApart(s, t)) {
+            return false;
+        }
+    }
     const XCurve cs = XCurve::segment(s.a, s.b, s.bulge), ct = XCurve::segment(t.a, t.b, t.bulge);
     if (s.bulge == 0.0 && t.bulge == 0.0) {
         // Two lines with a common end meet only there unless they lie on one line.
@@ -2826,6 +2909,15 @@ void releaseThreadWorkspacesForTest()
     threadTopology().release();
     scratch() = ExtractScratch();
 }
+
+bool storedSegmentsMeetBadly(Point a, Point b, double bulge, Point c, Point d, double bulge2, double eps)
+{
+    return meetBadly(OutSeg{a, b, bulge, 0, 0}, OutSeg{c, d, bulge2, 0, 0}, eps);
+}
+
+void setMeetShortcutsForTest(bool on) { t_meetShortcutsOn = on; }
+
+Box storedSegmentBox(Point a, Point b, double bulge) { return outSegBox(OutSeg{a, b, bulge, 0, 0}); }
 
 } // namespace detail
 } // namespace camclip

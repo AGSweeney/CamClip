@@ -164,7 +164,7 @@ bool depthsFromParents(std::vector<Contour>& contours)
     return true;
 }
 
-bool finishContours(std::vector<Contour>& contours)
+bool finishContours(std::vector<Contour>& contours, const std::vector<std::uint8_t>* known = nullptr)
 {
     if (!depthsFromParents(contours))
         return false;
@@ -186,10 +186,24 @@ bool finishContours(std::vector<Contour>& contours)
         // can be below the doubles (a loop under about 2^-540 across, or 1e-30 by 1e-300) and
         // would turn such an outer loop clockwise.
         const bool wantCcw = (c.depth & 1) == 0;
-        if ((detail::pathOrientation(c.path) > 0) != wantCcw)
+        if (known && (*known)[i] != RegionAccess::Nothing) {
+            if ((*known)[i] == RegionAccess::Measured)
+                c.path = detail::canonicalLoop(c.path, touching[i] == 0);
+            continue;
+        }
+        // The sum is exact but for the arcs' terms, each a function of its arc as it runs: started
+        // elsewhere, the loop has the same area. One that is turned, or a circle that is split
+        // elsewhere, is measured again (the term of an arc the other way can differ in its last bit).
+        int orientation = 0;
+        bool turned = false;
+        c.area = detail::pathAreaSigned(c.path, orientation);
+        if ((orientation > 0) != wantCcw) {
             c.path = detail::reversedPath(c.path);
+            turned = true;
+        }
         c.path = detail::canonicalLoop(c.path, touching[i] == 0);
-        c.area = detail::pathArea(c.path);
+        if (turned || c.path.v.size() == 2)
+            c.area = detail::pathArea(c.path);
         c.bounds = detail::pathBoundsExact(c.path);
     }
 
@@ -234,9 +248,9 @@ bool finishContours(std::vector<Contour>& contours)
 // domain: an operation may build a region a little beyond it from its own computed points (the
 // padded window of boundsInWindow). The public functions refuse such a region on input, and the
 // public transforms refuse a result outside the domain (transformed below).
-void RegionAccess::finish(Region& region)
+void RegionAccess::finish(Region& region, const std::vector<std::uint8_t>* known)
 {
-    if (!finishContours(region.m_contours)) {
+    if (!finishContours(region.m_contours, known)) {
         region.m_contours.clear();
         region.m_status = Status::InvalidInput;
     }

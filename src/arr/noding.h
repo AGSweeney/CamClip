@@ -261,13 +261,17 @@ Box xSegmentBox(Point a, Point b, double bulge, double margin);
 bool xSharedLineEnd(const XPiece& P, const XPiece& Q, Point& at);
 // Whether one of the pieces P and Q lies on a line and the other on a circle (Segment curves),
 // they have a common end at that is a double point and a stored end of both segments, and they
-// leave it in clearly opposite directions (the cosine of the angle between the direction of the
+// leave it at an angle of more than half the sweep of the arc piece (the proof is in pieces.cpp), or
+// in clearly opposite directions (the cosine of the angle between the direction of the
 // line piece away from at and the tangent of the arc piece away from at below -1/2, in doubles
 // whose error is far below that margin). Then at is their only common point: the line meets the circle at at and at most at one more point q = at + tau w (w the
 // direction of the line piece away from at); q is on the line piece only if tau > 0, and on the
 // arc piece (at most half a turn from at) only if (q - at).t >= 0, t the arc's tangent away from
 // at, which for tau > 0 needs w.t >= 0.
 bool xSharedEndApart(const XPiece& P, const XPiece& Q, Point& at);
+// For the tests only (per thread): the bound by the arc's sweep on (default) or off. Off, only clearly
+// opposite directions are used; no result depends on it.
+void setSharedEndCornerBoundForTest(bool enabled);
 // Two arc pieces with a common stored end that leave it apart and so meet only there (pieces.cpp):
 // the angle between their directions away from it exceeds the sum of their half sweeps, or of the
 // smaller bounds by the second common point of their circles (tangent circles: any sweeps).

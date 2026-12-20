@@ -54,11 +54,30 @@
 namespace camclip {
 namespace detail {
 
+// A source segment prepared for the many questions "is this point closer than limit to it" of steps
+// 4 and 6 (quickCloser): for a line its start, unit direction and length, for an arc of at most half
+// a turn its centre, radius and the directions of its ends from the centre.
+struct QuickSeg {
+    enum Kind : std::uint8_t { None, Line, Arc };
+    Point  a, b;                 // the ends
+    Point  c;                    // Line: the unit direction; Arc: the centre
+    Point  u, v;                 // Arc: from the centre to the end at which the arc, taken
+                                 // counter-clockwise, starts and to the one at which it ends
+    double size = 0.0;           // Line: the length; Arc: the radius
+    double reach = 0.0;          // Arc: the radius and the largest coordinate of the centre, added
+    Kind   kind = None;
+};
+QuickSeg quickSeg(const Seg& s);
+// 1: distPointSeg(s, p) < limit; -1: it is not; 0: too close to tell from the prepared values (or a
+// segment or a limit they do not serve). An answer other than 0 is that of distPointSeg.
+int quickCloser(const QuickSeg& q, Point p, double limit);
+
 // Every segment of the source region, with a box tree over their boxes (for the votes of step 4:
 // one tree, shared by all rings of a ladder).
 struct OffsetSource {
     std::vector<Seg>          seg;
     std::vector<Box>          box;
+    std::vector<QuickSeg>     quick;
     std::vector<Tag>          tag;
     std::vector<std::int32_t> loopFirst;   // per contour: its first segment; one more at the end
     BoxTree                   tree;
@@ -106,6 +125,7 @@ struct RawStats {
     int joins = 0;
     int trims = 0;               // concave vertices ended at the meeting point of their pieces
     int arcTrims = 0;            //   of them: a line and an arc
+    int flatCorners = 0;         // convex vertices of a tiny turn: the pieces meet, no join
     int cuspJoins = 0;           // joins at cusps (turn within 2^-20 of half a turn)
     int stackPops = 0;           // lines that vanished between two trims (stack trim)
     int vertexChords = 0;        // concave vertices given a connector chord

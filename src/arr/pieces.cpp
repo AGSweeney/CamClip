@@ -181,6 +181,15 @@ bool xSharedLineEnd(const XPiece& P, const XPiece& Q, Point& at)
 }
 
 
+namespace {
+
+bool arcPieceAway(const XPiece& C, Point at, double& tx, double& ty, double& halfSweep, double& err);
+thread_local bool t_cornerBoundOn = true;
+
+} // namespace
+
+void setSharedEndCornerBoundForTest(bool enabled) { t_cornerBoundOn = enabled; }
+
 bool xSharedEndApart(const XPiece& P, const XPiece& Q, Point& at)
 {
     if (P.curve.kind != XCurve::Kind::Segment || Q.curve.kind != XCurve::Kind::Segment)
@@ -241,7 +250,22 @@ bool xSharedEndApart(const XPiece& P, const XPiece& Q, Point& at)
     // the only common point of the two pieces. The directions err by far less than the margin
     // (the centre within circleSlack, under r / 16; tangentOnSeg by a few units in the last
     // place).
-    return (w.x * tx + w.y * ty) / (wl * tl) < -0.5;
+    if ((w.x * tx + w.y * ty) / (wl * tl) < -0.5)
+        return true;
+    // The same with the sweep of this piece: a common point W != at is reached along the arc after a
+    // sweep phi, and the chord at -> W, which has the direction w, makes the angle phi / 2 with t
+    // (the tangent-chord angle). W on the piece has phi at most its sweep, so an angle between t and
+    // w above half of it leaves at as the only common point, whether w points into the circle or
+    // not. Both directions are made unit vectors, so that no product underflows; the margins are
+    // those of xSharedEndArcsApart (w errs by a rounding of each coordinate).
+    double ax = 0.0, ay = 0.0, halfSweep = 0.0, err = 0.0;
+    if (!t_cornerBoundOn || !(wl >= 0x1p-900) || !arcPieceAway(C, at, ax, ay, halfSweep, err))
+        return false;
+    const double al = std::hypot(ax, ay);
+    if (!(al >= 0x1p-900) || !std::isfinite(al))
+        return false;
+    const double ux = w.x / wl, uy = w.y / wl, vx = ax / al, vy = ay / al;
+    return std::atan2(std::fabs(ux * vy - uy * vx), ux * vx + uy * vy) > halfSweep + err + 1e-9;
 }
 
 // Two arc pieces (Segment circles) with a common end `at`
@@ -801,11 +825,12 @@ void buildClasses(Workspace& ws)
                         }
                     }
                     if (!decided) {
-                        up = xOnPiece(upper, q.x);
-                        lo = xOnPiece(lower, q.x);
+                        const int side = xEndFromCentre(XCurve::segment(S.a, S.b, S.bulge), end, 1);
+                        up = side >= 0;
+                        lo = side <= 0;
                     }
                     if (up && lo)
-                        q.band = xComparePosition(upper, q.x, upper.s) == 0 ? 0 : 2;
+                        q.band = xEndFromCentre(XCurve::segment(S.a, S.b, S.bulge), end, 0) > 0 ? 0 : 2;   // rightmost, or leftmost
                     else
                         q.band = up ? 1 : 3;
                     q.key = q.band == 1 ? -p.x : (q.band == 3 ? p.x : 0.0);
@@ -911,7 +936,7 @@ void buildClasses(Workspace& ws)
             const std::int32_t asEnd = arcPiece[static_cast<std::size_t>(before)];
             if (asStart < 0 && asEnd < 0)
                 continue;
-            Point r = pt(xRound(q.x, 0, eps), xRound(q.x, 1, eps));
+            Point r = xRoundPoint(q.x, eps);
             if (!finite(r)) {
                 // Never inside the domain (Theorem 14 (b)): a kernel error, counted (node
                 // and construct() then fail); a finite point stands in so that the run can end.

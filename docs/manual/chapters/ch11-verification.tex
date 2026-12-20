@@ -161,7 +161,7 @@ ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset"
 
 The tests that the run contains depend on the optional data of the build (section~\ref{sec:ch02-tests}):
 \begin{itemize}
-\item On a clean clone, with no optional data, the run has 72 tests. The seven small DXF fixtures are in the
+\item On a clean clone, with no optional data, the run has 78 tests. The seven small DXF fixtures are in the
   repository (\file{tests/data/dxf}), so the tests that read them always run.
 \item With Clipper2 (\code{CAMCLIP\_FETCH\_CLIPPER2=ON}, or \code{CAMCLIP\_CLIPPER2\_DIR} set to a prepared copy),
   the build adds the differential tests: the \tname{d_*} tests of table~\ref{tab:ch11-defaults} and
@@ -172,15 +172,15 @@ The tests that the run contains depend on the optional data of the build (sectio
   \tname{bench_offset_standin}, which time the generated stand-in outline.
 \end{itemize}
 Every test of the run passes. Table~\ref{tab:ch11-defaults} lists the tests of a run with Clipper2 and the sample
-drawings, 85 tests, with the arguments of the suite, the number of checks and of guarantee lines that each prints in
-the run of the report, and its subject. Twenty of them
+drawings, 91 tests, with the arguments of the suite, the number of checks and of guarantee lines that each prints in
+the run of the report, and its subject. Twenty-three of them
 print no guarantee line: the harness test \tname{t_check}, the build checks \tname{t_headers}, \tname{t_readme},
 \tname{config_install}, \tname{config_noclipper}, \tname{config_subdirectory_config} and \tname{config_long_label},
 the case runner \tname{ccl_cases}, the timing test \tname{bench_targets}, the benchmark smoke run
 \tname{t_workload} (section~\ref{sec:ch11-bench}), the 3D benchmark smoke run \tname{t_bench3d}, the 3D examples
-\tname{example_helix_split} and \tname{example_stock3d}, the six listing tests \tname{t_manual3d_overview} to
-\tname{t_manual3d_guarantees} of Part~IV, and \tname{t_shared_end}, which prints its counts of
-disagreements (section~\ref{sec:ch11-tangent}). Every test has a timeout of 900~s (\num{10800}~s
+\tname{example_helix_split}, \tname{example_stock3d} and \tname{example_stock3d_bounded}, the six listing tests \tname{t_manual3d_overview} to
+\tname{t_manual3d_guarantees} of Part~IV, and the experimental tests \tname{t_ramp3}, \tname{r_ramp3} and
+\tname{t_bench_ramp3}. Every test has a timeout of 900~s (\num{10800}~s
 in a Debug build, which runs some ten times slower). The tests with timing budgets, \tname{t_boxtree},
 \tname{t_clip}, \tname{t_query} and \tname{t_region_cost}, run alone (\code{RUN\_SERIAL}).
 
@@ -225,12 +225,13 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{t_clip} & 1 300 & \num{6604380} & 120 & open paths against a region (G3, P20) \\
 \tname{d_clip} & 44 1 & \num{2639} & 3 & the clip against Clipper2 \\
 \multicolumn{5}{@{}l}{\textit{Noding}} \\
-\tname{t_exact_kernel} & \num[group-separator={}]{20261130} \num{18182} & \num{2985303} & 98 & the exact kernel (G1) \\
+\tname{t_exact_kernel} & \num[group-separator={}]{20261130} \num{18182} & \num{2993921} & 98 & the exact kernel (G1) \\
 \tname{t_construct} & 5 200 short & \num{1000116} & 10 & weld, classes, struts, crossings (G2) \\
 \tname{t_cells} & 5 10 short & \num{270953} & 18 & weights, cells, walks (G3, G4w) \\
 \tname{t_noding} & 5 1 short & \num{6695} & 24 & planarity and the contract K1 to K12 (G4) \\
 \tname{t_moves} & 5 1 short & \num{21572} & 26 & the moves (G6) \\
-\tname{t_shared_end} & 5 \num{60000} & --- & --- & the shortcuts for tangent chains of arcs \\
+\tname{t_shared_end} & 5 \num{60000} & \num{237708} & 1 & the shortcuts for tangent chains of arcs \\
+\tname{t_clear_decisions} & 7 \num{1500} & 19 & 15 & the decisions of the kernel from clear distances \\
 \tname{t_cell_shortcuts} & --- (5 12) & \num{1966} & 3 & the shortcuts of the cell walks and of X7 change no arrangement \\
 \multicolumn{5}{@{}l}{\textit{Regions and booleans}} \\
 \tname{t_label} & 6 20 short & \num{162737} & 32 & faces, labels, extraction (L1 to L10) \\
@@ -238,19 +239,20 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{d_region} & 6 40 & \num{75690} & 7 & \code{makeRegion} against Clipper2 \\
 \tname{t_region_cost} & 5 10 & \num{1251} & 2 & cost on \textit{bird1}; the speed-ups change nothing \\
 \tname{t_boolean}, \tname{_2} to \tname{_4} & 7 200, part $k$/4 & \num{30062} & 53 & the booleans (B1 to B23) \\
+\tname{t_localcut} & \num[group-separator={}]{20261218} 12 & \num{1623} & 1 & differences with loops or segments that stay out of the arrangement \\
 \tname{p_boolean} & 7 600 & \num{11387} & 22 & properties of the booleans (P1 to P9) and the policy \\
 \tname{d_boolean} & 7 30 & \num{225484} & 4 & the booleans against Clipper2 \\
 \tname{t_clip_ref} & 7 120 & \num{17937} & 14 & the arrangement half of P20 (P20.8 to P20.11) \\
 \multicolumn{5}{@{}l}{\textit{Offsets and sweeps}} \\
-\tname{t_offset}, \tname{_2} to \tname{_4} & 8 6, part $k$/4 & \num{168254} & 100 & the offsets (O1 to O22) \\
-\tname{p_offset} & 8 400 & \num{362219} & 23 & properties of the offsets (P9, P11, P12, P16 to P18, P4) \\
+\tname{t_offset}, \tname{_2} to \tname{_4} & 8 6, part $k$/4 & \num{207811} & 103 & the offsets (O1 to O24) \\
+\tname{p_offset} & 8 400 & \num{362201} & 23 & properties of the offsets (P9, P11, P12, P16 to P18, P4) \\
 \tname{d_offset} & 8 100 & \num{3089} & 14 & the offsets against Clipper2 \\
 \tname{r_offset_accuracy} & --- & \num{3785} & 6 & each closed contour of each drawing, outside and inside \\
 \tname{t_openoffset} & 9 12 & \num{5104} & 41 & \code{offsetOpen} and \code{offsetSide} (OO1 to OO13) \\
 \tname{p_openoffset} & 9 60 & \num{1433} & 25 & properties of the open offsets \\
 \tname{p_openoffset_h4} & 91 2000 long 864/2000 & 16 & 9 & an open path with an arc above the radius cap \\
 \tname{d_open} & 9 24 & 672 & 4 & the open offsets against Clipper2 \\
-\tname{t_sweep} & 10 2 & \num{6512} & 14 & the sweeps (SW1 to SW8) \\
+\tname{t_sweep} & 10 2 & \num{11547} & 15 & the sweeps (SW1 to SW11) \\
 \tname{p_sweep} & 10 48 & 531 & 8 & properties of the sweeps (P21) \\
 \tname{p_sweep_h4} & 10 1 case 1803 & 17 & 8 & a disc along an open path with a round join written as a line \\
 \tname{d_sweep} & 10 16 & 384 & 3 & the sweeps against Clipper2 \\
@@ -262,7 +264,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{d_fuzz} & 12 \num{3300} & \num{15894} & 104 & every public function, 22 groups \\
 \tname{d_fuzz_h2} & 12 0 cases \ldots & \num{2045} & 28 & 136 named cases of seed 12 \\
 \tname{t_fallback} & --- & 11 & 4 & forced \code{Fallback} results (G16) \\
-\tname{t_threads} & 5 200 & 150 & 19 & threads that use CamClip and end; the floating-point environment \\
+\tname{t_threads} & 5 200 & 159 & 19 & threads that use CamClip and end; the floating-point environment \\
 \tname{bench_targets} & 3 0 targets & --- & --- & the workloads W1 to W8; fails on a wrong result only \\
 \tname{t_workload} & \code{-{}-quick} & --- & --- & the public benchmark workload, one run of each at small sizes; fails on a wrong result only \\
 \tname{t_headers} & --- & --- & --- & each public header compiles alone \\
@@ -275,18 +277,22 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \multicolumn{5}{@{}l}{\textit{3D geometry (chapter~\ref{ch:3d-overview})}} \\
 \tname{t_geometry3} & --- & \num{308828} & 51 & frames, transforms, exact predicates, norms and volumes (V1 to V5) \\
 \tname{t_path3} & --- & \num{16702140} & 92 & lines, arcs and helices (V6 to V14) \\
-\tname{t_layered} & --- & \num{14195} & 29 & layered prismatic solids (V15 to V19, V26, V27) \\
-\tname{t_sweep3} & --- & \num{26588} & 40 & cutter sweeps and cuts (V20 to V23) \\
+\tname{t_layered} & --- & \num{14203} & 29 & layered prismatic solids (V15 to V19, V26, V27) \\
+\tname{t_sweep3} & --- & \num{26595} & 40 & cutter sweeps and cuts (V20 to V23) \\
 \tname{r_release3} & --- & \num{1635} & 24 & the release fixtures and the random invariants of cuts (V24, V25, V28) \\
 \tname{t_bench3d} & \code{-{}-quick} & --- & --- & the 3D benchmark at small sizes; fails on a wrong result only \\
 \tname{example_helix_split} & --- & --- & --- & the example \file{examples/helix\_split} \\
 \tname{example_stock3d} & --- & --- & --- & the example \file{examples/stock3d}: moves replayed and cut \\
+\tname{t_ramp3} & --- & \num{25942} & --- & experimental: bounds of sloped and curved cuts \\
+\tname{r_ramp3} & --- & 53 & --- & experimental: bores and slots against closed forms \\
+\tname{t_bench_ramp3} & \code{-{}-quick} & --- & --- & the experimental benchmark at small sizes \\
+\tname{example_stock3d_}\allowbreak\tname{bounded} & --- & --- & --- & the example \file{examples/stock3d} with bounded cuts \\
 \tname{t_manual3d_overview} & --- & 64 & --- & the listings of chapter~\ref{ch:3d-overview} compile, run and print
   what the chapter shows \\
-\tname{t_manual3d_frames} & --- & 94 & --- & the same for chapter~\ref{ch:3d-frames} \\
+\tname{t_manual3d_frames} & --- & 91 & --- & the same for chapter~\ref{ch:3d-frames} \\
 \tname{t_manual3d_paths} & --- & 86 & --- & the same for chapter~\ref{ch:3d-paths} \\
 \tname{t_manual3d_solids} & --- & 64 & --- & the same for chapter~\ref{ch:3d-solids} \\
-\tname{t_manual3d_cuts} & --- & 83 & --- & the same for chapter~\ref{ch:3d-cuts} \\
+\tname{t_manual3d_cuts} & --- & 90 & --- & the same for chapter~\ref{ch:3d-cuts} \\
 \tname{t_manual3d_guarantees} & --- & 21 & --- & the same for chapter~\ref{ch:3d-guarantees} \\
 \end{longtable}
 }
@@ -699,7 +705,7 @@ kissing circles through a stored point and on closed pencils; P7 (G15); P27 and 
 G12 at the widths $1.9\tol$ and $1.95\tol$. Its tree check computes the boxes of the loops itself, not from the stored
 boxes. \tname{d_region} compares memberships, areas, ring and hole counts and the nesting with Clipper2
 \code{PolyTreeD}. \tname{t_region_cost} measures \code{node} (R1, budget 30~ms) and \code{makeRegion} (R2,
-budget 100~ms) on \textit{bird1}: 20.6 and 39.7~ms (Intel Core i9-14900T). Table~\ref{tab:ch07-mr-results} gives the measured results and
+budget 100~ms) on \textit{bird1}: 36.1 and 59.2~ms (Intel Xeon W-2255, where R1 is over its budget). Table~\ref{tab:ch07-mr-results} gives the measured results and
 section~\ref{sec:ch09-tests6} what each test measures.
 
 \subsection{Booleans}\label{sec:ch11-boolean}
@@ -716,11 +722,12 @@ section~\ref{sec:ch07-bool-limits} the limits.
 
 \subsection{Offsets and sweeps}\label{sec:ch11-offset}
 
-\tname{t_offset} checks the offsets of regions, O1 to O22, in 8 orientations at 3 scales: the closed forms of
+\tname{t_offset} checks the offsets of regions, O1 to O24, in 8 orientations at 3 scales: the closed forms of
 circles, slots and rounded rectangles (O1), empty results (O2), slot widths (O3), the tags (O5), the identities of
 G9 (O6), miter and square joins (O11, O22), and the sets of G6 at the centres of holes, islands and pinches (O19,
 O20). The checks of G4 and G5 are boundary distances. A lost loop leaves no boundary, so a lost hole would pass them;
-O19 and O20 test the sets for that reason. \tname{p_offset} checks P9, P11, P12, P16 to P18 and P4 on 400 random
+O19 and O20 test the sets for that reason. O23 grows regions in many small steps and checks that the number of segments
+does not grow with the steps. O24 compares the prepared distance queries with the full distance function. \tname{p_offset} checks P9, P11, P12, P16 to P18 and P4 on 400 random
 cases under the failure policy; P18 runs \code{OffsetCheck::Samples} and \code{OffsetCheck::Exact} and requires the
 same results. \tname{d_offset} compares with Clipper2 within the bracket, and \tname{r_offset_accuracy} offsets each
 closed contour of each sample drawing outward and inward by 0.005~mm and checks G4, G5 and G7 at each.
@@ -733,7 +740,7 @@ S6 of \code{offsetSide}, determinism and scaling (OO10), and the cost of a penci
 \tname{p_openoffset_h4} runs an open path with an arc above the radius cap, whose joins about the vertices of the
 chords are written as lines.
 
-\tname{t_sweep} checks the sweeps, SW1 to SW8: closed-form areas of stadiums, sectors and rectangles, the boundary
+\tname{t_sweep} checks the sweeps, SW1 to SW11: closed-form areas of stadiums, sectors and rectangles, the boundary
 against the exact sweep, the circle shortcut against the patches, the safe result, determinism and scaling.
 \tname{p_sweep} checks P21 on 48 random cases, \tname{p_sweep_h4} a disc along an open path with a round join
 written as a line, and \tname{d_sweep} the sweeps against Clipper2. Chapter~\ref{ch:booleans} gives the measured
@@ -878,6 +885,9 @@ query finds no source segment, no leaf of the halving is covered, so the decisio
 halving and of the distances use at most $0.455\,\tol$ of the margin $\tol/2$: a factor of 1.1 where $\tol$ is at its
 floor of 32 units in the last place of the coordinates, and far more elsewhere.
 
+A line and an arc with a common stored end have the same shortcut, for corners of any angle: they meet only there if the
+angle between them and the sweep of the arc leave no room for a second common point.
+
 The first shortcut has a second bound for two arcs, by the second common point of their circles
 (section~\ref{sec:ch09-sharedend}). Two distinct circles through the common end $A$ meet again only at the mirror
 image $W$ of $A$ in the line through their centres, at the distance $2d$ from $A$, where $d$ is the distance of $A$
@@ -892,6 +902,10 @@ and on the pieces of \code{node} for tangent chains of arcs and their offsets (S
 $2^{-40}$ to $2^{40}$ and some outside $2^{\pm 480}$, sweeps from $2^{-40}$ to a half turn, opposite, equal and
 nearly equal tangents, lenses, and pairs on the bound. It also runs the halving on each part that the cover query
 decides (E2), on the offsets of the chains and of random loops, some far from the origin where $\tol$ is at its floor.
+E3 compares the shortcut for a line and an arc with the kernel. E4 compares the check of the output
+(section~\ref{sec:ch09-extract}) with and without its shortcuts, on pairs that are next to each other, concentric, tangent, or
+have both ends in common, with gaps and overlaps down to $2^{-52}$ of their size: \num{239354} pairs, 0 answers
+differ.
 Table~\ref{tab:ch11-la} gives the counts. The column ``Second bound'' counts the pairs that only the bound by the
 second common point decides, ``Exact: end only'' the pairs that the exact kernel finds to have no other common
 point, and ``Wrong'' the disagreements with the kernel.
@@ -908,6 +922,8 @@ point, and ``Wrong'' the disagreements with the kernel.
 S1 whole segments & \num{73264} & \num{39903} & \num{6899} & \num{58357} & 0 \\
 S2 pieces of a class & \num{62412} & \num{36595} & \num{2904} & \num{54197} & 0 \\
 S3 pieces of \code{node} & \num{8029} & \num{8029} & 0 & \num{8029} & 0 \\
+E3 a line and an arc, whole & \num{59380} & \num{15365} & --- & \num{36878} & 0 \\
+E3 a line and an arc, pieces & \num{59380} & \num{27462} & --- & \num{44089} & 0 \\
 E2 cover query (180 offsets) & \num{6114} & \num{5706} & --- & --- & 0 \\
 \bottomrule
 \end{tabular}
@@ -965,7 +981,7 @@ piece: with the identities, the exact stage decides 704 of the comparisons of N1
 none of N1.21b (\num{2233} without them), with 0 wrong answers against the exact oracle and 0 answers that differ.
 N1.21c gives mirrored bisectors that miss the curve: in \num{6000} comparisons the answer and the count of kernel
 errors are the same with the identities on and off. Doubles one ulp off each extreme are compared with the ends and
-the meets in \num{48000} comparisons, with 0 differences. The long tests \tname{t_cell_shortcuts_long}, in four
+the meets in \num{48000} comparisons, with 0 differences. The long tests \tname{t_cell_shortcuts_long}, in ten
 parts, run \num{1500} cases of each family and seed and every orientation of the catalogue.
 
 \subsection{Timing and packaging}\label{sec:ch11-bench}
@@ -1078,94 +1094,94 @@ sweep does not reach the part.
 \endhead
 \bottomrule
 \endfoot
-sweep move round line 2~mm & 1 & 0.179 & 0.177 \\
-sweep move round line 50~mm & 1 & 0.168 & 0.167 \\
-sweep move round arc R5 20\textdegree & 1 & 0.187 & 0.187 \\
-sweep move round arc R5 270\textdegree & 1 & 0.454 & 0.453 \\
-sweep move round arc R50 5\textdegree & 1 & 0.176 & 0.176 \\
-sweep move round arc R50 180\textdegree & 1 & 0.291 & 0.290 \\
-sweep move insert line 2~mm & 1 & 0.211 & 0.210 \\
-sweep move insert line 50~mm & 1 & 0.251 & 0.251 \\
-sweep move insert arc R5 20\textdegree & 1 & 1.66 & 1.65 \\
-sweep move insert arc R5 270\textdegree & 1 & 13.5 & 13.5 \\
-sweep move insert arc R50 5\textdegree & 1 & 0.583 & 0.581 \\
-sweep move insert arc R50 180\textdegree & 1 & 8.60 & 8.60 \\
-sweep path round contour & 10 & 3.12 & 3.12 \\
-sweep path round contour & 100 & 18.7 & 18.7 \\
-sweep path round contour & 1\,000 & 785 & 785 \\
-sweep path round zigzag & 10 & 4.00 & 4.00 \\
-sweep path round zigzag & 100 & 34.3 & 34.3 \\
-sweep path round zigzag & 1\,000 & \num{1528} & \num{1526} \\
-sweep path round trochoidal & 10 & 8.74 & 8.73 \\
-sweep path round trochoidal & 100 & 219 & 219 \\
-sweep path round trochoidal & 1\,000 & \num{1801} & \num{1801} \\
-sweep path insert contour & 10 & 17.0 & 17.0 \\
-sweep path insert contour & 100 & 275 & 275 \\
-sweep path insert zigzag & 10 & 32.1 & 32.1 \\
-sweep path insert zigzag & 100 & 375 & 374 \\
-sweep path insert trochoidal & 10 & 224 & 224 \\
-sweep path insert trochoidal & 100 & \num{4184} & \num{4181} \\
-stock-swept contour & 10 & 1.73 & 1.73 \\
-unite moves contour & 10 & 13.4 & 13.4 \\
-\code{intersectionArea} contour & 10 & 5.54 & 5.54 \\
-\code{overlaps} contour & 10 & 5.54 & 5.54 \\
-backplot contour & 10 & 32.1 & 32.1 \\
-stock-swept contour & 100 & 1.74 & 1.74 \\
-unite moves contour & 100 & 267 & 266 \\
-\code{intersectionArea} contour & 100 & 4.72 & 4.71 \\
-\code{overlaps} contour & 100 & 4.72 & 4.71 \\
-backplot contour & 100 & 259 & 259 \\
-stock-swept contour & 1\,000 & 2.03 & 2.02 \\
-\code{intersectionArea} contour & 1\,000 & 4.13 & 4.13 \\
-\code{overlaps} contour & 1\,000 & 4.13 & 4.13 \\
-stock-swept zigzag & 10 & 1.52 & 1.52 \\
-unite moves zigzag & 10 & 13.0 & 12.9 \\
-\code{intersectionArea} zigzag & 10 & 2.67 & 2.67 \\
-\code{overlaps} zigzag & 10 & 2.67 & 2.67 \\
-backplot zigzag & 10 & 29.9 & 29.8 \\
-stock-swept zigzag & 100 & 2.67 & 2.66 \\
-unite moves zigzag & 100 & 252 & 252 \\
-\code{intersectionArea} zigzag & 100 & 5.51 & 5.51 \\
-\code{overlaps} zigzag & 100 & 5.51 & 5.51 \\
-backplot zigzag & 100 & 409 & 409 \\
-stock-swept zigzag & 1\,000 & 3.93 & 3.93 \\
-\code{intersectionArea} zigzag & 1\,000 & 5.65 & 5.65 \\
-\code{overlaps} zigzag & 1\,000 & 5.65 & 5.64 \\
-stock-swept trochoidal & 10 & 1.47 & 1.47 \\
-unite moves trochoidal & 10 & 36.2 & 36.2 \\
-\code{intersectionArea} trochoidal & 10 & 0.0021 & 0.0020 \\
-\code{overlaps} trochoidal & 10 & 0.0021 & 0.0021 \\
-backplot trochoidal & 10 & 37.2 & 37.1 \\
-stock-swept trochoidal & 100 & 2.53 & 2.52 \\
-unite moves trochoidal & 100 & 645 & 645 \\
-\code{intersectionArea} trochoidal & 100 & 3.78 & 3.78 \\
-\code{overlaps} trochoidal & 100 & 3.78 & 3.77 \\
-backplot trochoidal & 100 & 422 & 422 \\
-stock-swept trochoidal & 1\,000 & 10.2 & 10.2 \\
-\code{intersectionArea} trochoidal & 1\,000 & 17.6 & 17.6 \\
-\code{overlaps} trochoidal & 1\,000 & 17.6 & 17.6 \\
-drawing \code{makeRegion} & 2\,000 & 38.3 & 38.2 \\
-drawing offset $+3$ & 2\,000 & 438 & 437 \\
-drawing offset $-3$ & 2\,000 & 479 & 478 \\
-drawing \code{makeRegion} & 16\,000 & 147 & 140 \\
-drawing offset $+3$ & 16\,000 & \num{15820} & \num{15799} \\
-drawing offset $-3$ & 16\,000 & \num{15228} & \num{15221} \\
-joins drawing round $+3$ & 2\,486 & 438 & 438 \\
-joins drawing miter $+3$ & 2\,486 & 669 & 669 \\
-joins drawing square $+3$ & 2\,486 & 787 & 787 \\
-joins drawing round $-3$ & 2\,486 & 478 & 477 \\
-joins drawing miter $-3$ & 2\,486 & 753 & 752 \\
-joins drawing square $-3$ & 2\,486 & 864 & 862 \\
-joins polygon round $+3$ & 500 & 54.6 & 54.6 \\
-joins polygon miter $+3$ & 500 & 112 & 112 \\
-joins polygon square $+3$ & 500 & 114 & 114 \\
-joins polygon round $-3$ & 500 & 38.6 & 38.6 \\
-joins polygon miter $-3$ & 500 & 91.8 & 91.7 \\
-joins polygon square $-3$ & 500 & 93.3 & 93.2 \\
-ladder pocket & 14 & 44.0 & 44.0 \\
-ladder drawing & 13 & \num{10785} & \num{10782} \\
-pencil closed & 50 & 346 & 346 \\
-pencil closed & 200 & \num{9189} & \num{9187} \\
+sweep move round line 2~mm & 1 & 0.064 & 0.064 \\
+sweep move round line 50~mm & 1 & 0.061 & 0.061 \\
+sweep move round arc R5 20\textdegree & 1 & 0.078 & 0.078 \\
+sweep move round arc R5 270\textdegree & 1 & 0.301 & 0.300 \\
+sweep move round arc R50 5\textdegree & 1 & 0.074 & 0.074 \\
+sweep move round arc R50 180\textdegree & 1 & 0.148 & 0.147 \\
+sweep move insert line 2~mm & 1 & 0.060 & 0.060 \\
+sweep move insert line 50~mm & 1 & 0.064 & 0.064 \\
+sweep move insert arc R5 20\textdegree & 1 & 0.261 & 0.261 \\
+sweep move insert arc R5 270\textdegree & 1 & 2.43 & 2.42 \\
+sweep move insert arc R50 5\textdegree & 1 & 0.073 & 0.072 \\
+sweep move insert arc R50 180\textdegree & 1 & 1.51 & 1.50 \\
+sweep path round contour & 10 & 1.35 & 1.35 \\
+sweep path round contour & 100 & 10.3 & 10.3 \\
+sweep path round contour & 1\,000 & 450 & 450 \\
+sweep path round zigzag & 10 & 1.10 & 1.10 \\
+sweep path round zigzag & 100 & 12.2 & 12.2 \\
+sweep path round zigzag & 1\,000 & 572 & 572 \\
+sweep path round trochoidal & 10 & 2.84 & 2.83 \\
+sweep path round trochoidal & 100 & 64.8 & 64.7 \\
+sweep path round trochoidal & 1\,000 & 492 & 492 \\
+sweep path insert contour & 10 & 2.34 & 2.34 \\
+sweep path insert contour & 100 & 43.2 & 43.2 \\
+sweep path insert zigzag & 10 & 6.00 & 5.99 \\
+sweep path insert zigzag & 100 & 55.1 & 55.1 \\
+sweep path insert trochoidal & 10 & 21.3 & 21.3 \\
+sweep path insert trochoidal & 100 & 238 & 238 \\
+stock-swept contour & 10 & 0.335 & 0.334 \\
+unite moves contour & 10 & 6.20 & 6.19 \\
+\code{intersectionArea} contour & 10 & 1.08 & 1.08 \\
+\code{overlaps} contour & 10 & 1.08 & 1.08 \\
+backplot contour & 10 & 9.56 & 9.55 \\
+stock-swept contour & 100 & 0.435 & 0.435 \\
+unite moves contour & 100 & 91.4 & 91.3 \\
+\code{intersectionArea} contour & 100 & 1.25 & 1.25 \\
+\code{overlaps} contour & 100 & 1.25 & 1.25 \\
+backplot contour & 100 & 48.0 & 47.9 \\
+stock-swept contour & 1\,000 & 0.515 & 0.514 \\
+\code{intersectionArea} contour & 1\,000 & 1.23 & 1.23 \\
+\code{overlaps} contour & 1\,000 & 1.23 & 1.23 \\
+stock-swept zigzag & 10 & 0.308 & 0.307 \\
+unite moves zigzag & 10 & 4.16 & 4.16 \\
+\code{intersectionArea} zigzag & 10 & 0.696 & 0.695 \\
+\code{overlaps} zigzag & 10 & 0.697 & 0.696 \\
+backplot zigzag & 10 & 6.65 & 6.64 \\
+stock-swept zigzag & 100 & 1.03 & 1.03 \\
+unite moves zigzag & 100 & 80.7 & 80.6 \\
+\code{intersectionArea} zigzag & 100 & 1.73 & 1.72 \\
+\code{overlaps} zigzag & 100 & 1.73 & 1.72 \\
+backplot zigzag & 100 & 72.2 & 72.1 \\
+stock-swept zigzag & 1\,000 & 1.70 & 1.69 \\
+\code{intersectionArea} zigzag & 1\,000 & 2.00 & 1.99 \\
+\code{overlaps} zigzag & 1\,000 & 2.00 & 1.99 \\
+stock-swept trochoidal & 10 & 0.250 & 0.249 \\
+unite moves trochoidal & 10 & 11.8 & 11.8 \\
+\code{intersectionArea} trochoidal & 10 & 0.002 & 0.002 \\
+\code{overlaps} trochoidal & 10 & 0.002 & 0.002 \\
+backplot trochoidal & 10 & 9.69 & 9.68 \\
+stock-swept trochoidal & 100 & 1.16 & 1.15 \\
+unite moves trochoidal & 100 & 197 & 197 \\
+\code{intersectionArea} trochoidal & 100 & 1.34 & 1.34 \\
+\code{overlaps} trochoidal & 100 & 1.34 & 1.34 \\
+backplot trochoidal & 100 & 94.4 & 94.3 \\
+stock-swept trochoidal & 1\,000 & 6.59 & 6.58 \\
+\code{intersectionArea} trochoidal & 1\,000 & 7.15 & 7.14 \\
+\code{overlaps} trochoidal & 1\,000 & 7.15 & 7.14 \\
+drawing \code{makeRegion} & 2\,000 & 19.0 & 19.0 \\
+drawing offset $+3$ & 2\,000 & 98.9 & 98.9 \\
+drawing offset $-3$ & 2\,000 & 106 & 106 \\
+drawing \code{makeRegion} & 16\,000 & 108 & 108 \\
+drawing offset $+3$ & 16\,000 & \num{6535} & \num{6532} \\
+drawing offset $-3$ & 16\,000 & \num{6234} & \num{6233} \\
+joins drawing round $+3$ & 2\,486 & 98.9 & 98.9 \\
+joins drawing miter $+3$ & 2\,486 & 234 & 233 \\
+joins drawing square $+3$ & 2\,486 & 312 & 312 \\
+joins drawing round $-3$ & 2\,486 & 107 & 106 \\
+joins drawing miter $-3$ & 2\,486 & 254 & 254 \\
+joins drawing square $-3$ & 2\,486 & 326 & 325 \\
+joins polygon round $+3$ & 500 & 20.9 & 20.9 \\
+joins polygon miter $+3$ & 500 & 49.0 & 49.0 \\
+joins polygon square $+3$ & 500 & 51.1 & 51.0 \\
+joins polygon round $-3$ & 500 & 14.4 & 14.4 \\
+joins polygon miter $-3$ & 500 & 37.8 & 37.8 \\
+joins polygon square $-3$ & 500 & 38.9 & 38.9 \\
+ladder pocket & 14 & 10.7 & 10.7 \\
+ladder drawing & 13 & \num{3277} & \num{3276} \\
+pencil closed & 50 & 210 & 210 \\
+pencil closed & 200 & \num{6702} & \num{6695} \\
 \end{longtable}
 }
 \src{\file{tools/bench\_workload.cpp}, \file{tests/support/workload.cpp}; \tname{bench_workload_ab}.}
@@ -1185,7 +1201,7 @@ side:
 ctest --test-dir build -C Long -L long -j4
 \end{lstlisting}
 
-Table~\ref{tab:ch11-long} lists the 555 long tests of a build with Clipper2 and the sample drawings by family.
+Table~\ref{tab:ch11-long} lists the 582 long tests of a build with Clipper2 and the sample drawings by family.
 
 {\small
 \begin{longtable}{@{}P{0.32\linewidth}P{0.08\linewidth}P{0.52\linewidth}@{}}
@@ -1215,11 +1231,13 @@ Table~\ref{tab:ch11-long} lists the 555 long tests of a build with Clipper2 and 
   from the origin (gate G6) \\
 \tname{t_label_long} & 4 & every orientation, the large cases and the pencils, 200 random cases of each family
   with 768 points a case \\
-\tname{t_shared_end_long} & 1 & \num{2000000} pairs of each family and \num{1000} larger chains \\
-\tname{t_cell_shortcuts_long} & 4 & \num{1500} cases of each family and seed, every orientation of the catalogue,
+\tname{t_clear_decisions_long} & 3 & \num{8000} scenes of each seed, against the exact stage alone \\
+\tname{t_shared_end_long} & 5 & \num{2000000} pairs of each family and \num{1000} larger chains \\
+\tname{t_cell_shortcuts_long} & 10 & \num{1500} cases of each family and seed, every orientation of the catalogue,
   shortcuts on against off (S1, S2), and S3 on \num{200000} arcs in the first part \\
 \tname{t_boolean_long} & 1 & \tname{t_boolean} at every scale $2^k$, $k = -10$ to 10 \\
 \tname{t_boolean_long_b16}, \tname{_b21}, \tname{_b22} & 4, 2, 2 & seed sweeps of the families of tangent circles \\
+\tname{t_localcut_long} & 8 & 80 random subjects of each seed under chains of cuts \\
 \tname{p_boolean_long} & 8 & \num{100000} random cases under the failure policy \\
 \tname{t_offset_long} & 4 & \tname{t_offset 8 120 long} \\
 \tname{p_offset_long} & 4 & \num{10000} random cases under the failure policy \\
@@ -1238,27 +1256,38 @@ Table~\ref{tab:ch11-long} lists the 555 long tests of a build with Clipper2 and 
   V26, V27) \\
 \tname{t_sweep3_long}, \tname{_1} to \tname{_3} & 4 & \num{10000} random cases, \num{100000} each of the centreline
   sections (V20 to V23) \\
+\tname{t_ramp3_long}, \tname{_1} to \tname{_5} & 6 & experimental: the checks of \tname{t_ramp3} with the count 40 \\
 \tname{r_release3_long}, \tname{_1} to \tname{_3} & 4 & \num{2000} random cases of each random section (V24, V25,
   V28) \\
 \end{longtable}
 }
 \src{\file{CMakeLists.txt}.}
 
-Every long test except the 400 parts of \tname{t_noding_long_f8} passes without the sample drawings, so the checks
-of the drawings skip. The 155 other long tests and the default suite run with
-\code{ctest -C Long -E "t\_noding\_long\_f8|bench\_"}, split by name across three platforms: Linux x86-64 glibc
-GCC~15.3, Linux x86-64 glibc GCC~11.4 and Alpine Linux x86-64 musl GCC~13.2. Every test passes,
-\tname{d_fuzz_long} (the fuzz run of one million cases) among them. On macOS ARM64 (Apple Clang~21, a long double of
-53 bits) the default suite and the long tests of the sweeps, the booleans and the fuzz run pass
-(\tname{p_sweep_long}, \tname{d_sweep_long}, \tname{t_boolean_long} with its parts for tangent circles,
-\tname{p_boolean_long} and \tname{d_fuzz_long}), and so do \tname{t_cell_shortcuts_long},
-\tname{t_shared_end_long} and the long parts of the 3D tests. Some times, each run beside other tests:
-\tname{t_polyline_long} \num{1178}~s and \tname{t_shared_end_long} 603~s on an AMD EPYC 4124P;
-\tname{d_simplify_long} 458~s and a part of \tname{p_sweep_long} 240~s on an Intel Xeon W-2255;
-\tname{t_exact_kernel_long_X10} \num{3914}~s on an Intel Xeon E5-2690~v2 (\num{9517644} checks; \num{1466}~s alone on
-one core of an Intel Core i9-14900T); a part of \tname{d_fuzz_long} \num{1010} to \num{1901}~s. The F8 gate
-(400 parts, \num{200000} cases) is not part of these runs; its evidence is the default suite,
-\tname{t_cell_shortcuts}, which compares every arrangement with the shortcuts on and off, and the guarantee report. A long test has a timeout of 2 to 48 hours.
+Of the 582 long tests, 182 ran on this version, each on one platform (\tname{t_ramp3_long} on two) and without the
+sample drawings, so the checks of the drawings skip. All 182 pass:
+\begin{itemize}
+  \item Linux x86-64 glibc, GCC~15.3: \tname{t_noding_long} with the catalogue, the pencils and the large cases,
+    \tname{t_clear_decisions_long}, \tname{p_boolean_long}, and three parts each of \tname{p_offset_long} and
+    \tname{p_openoffset_long}.
+  \item Linux x86-64 glibc, GCC~11.4: \tname{t_exact_kernel_long}, \tname{t_construct_long}, \tname{t_moves_long},
+    \tname{t_localcut_long}, \tname{t_offset_long}, \tname{d_offset_long}, \tname{t_layered_long},
+    \tname{t_sweep3_long}, \tname{t_ramp3_long} and \tname{r_release3_long}.
+  \item Alpine Linux x86-64 musl, GCC~13.2: \tname{t_cells_long}, \tname{t_cell_shortcuts_long},
+    \tname{t_shared_end_long}, \tname{p_sweep_long}, \tname{d_sweep_long}, \tname{t_polyline_long},
+    \tname{d_simplify_long}, \tname{d_open_long}, and the other part each of \tname{p_offset_long} and
+    \tname{p_openoffset_long}.
+  \item macOS ARM64, Apple Clang~21 (a long double of 53 bits): \tname{d_fuzz_long} (the fuzz run of one million
+    cases), \tname{t_boolean_long} with its parts for tangent circles, \tname{t_label_long}, \tname{t_geometry3_long}, \tname{t_path3_long},
+    \tname{t_ramp3_long} and \tname{config_subdirectory}.
+\end{itemize}
+The other 400, the parts of \tname{t_noding_long_f8} (\num{200000} cases), did not run on this version. Their
+evidence is the default suite with \tname{t_cell_shortcuts}, which compares every arrangement with the shortcuts
+on and off, and the guarantee report.
+
+Some times, each run beside other tests: the longest is a part of \tname{t_moves_long}, \num{9010}~s on an Intel Xeon
+E5-2690~v2; the longest pencil takes \num{8828}~s on an Intel Xeon W-2255; \tname{t_exact_kernel_long_X10} takes
+\num{3319}~s on the E5-2690~v2; a part of \tname{t_shared_end_long} 172 to 177~s on an AMD EPYC 4124P. A long test has a
+timeout of 2 to 48 hours.
 
 \section{Independent Checks}\label{sec:ch11-independent}
 

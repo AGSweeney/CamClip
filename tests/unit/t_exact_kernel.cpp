@@ -1406,7 +1406,7 @@ bool oInN(const OSeg& z, const OP& x, bool strict)
     const QS twoRr = rt * (ri(2) * z.R);
     if (!le(rr - (qr(z.r2 + z.R2) + twoRr)))
         return false;
-    if (sg(z.r2 - z.R2) > 0) {
+    if (sg(z.r2 - z.R2) >= 0) {       // r = R: the centre is at distance R, not nearer
         const int s = sg(rr - (qr(z.r2 + z.R2) - twoRr));
         if (strict ? s <= 0 : s < 0)
             return false;
@@ -1992,6 +1992,25 @@ void regressions()
                 ++wrong;
         }
         GUARANTEE("N1.17 X4 of bisectors with large weights wrong", static_cast<double>(wrong), 0.0);
+    }
+    // (h) The centre of an arc is at distance r from it: farther than, at, and nearer than R for
+    // R below, equal to and above r. The kernel and the oracle are both held to it.
+    for (const double scale : {1.0, 0x1p100}) {
+        for (const double bulge : {-1.0, 1.0}) {
+            const XCurve half = XCurve::segment(pt(0.0, 0.0), pt(0.0, -scale), bulge);     // r = scale / 2
+            const XPoint centre = XPoint::at(pt(0.0, -0.5 * scale));
+            for (int k = -2; k <= 2; ++k) {
+                const double eps = std::ldexp(scale, k - 1);
+                const XLen d{1, 0};
+                const int want = k < 0 ? 1 : (k > 0 ? -1 : 0);
+                stages<int>(10, [&] { return xSegmentDistanceCompare(half, centre, d, eps); }, [&](int v) { return v == want; },
+                            [&] { return "N1.17 distance of the centre, " + fmtCurve(half) + ", R = " + hexOf(eps); });
+                OP o;
+                CHECK(oPoint(centre, o));
+                const OSeg z = oseg(half, d, eps);
+                CHECK((!oInN(z, o, false) ? 1 : (oInN(z, o, true) ? -1 : 0)) == want);
+            }
+        }
     }
 }
 

@@ -3,6 +3,60 @@
 All notable changes to CamClip are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.2.0
+
+### Fixed
+
+- `offset` of an offset no longer multiplies tiny segments. Where a convex vertex turns so little that
+  its join is at most `eps / 16` from its chord, the two pieces meet in one point instead. Before,
+  outlines grown many times by a small step could double their segments with every step (a region grown
+  by 0.05 in a pocket passed 4,000 segments, and one offset took 26 s; now at most 1,601, and 35 ms).
+  Test `t_offset` O23.
+
+### Speed
+
+- A difference of two regions keeps the loops of the subject that the clip does not come near out
+  of the arrangement, also inside one top-level piece (`src/boolean/localcut.h`, test
+  `t_localcut`). `cutStock` of 100 separate slots in one slab takes 34 ms instead of 12.8 s, of 300
+  slots 0.16 s instead of 104 s.
+- A difference of two regions also keeps the segments of a loop that the clip cuts out of the
+  arrangement where the clip does not come near them (`src/boolean/windowcut.h`, test `t_localcut`
+  L4). A cut beside 79 edges of a stock of 1,964 takes 0.68 ms instead of 5.8 ms; 1,235 moves
+  subtracted one by one from a growing outline take 0.61 s instead of 3.2 s. Points that the cut
+  makes can differ in their last bits from those of the arrangement of the whole outline.
+- The distance check of `offset` prepares each source segment once, and the check of every output loop
+  (no two segments meet but at a shared end) answers for segments that are clearly apart, or share both
+  ends, without exact arithmetic. The results are the same bit for bit. Offsets of outlines of about 50 segments take
+  17 % less time, intersections of such outlines 6 % (tests `t_offset` O24, `t_shared_end` E4).
+- `sweep` takes the sides that two of its patches share out of the arrangement. A lathe insert of 8
+  segments along a 90 degree arc takes 0.63 ms instead of 4.2 ms, along a line 0.13 ms instead of
+  0.30 ms; its polygon of 60 segments 4.1 ms instead of 13.3 ms and 0.20 ms instead of 0.72 ms.
+- A line and an arc that share an end are found to meet only there by the angle between them and the sweep
+  of the arc, for corners of any angle, without exact arithmetic. A difference from a stock of 1,964
+  short lines and arcs takes 6.4 ms instead of 36 ms; offsets of 18,688 lines take 4 to 10 % less time.
+- The exact kernel decides nearly coincident arcs and lines from distances and intervals near the points of
+  each decision, and keeps those points for the next passes; exact arithmetic remains for the cases
+  too close to tell. The results are the same bit for bit. A pocket ladder of 14 rings takes 7.3 ms instead
+  of 26.5 ms, `poolOffsets` of 8 parts 3.3 ms instead of 8.8 ms, `sweep` along an arc a third to half of
+  the time (test `t_clear_decisions`).
+- The search for pairs of edges whose boxes meet tests the boxes of two groups without branches:
+  7 to 9 % less time for a finishing raster with a ball (`ramp3.h`).
+
+### Experimental
+
+- `camclip/experimental/ramp3.h` (not part of the supported API, not included by
+  `camclip/camclip3d.h`): inner and outer slab bounds of the volume swept by ramps, helices with
+  rise and plunges, with flat-end, ball, bull-nose and drill tools; `cutRamp` and
+  `cutPathBounded` subtract only the inner bounds (the stock keeps everything the exact cut
+  would keep), with width, step and volume budgets, the unresolved and uncertain volumes
+  reported, and one transaction per call. `cutPathBounded` sweeps flat-end moves that follow one
+  another, and level moves of the other tools, as one path in each slab, and gives the moves of
+  these tools common slab levels. Line moves of these tools that follow one another at any tip levels,
+  such as the rows of a finishing raster, are bounded by one loop per slab. Arcs and helices about x or y
+  (vertical planes, G18 and G19) are bounded with every tool, and join these chains. The last argument
+  of `cutPathBounded`, `outerBounds`, gives the union of the outer bounds. Checked by `t_ramp3` and the consumer fixtures
+  `r_ramp3` (docs/geometry3d.md section 10); measured by `tools/bench_ramp3.cpp`.
+
 ## 1.1.0
 
 The first public release.

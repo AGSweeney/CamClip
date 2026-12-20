@@ -23,12 +23,7 @@ using namespace camclip;
 #include <thread>
 #include <vector>
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "capture.h"
 #include "check.h"
 #include "gen.h"
 
@@ -224,46 +219,6 @@ std::vector<Listing> parseListings(const std::string& tex)
     return out;
 }
 
-// Runs program with stdout redirected to a temporary file and returns what it printed. No
-// CHECK runs while stdout is redirected, since check.h prints.
-std::string captureStdout(const std::function<int()>& program, int& rc)
-{
-    std::fflush(stdout);
-#ifdef _WIN32
-    const int fd = _dup(_fileno(stdout));
-    std::FILE* t = std::tmpfile();
-    if (fd < 0 || t == nullptr) {
-        rc = -1;
-        return std::string();
-    }
-    _dup2(_fileno(t), _fileno(stdout));
-    rc = program();
-    std::fflush(stdout);
-    _dup2(fd, _fileno(stdout));
-    _close(fd);
-#else
-    const int fd = dup(fileno(stdout));
-    std::FILE* t = std::tmpfile();
-    if (fd < 0 || t == nullptr) {
-        rc = -1;
-        return std::string();
-    }
-    dup2(fileno(t), fileno(stdout));
-    rc = program();
-    std::fflush(stdout);
-    dup2(fd, fileno(stdout));
-    close(fd);
-#endif
-    std::rewind(t);
-    std::string text;
-    char buf[4096];
-    std::size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, t)) > 0)
-        text.append(buf, n);
-    std::fclose(t);
-    return text;
-}
-
 void checkChapter(const std::string& texFile, const std::string& selfFile,
                   const std::map<std::string, std::function<int()>>& programs, std::size_t wantPrograms,
                   std::size_t wantHeaders, std::size_t wantOutputs)
@@ -297,7 +252,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
             if (p == programs.end())
                 break;
             int rc = 0;
-            const std::string printed = captureStdout(p->second, rc);
+            const std::string printed = test::captureStdout(p->second, rc);
             CHECK_MSG(rc == 0, "program " + li.id + " returned " + std::to_string(rc));
             const std::vector<std::string> got = normalisedLines(printed);
             CHECK_MSG(got == li.lines, "output at " + where + " differs from what " + li.id + " prints:\n" + printed);

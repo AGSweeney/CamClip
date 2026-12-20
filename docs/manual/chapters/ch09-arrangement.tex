@@ -1592,7 +1592,11 @@ on what is written, exactly. The steps are these:
   \code{keptSlivers}. This is the only place where anything small is removed.
 \item \textbf{I1 of the output, exactly}. Every pair of output segments whose boxes meet is tested with the
   kernel in the stored doubles: X1 gives the common points of the two curves, X4 tells whether each lies on the
-  segments, and X5 whether it is a common stored end. Two segments on one curve must not share a stretch. A pair that
+  segments, and X5 whether it is a common stored end. Two segments on one curve must not share a stretch. Most pairs
+  need no exact arithmetic. Two segments are apart if their circles do not meet, or if a line across the gap between
+  their nearest ends separates them, each by a margin of $2^{-44}$ of the sizes in the computation. Two segments with
+  the same two ends are one segment if their bulges are equal, and meet only at those ends if not. \tname{t_shared_end}
+  E4 compares these answers with the exact test. A pair that
   fails and has a common stored end $\vecn{v}$ is repaired at $\vecn{v}$: an arc whose reference is an arc is written
   as the chord from $\vecn{v}$ to the point of its curve at $1/2, 1/4, \ldots$ of its sweep, the first chord that lies
   in $N(S, 3/2)$ exactly and is longer than $\tol/2$, followed by the rest of the arc. The loops are checked again, at
@@ -1784,7 +1788,7 @@ L10 & The driver on the catalogue: each channel of closed loops through \code{ma
 \tname{d_region} & \code{makeRegion} against Clipper2 under the four fill rules, by bracketing: membership (DR1),
   area (DR2), status \code{Ok} at attempt 0 (DR3), the tree against \code{PolyTreeD} (DR4). \\
 \tname{t_region_cost} & R1 and R2: \code{node} and \code{makeRegion} on \textit{bird1} under 30~ms and 100~ms
-  (measured 20.6 and 39.7~ms on an Intel Core i9-14900T). R3 and R4: the filter frame and the fast paths change no arrangement. \\
+  (measured 36.1 and 59.2~ms on an Intel Xeon W-2255, where R1 is over its budget). R3 and R4: the filter frame and the fast paths change no arrangement. \\
 \bottomrule
 \end{tabularx}
 \src{the headers of \file{tests/unit/t\_label.cpp}, \file{tests/property/p\_region.cpp},

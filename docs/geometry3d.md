@@ -36,16 +36,16 @@ inner bound, never presented as an analytical solid).
 
 - The planar API (`camclip/camclip.h` and the headers it includes) is independent of the 3D
   geometry: no planar type has a 3D member, and `Status` and `Report` are those of the planar
-  API, with their values and fields. The version is 1.1.0: `versionMajor` 1, `versionMinor`
-  1, `versionPatch` 0, `versionPreRelease` empty, `versionString()` "1.1.0" (`t_headers`),
-  CMake `project(CamClip VERSION 1.1.0)` and the package version file made from it.
+  API, with their values and fields. The version is 1.2.0: `versionMajor` 1, `versionMinor`
+  2, `versionPatch` 0, `versionPreRelease` empty, `versionString()` "1.2.0" (`t_headers`),
+  CMake `project(CamClip VERSION 1.2.0)` and the package version file made from it.
 - `camclip/camclip.h` does **not** include the 3D headers. A program that uses only the planar
   API sees none of the 3D names and calls none of the 3D code. A program that wants the
   3D geometry includes `camclip/camclip3d.h` (or one of the four headers).
 - The 3D names live in namespace `camclip` and end in `3` (`Point3`, `Status3`, `Result3`) or are
   words of their own (`LayeredSolid`); none of them shadows a planar name.
 - The CMake package keeps `SameMajorVersion` compatibility, so `find_package(CamClip 1.0)`
-  finds the 1.1.0 package. The install consumer check (`config_install`) builds a planar
+  finds the 1.2.0 package. The install consumer check (`config_install`) builds a planar
   consumer that includes only `camclip/camclip.h` and a second one that includes
   `camclip/camclip3d.h`, makes, projects and lifts through a frame, splits a helix at a level
   and joins the pieces back, subtracts a pocket from a prism and checks its volume, and cuts a
@@ -96,9 +96,8 @@ which a numbered check measures on each platform.
   region inside the planar domain.
 - **Cost.** A query or a Boolean of solids costs one planar operation per interval where both
   operands have material; `materialAbove` grows with the distinct regions above the level
-  (grouped unions, section 2.4); `cutStock` subtracts each move's prism from the whole region of
-  every slab it meets, so a batch of many separate features in one slab grows faster than the
-  number of moves (section 5.6). The byte caps of `Limits3` do not include memory a planar
+  (grouped unions, section 2.4); a cut costs each slab it meets one planar subtraction, in which
+  the contours of the stock that the cut does not come near take no part (section 5.6). The byte caps of `Limits3` do not include memory a planar
   operation allocates inside itself.
 - **Not in the library.** Tool selection, feeds, strategies, machine limits, collision checks
   of non-cutting parts and holders, and the reading of programs belong to the application
@@ -1055,10 +1054,10 @@ closed form against its stated bound (section 4.7 and V17).
 
 | Family | Size | Time | Peak | Slabs | Planar reports | Error (bound) |
 |---|---|---|---|---|---|---|
-| segments: `cutStock` of `n` separate slots in one batch | 10 | 18 ms | 5.3 MB | 2 | 21 | 0 (3.5e-3 mm³) |
-| | 30 | 0.37 s | 5.9 MB | 2 | 61 | 0 (0.059) |
-| | 100 | 12.8 s | 7.6 MB | 2 | 201 | 0 (1.28) |
-| | 300 | 104 s | 12.1 MB | 2 | 601 | 0 (45.7) |
+| segments: `cutStock` of `n` separate slots in one batch | 10 | 3.0 ms | 5.0 MB | 2 | 21 | 0 (3.5e-3 mm³) |
+| | 30 | 8.0 ms | 5.1 MB | 2 | 61 | 0 (0.059) |
+| | 100 | 34 ms | 5.5 MB | 2 | 201 | 0 (1.28) |
+| | 300 | 0.16 s | 6.0 MB | 2 | 601 | 0 (45.7) |
 | turns: a helix of `k` turns (length, a split at a level, 2k contacts with a plane through the axis) and `removal()` of a full circle of `k` turns | 1 | 2.0 ms | 12.2 MB | – | 2 | length 0 (4e-15 relative) |
 | | 100 | 2.0 ms | 12.2 MB | – | 2 | 1.5e-16 |
 | | 1,000 | 2.2 ms | 12.3 MB | – | 2 | 1.2e-16 |
@@ -1078,8 +1077,9 @@ Readings: the length of a helix and its contacts cost little more with `10^4` tu
 one (the contacts are counted exactly per turn); a removal of a whole-turn arc is that of one
 turn. A slab costs one planar operation per cut it meets, so a cut through 4,000 levels takes
 0.48 s, and a staircase of `n` levels made by `n` cuts `n²/2` planar operations. A batch of `n`
-separate features in one slab grows about as `n^2.6` (12.8 s at 100 slots, 104 s at 300): each
-subtraction works on the whole region of the slab, whose contours grow with every feature cut.
+separate features in one slab costs little more than `n` single cuts (34 ms at 100 slots, 0.16 s
+at 300): the contours that a cut does not come near stay out of the arrangement (section 7.1 of
+`docs/DESIGN.md`) and are copied, so only that copy grows with the features cut before.
 Repeated cuts of one slot cost linearly and leave the solid of one cut.
 
 ### 5.7 The measured guarantee table
@@ -1177,52 +1177,49 @@ The bounds of V6 to V14 are derived in their rows (section 5.2); the constants c
 
 The default suite is `ctest -E "t_noding_long_f8|bench_offset"` on a Release build (`-O2`;
 `-Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off -Werror` on GCC and Clang, `/W4 /WX`
-on MSVC). With the Clipper2 oracle (the differential tests `d_*`) it has 85 tests (the sample
-drawings add checks inside tests, not tests); a clean clone, without Clipper2, has 72. Six of them,
+on MSVC). With the Clipper2 oracle (the differential tests `d_*`) it has 91 tests (the sample
+drawings add checks inside tests, not tests); a clean clone, without Clipper2, has 78. Six of them,
 `t_manual3d_overview` to `t_manual3d_guarantees`, compile and run the listings of Part IV of the
-manual and compare their printed output with the manual. With Clipper2, CTest discovers 645 tests
-(`ctest -N`, `ctest --show-only=json-v1`); outside their configuration these are disabled: 555
-with label `long` (configuration Long), 3 with label `bench` (configuration Bench) and
+manual and compare their printed output with the manual. With Clipper2, CTest discovers 679 tests
+(`ctest -N`, `ctest --show-only=json-v1`); outside their configuration these are disabled: 582
+with label `long` (configuration Long), 4 with label `bench` (configuration Bench) and
 `d_open_replay` (configuration Replay). No test has a skip property. `t_noding_long_f8` and
 the benchmarks are excluded from every run below.
 
 | Platform | Default suite | Long parts of the 3D tests | Other runs |
 |---|---|---|---|
-| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 85 of 85 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,579 lines from 65 tests, 0 violated) | `t_path3` 8/8, `t_layered` 4/4, `t_sweep3` 4/4, `r_release3` 4/4 | Debug: the four 3D unit tests, `r_release3`, `t_headers`, `t_bench3d` and both 3D examples, 9 of 9; `d_open_replay` (configuration Replay) passes |
-| Windows x86-64, MSVC 2022 (17.14, `/W4 /WX`) | 85 of 85 (Clipper2) | – | – |
-| Linux x86-64, glibc, GCC 15.3 | 85 of 85 | `t_geometry3` 8/8, `t_path3` 8/8, `t_layered` 4/4, `t_sweep3` 4/4, within a share of the Long suite that passes 128 of 128 | sanitizers (below) |
-| Linux x86-64, glibc, GCC 11.4 | 85 of 85 | `t_geometry3` 8/8, `t_path3` 8/8, `t_layered` 4/4, `t_sweep3` 4/4, within a share of the Long suite that passes 92 of 92 (`config_subdirectory` among them) | – |
-| Alpine Linux x86-64, musl, GCC 13.2 | 85 of 85 | the four 3D unit tests, 24 of 24; a share of the Long suite with the long parts of `r_release3`, 13 of 13 | – |
-| Linux ARM64, glibc, GCC 13.3 | 85 of 85 | `t_geometry3` 8/8; `t_path3` 8/8 (the sections of section 5.2); `t_layered` and `t_sweep3` 8/8; `r_release3` 4/4 | – |
-| macOS ARM64 (long double = double), Apple Clang 21 | 85 of 85 (Clipper2) | the four 3D unit tests, 24 of 24; `r_release3` 4/4 with `example_stock3d` | sanitizers (below) |
+| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 91 of 91 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,600 lines from 68 tests, 0 violated) | – | Debug: the four 3D unit tests, `r_release3`, `t_headers`, `t_bench3d` and both 3D examples, 9 of 9; `d_open_replay` (configuration Replay) passes |
+| Windows x86-64, MSVC 2022 (17.14, `/W4 /WX`) | 91 of 91 (Clipper2) | – | – |
+| Linux x86-64, glibc, GCC 15.3 | 91 of 91 | – | sanitizers (below) |
+| Linux x86-64, glibc, GCC 11.4 | 91 of 91 | `t_layered` 4/4, `t_sweep3` 4/4, `t_ramp3` 6/6, `r_release3` 4/4 | – |
+| Alpine Linux x86-64, musl, GCC 13.2 | 91 of 91 | – | – |
+| Linux ARM64, glibc, GCC 13.3 | 91 of 91 | – | – |
+| macOS ARM64 (long double = double), Apple Clang 21 | 91 of 91 (Clipper2) | `t_geometry3` 8/8, `t_path3` 8/8, `t_ramp3` 6/6 | sanitizers (below) |
 
-On an Intel Core i9-14900T (Windows 11, MinGW-w64 GCC 13.1, Release) the default suite (85 tests)
-takes 350 s at `-j8`; a clean clone (72 tests, listing tests
-included) passes 72 of 72 in 568 s at `-j4`.
+On an Intel Core i9-14900T (Windows 11, MinGW-w64 GCC 13.1, Release) the default suite (91 tests)
+takes 601 s at `-j8` beside other work.
 
-- **Long suite.** The planar Long suite runs in three shares, split by anchored exclusion lists
-  built from `ctest -N -C Long`, on the three Linux x86-64 platforms, on library sources
-  identical to this release apart from the version string. It does not run on macOS ARM64 or
-  Linux ARM64.
+- **Long suite.** 182 of the 582 long tests ran for this release and pass, each on one of the three
+  Linux x86-64 platforms or on macOS ARM64 (section 12.5 of the manual lists them); `t_ramp3` ran on two.
+  The table gives the long parts of the 3D tests.
 - **Skips inside tests**, on every platform: the timing gates (`CAMCLIP_TIMING_GATES` off), the
   B3.12 probe (not decided), and the platform-specific checks of `t_threads` (T5 runs on Windows
   only; T4 needs an x87 unit and is skipped on ARM64). Every platform reports the intended skip
   and the intended violated lines of `t_check`, the self-test of the test harness; no other
   guarantee line is violated.
 - **Sanitizers.** AddressSanitizer and UndefinedBehaviorSanitizer
-  (`-fsanitize=address,undefined -fno-sanitize-recover=all`) over the four 3D unit tests,
-  `r_release3`, the examples, `t_headers`, `t_bench3d` and the main planar unit tests. Apple
-  Clang 21 on macOS ARM64: 20 tests with no report in CamClip code; `t_threads` stops on an
-  alignment report inside libc++'s `<regex>` (the test's own scan of the sources,
-  `basic_regex::__parse`) and passes with `-fno-sanitize=alignment`. GCC 15.3 on Linux x86-64
-  (leak detection on): 20 of 21 tests pass with no report, and `r_release3` and
-  `example_stock3d` with the replay of section 5.5 pass with no report; `t_domain` checks that
-  an output no memory holds (`splitArcs` with about `6e15` vertices) fails with `bad_alloc`,
-  which AddressSanitizer reports as an error before any exception, so `t_domain` runs under
-  UndefinedBehaviorSanitizer alone and passes.
+  (`-fsanitize=address,undefined -fno-sanitize-recover=all`) over 33 tests: the 3D unit tests with
+  `t_ramp3`, `r_release3`, `r_ramp3`, the examples, `t_headers`, `t_bench3d` and the main planar unit
+  tests. Apple Clang 21 on macOS ARM64 and GCC 15.3 on Linux x86-64 (leak detection on) give no report in
+  CamClip code. Two tests need other flags. `t_domain` checks that an output no memory holds (`splitArcs`
+  with about `6e15` vertices) fails with `bad_alloc`, which AddressSanitizer reports as an error before
+  any exception, so it runs under UndefinedBehaviorSanitizer alone and passes. On macOS `t_threads`
+  stops on an alignment report inside libc++'s `<regex>` (the test's own scan of the sources,
+  `basic_regex::__parse`) and passes with `-fno-sanitize=alignment`. `t_cells` takes longer under the
+  sanitizers on Linux than its timeout of 900 s and runs there without one.
 - **Compilers**: GCC 11.4, 13.1, 13.2, 13.3 and 15.3, Apple Clang 21 and MSVC 2022 (17.14).
-- **Not run**: the long parts under sanitizers; MSVC sanitizers; the planar Long suite on macOS
-  ARM64 and Linux ARM64. No random case has failed, so no failing case is minimised.
+- **Not run**: the long parts under sanitizers; MSVC sanitizers; the long tests on
+  Linux ARM64 and Windows. No random case has failed, so no failing case is minimised.
 
 ## 9. Test coverage
 
@@ -1272,3 +1269,225 @@ included) passes 72 of 72 in 568 s at `-j4`.
   consumer with `find_package(CamClip 1.0)`, a 3D consumer) and `config_subdirectory_config`
   in the default suite, `config_subdirectory` in the Long suite, `config_noclipper` and
   `config_long_label`.
+
+## 10. Experimental: sloped and curved cuts
+
+`camclip/experimental/ramp3.h` bounds the cuts that `cutStock` refuses: ramps and helices with
+rise (any tip level change along a line or an arc about the local z axis), arcs and helices about the
+local x or y axis, and tools with a
+curved end. It is **not part of the supported API**: `camclip/camclip3d.h` does not include it,
+its names and results may change, and none of the guarantees V1 to V28 covers it. Its checks
+are listed below; they are measured, not derived.
+
+### 10.1 What it computes
+
+The swept volume of such a cut has sloped or curved faces, which a layered solid cannot hold
+with finitely many slabs. The layer therefore bounds it slab by slab:
+
+- **inner**: points the tool removes at every level of the slab, removed for certain;
+- **outer**: points the tool reaches at some level of the slab; nothing outside is removed.
+
+`cutRamp` (one move) and `cutPathBounded` (the cutting moves of a path, as one transaction)
+subtract only the inner bounds. The stock they leave holds every point the exact cut would leave,
+plus a staircase along the sloped and curved faces. On any failure the stock is unchanged bit
+for bit. `rampBounds` returns the bounds without cutting, and the last argument of
+`cutPathBounded`, `outerBounds`, receives the union of the outer bounds of the path, for showing
+the material that may or may not remain.
+
+**Tools.** `Tool3` is a vertical tool along +z of the stock's frame whose tip is the lowest
+point on its axis. At height `u` above the tip (`0 <= u < length`) it cuts the disc of radius
+`rho(u)`:
+
+| Profile | `rho(u)` | Curved height `hc` |
+|---|---|---|
+| `FlatEnd` | `r` | 0 |
+| `BallEnd` | `sqrt(u (2r - u))` below `r`, then `r` | `r` |
+| `BullNose` (corner `c`, `0 < c <= r`) | `r - c + sqrt(u (2c - u))` below `c`, then `r` | `c` |
+| `Drill` (point angle `a`, `0 < a < pi`) | `u tan(a / 2)` below `hc`, then `r` | `r / tan(a / 2)` |
+
+`hc` must be below the cutting length. `rho` is nondecreasing and concave in `u`.
+
+**Slabs and budgets.** Slabs crossed by the floor of the cut, by the curved part of the tool, or
+by the top of the cutting length are made thin. Three budgets set them:
+
+- a width budget `W`: the unresolved band, measured along and across the path, is at most `W`;
+- a step budget: the thickest slab (the height of one step of the staircase);
+- a volume budget: the width or step is halved until the unresolved volume is within it.
+
+Other levels are one slab. The cutter at tip level `z` cuts up to `z + length` rounded up to a
+double, as in `cutStock`, so the two layers give a level move with a flat end the same levels. A
+plunge needs fine slabs only over the tool's curved height. A level
+move with a flat end is one slab. The slab count is known before any planar work, and a count
+above `Limits3::slabs` (or `2^20`) is refused with `ResourceLimit`.
+
+**Construction.** For a line move the cutter's centres are collinear and the radius at a slab
+level is concave in the tip level. So:
+
+- the convex hull of the discs at a grid of tip levels lies inside the exact section;
+- the hull of discs carrying each grid interval's largest radius holds the exact section.
+
+The hulls are built directly, with no planar sweep. A rising arc or helix with a curved tool is
+handled in two parts:
+
+- the tips that cut at the full radius: one planar sweep of a disc;
+- the tips in the tool's curved band: hulls along chords of the helix, with the arcs of each hull
+  replaced by straight edges.
+
+A chord of angle `D` lies within `R (D^2 / 8 + D^3 / 48)` of the helix at every tip level, and
+the discs shrink (inner) or grow (outer) by that much. The edges are inscribed for an inner
+bound and circumscribed for an outer one. Other arcs and helices take one planar sweep per run
+of tip levels of equal (quantised) radius; a piece of a full turn or more is the annulus about
+the axis. The radius quantum is the finest that the width and the step budget ask for. The pieces of one slab are united in one `makeRegion`.
+
+`cutPathBounded` bounds cutting moves that follow one another together when there is no volume
+budget: any moves of a flat end, and level moves at one tip level of a curved tool (in each slab
+these have one inner and one outer radius). The slabs of such a run are cut at the levels of all its moves. In
+each slab the tips of a move that matter are one piece of it, and pieces that join end to start
+are swept as one path, by one planar sweep in place of one per move and their unions. (A ramp, the
+level arc it leads into and the ramp out of it are pieces of one ring; a union of two such pieces
+compares circles that are equal to within rounding, the slowest case of the planar kernel.) Ends
+within `eps / 16` count as joined. A run has at most 16 moves, and a move joins only when the
+extra slabs cost less than the unions saved.
+
+Line moves of a curved tool that follow one another at any tip levels (short moves over a curved
+surface, for example) are bounded as a chain of at most 256 moves, up to the next four level moves at one tip level (a run
+as above). In a slab the chain is a row of
+discs along the path, each with its own radius, and the bound is the union of the hulls of
+neighbouring discs. That union is one loop under the non-zero rule: down one side of the chain and
+up the other along the common tangents, with an arc of the shared disc at each join. As a cycle the loop is the
+sum of the hulls less the shared discs, and a point of a shared disc lies in both of its hulls: so
+the winding number is at least 1 in the union and 0 outside.
+
+- Inner: discs at tip levels at most `hc / 32` apart, with the radius at the bottom of the slab. This
+  radius is concave along a move, so the hulls lie inside the section.
+- Outer: each disc has the larger radius, at the top of the slab, of the lowest tips of the two
+  intervals that it ends.
+- The loop has straight edges only: chords (inner) or tangents (outer) in place of arcs. With every radius
+  `t` smaller (inner) or larger (outer), discs that lie within `t` of the hull of their neighbours are
+  left out. `t` is the least of `r / 2048`, 1/64 of the step and 1/1024 of the width
+  budget; the reported width holds `4 t` for it.
+
+An arc or helix about `x` or `y` (a move in a vertical plane) is bounded, with any tool, by the chain of
+its chords. The chords have equal turns `d`, so at equal parameters the curve and its chord are at
+most `R d^2 / 8` apart (`R` the radius of the arc). With `e` at least this, the disc of a tip `p` of
+the curve holds the disc at the matching chord point with its radius smaller by `e` and its tip level
+taken `e` higher, and lies in the one with both changed the other way. So the bounds of the chords with
+these margins are bounds of the curve.
+
+- `e` and the `t` of a chain with such arcs are `r / 512`, at most 1/16 of the step. Under a width budget `W` they are
+  the `t` of line moves, and `e` is also at most about `W^2 / (64 max(r, R))`, as the tip level counts
+  for a width of about `2 sqrt(R e)` where the curve is level.
+- All chords have the slab levels of the whole arc: those of one sloped move from its lowest to its highest
+  point.
+- The arcs of a curved tool join the chain of the line moves and arcs around them. An arc of a flat end is bounded alone.
+
+Other moves are bounded one by one.
+
+With a curved tool the moves of a path share their slab levels: equal steps from the lowest tip in
+the stock (or the floor of the stock) to the top of the stock, and halves of these steps for a move
+that needs thinner slabs. A union of sloped moves then has about as many slabs as one of them, not
+the levels of every move. The floor of a level move or plunge and the top of every move are levels
+as well. The lowest tip of a sloped move is none: the slab around it has no inner bound from that
+tip, at most one step of height.
+
+The bounds of neighbouring runs are united in pairs, then the pairs, and so on, so each bound
+passes through about `log2(n)` unions for `n` runs. Slabs above or below the stock are not made.
+
+**Margins.** The inner discs shrink by `delta = 16 eps` and the outer ones grow by it. `eps` is
+the length tolerance of the XY box of the move grown by `2r`; `cutPathBounded` uses one `eps` for
+the whole call, that of the box of the stock and of every cutting move so grown. Tip levels at a cut piece are
+narrowed (inner) or widened (outer) by `2 eps`; a plunge needs no level margin.
+
+**Report** (`RampReport3`):
+
+- the slab count;
+- the bound on the unresolved width;
+- the thickest band slab;
+- the unresolved volume: the sum of (outer area minus inner area) times thickness;
+- the margins used;
+- `uncertainVolume`: the stock the cut keeps that the outer bounds still cover, that is,
+  `volume(stock - inner) - volume(stock - outer)`, with the bounds of every cutting move of a
+  path united first.
+
+### 10.2 Checks
+
+`tests/unit/t_ramp3.cpp` has a default part and six long parts (count 40, seeds 20261818 + 100
+`i`). Its oracles are independent of the library: an exact one for a flat end along a line
+(an interval of parameters per condition) and a sampled one otherwise. A sample is a real cutter
+position, so it proves a removal; a point counts as kept only when no sample comes within the
+sampling step of covering it.
+
+- **R1, containment.** Every point the cut removes is removed by the exact cut. This includes
+  points just inside every inner bound, at the bottom of its slab and just below its top. Without
+  the inner rule's level limit, the test fails 1,696 of these points.
+- **R2, completeness.** Every point the exact cut removes lies in the outer bound of its slab,
+  and a point the cut keeps lies outside the inner bound.
+- **R3, refinement.** The width stays within the budget, and halving the budget about halves the
+  unresolved volume.
+- **R4, symmetry and special moves.** A move and its reverse give the same stock bit for bit. A
+  level flat move and a flat plunge are each one slab.
+- **R5, budgets.** A budget that needs more slabs than the cap is refused with the stock
+  unchanged; a width or step the margins cannot meet is refused.
+- **R6, refusals.**
+- **R7, closed forms.** Ball, bull-nose and drill plunges and a ball-end slot satisfy
+  removed ≤ exact ≤ removed + unresolved, with the missing volume shrinking with the step.
+- **R8, volume budget.**
+- **R9, paths.** A path is one transaction.
+- **R12, moves that follow one another.** Random chains of 3 to 10 moves and passes of ramp, level
+  arc and ramp on rings of one centre, with a flat end; random chains, and chains of level moves and
+  plunges, with a ball, bull nose or drill. The path removes only points that some move removes, and
+  every point that the exact cut removes lies in its outer bounds. Its removed and uncertain volumes
+  together hold the volume removed with a step four times finer. With a flat end it removes all that
+  the same moves remove one call at a time. With a curved tool it removes all that slabs of the step
+  must reach: what a flat end removes that lies inside the tool, one step above its place.
+- **R13, chains.** Short line moves over a wavy surface (rows, spirals, walks with sharp turns and moves
+  back along the last one) with a ball, bull nose or drill. Every corner and every middle of an edge of
+  the inner bound lies in the exact section at the bottom of its slab (the distance to the cutter is
+  convex along a line move, so its minimum is found by a search). Points of the cutter's rim at
+  positions on the path, mostly just below the top of a slab, lie in the outer bound. For a short chain
+  the whole rim is checked against both bounds: the inner one reaches it within 2 % of the radius.
+- **R14, arcs about x or y.** Random arcs and helices about `x` or `y` (whole turns included) with every
+  tool, and rows of arcs and lines over domes and through dishes in one call, against the exact curve.
+  Every corner and middle of an edge of the inner bound lies in the exact section at both ends of its
+  slab. The outer bound holds the cutter's rim at the top of each slab, and the inner one reaches the rim at the
+  bottom within 3 % of the radius. For one arc the slabs also cover the whole height of the cut, and every corner of the
+  outer bound is within the reported width of the inner one (but in slabs where a part of the arc begins or ends). Flat ends
+  over the top of wide domes have a slab level between the top chord and the curve.
+- **R10, tool conventions.** Each profile is checked against independent references:
+  - the standard drill point lengths (0.300 D at 118 degrees, 0.207 D at 135, 0.5 D at 90);
+  - the sphere of a ball and the torus of a bull nose;
+  - the tip at the bottom;
+  - the mapping from `Cutter3`.
+- **R11, levels.** At 2,000 tip levels (400 in the default part), whose tops round up, down or not at all, a flat end's
+  level line, level arc and plunge are one slab with the levels of `cutStock` and the full radius
+  (less `delta`) in the inner bound. Above its curved band a plunging drill, ball or bull nose has
+  the full radius at every step budget. At 200 levels (80) the reported width and step of a ramp are
+  within their budgets.
+
+`tests/replay/r_ramp3.cpp` holds the consumer fixtures:
+
+- helical bores with a flat end (helix radius below and above the tool's) and with a bull nose;
+- a zig-zag ramp entry into a slot with a bull nose;
+- a ball-end slot entered by a ramp.
+
+Each fixture's exact removal has a closed form. Each satisfies removed ≤ exact ≤ removed +
+uncertain, and the uncertain volume halves with the step. `cutStock` refuses every fixture with
+the stock unchanged.
+
+`tools/bench_ramp3.cpp` measures `rampBounds` over decreasing steps for a ramp and a helix with
+each profile, and a drill plunge, and `cutPathBounded` for three passes of ramp, level arc and
+ramp on neighbouring rings (flat end) and for a level zigzag (bull nose) a raster of short lines over a wavy surface (ball) and rows of arcs in vertical planes (ball). Each row gives the time, peak memory, slab count, unresolved
+volume and width. It fails only on a failed call or an unresolved volume that does not about
+halve with the step. The default suite runs it as `t_bench_ramp3` (`--quick`); the table runs in
+the Bench configuration (`ctest -C Bench -R "^bench_ramp3$" -V`).
+
+### 10.3 Promotion gate
+
+The layer becomes supported only when three conditions hold:
+
+1. its containment argument (the margins of section 10.1 against V6, V8, V21.5 and the planar
+   bounds of `sweep()` and `makeRegion()`) is written as a derivation;
+2. its checks pass on every platform of section 8;
+3. a consumer's fixtures show that the bounded cut is useful.
+
+Until then a program keeps its own simulation for sloped and curved cuts.

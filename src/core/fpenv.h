@@ -98,8 +98,8 @@ private:
 #endif
 };
 
-// Whether the calling thread's x87 precision control is 64 bits (stage 1 counts its decisions
-// taken without it: xKernelLowPrecision; one read of the control word).
+// Whether the calling thread's x87 precision control is 64 bits (the kernel counts the
+// decisions it comes to without it: xKernelLowPrecision; one read of the control word).
 inline bool extendedPrecisionOn() noexcept
 {
     unsigned short cw = 0;

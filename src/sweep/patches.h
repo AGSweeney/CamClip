@@ -59,6 +59,7 @@ struct SweepStats {
     int  patches = 0;             // pairs (s, g) that gave at least one piece
     int  pieces = 0;              // loops of the patches
     int  parallel = 0;            // line-line pairs skipped as parallel (no area)
+    int  cancelled = 0;           // segments of the loops that cancelled (cancelSharedSides)
     int  loopSegments = 0;        // segments of all loops put into the arrangement
 };
 SweepStats& sweepStats();
@@ -95,6 +96,18 @@ int addPatch(const SweepSeg& s, const SweepSeg& g, const Tag& sTag, const Tag& g
 // of splits strictly between them: vertex points add(arcPointAt(s, t), v).
 void putArc(Path& path, const SweepSeg& s, Point v, double t0, double t1, const Tag& tag,
             const std::vector<double>* splits);
+
+// Takes out of closed loops every segment together with one that is its exact reverse (the same two
+// points and the opposite bulge, bit for bit), and joins the others into closed loops again. The
+// winding number of the loops about every point off their segments stays as it is: it is the sum over the
+// segments of the angle each one turns through about the point, and the two of a pair cancel. A
+// point still has as many segments that end at it as begin there, so the rest are closed walks.
+// Of equal segments the first ones of the call stay (their tags win). Returns the number taken out.
+int cancelSharedSides(Paths& loops);
+
+// For the tests only (per thread): cancelSharedSides in sweep() on (default) or off.
+void setSweepCancelForTest(bool on);
+bool sweepCancelEnabled();
 
 // For the tests only (per thread): the circle shortcut on (default) or off.
 void setSweepShortcutForTest(bool on);

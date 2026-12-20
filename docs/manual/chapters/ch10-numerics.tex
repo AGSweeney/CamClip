@@ -914,6 +914,13 @@ On the offsets of bird1 the filters of stages 0 and 1 cannot decide some predica
 \SI{150}{\micro s} for each. These rules give each such decision by a shortcut or by a better-conditioned form. Each
 answer is the same as the exact answer, and \tname{t_exact_kernel} (G1) checks each family.
 \begin{itemize}
+  \item \textbf{Clear distances and intervals} (X1, X2, X6 and the tests of position, distance, angle and the
+    neighborhood $N(S, R)$). Before its stages, the kernel takes the decision from distances in long double: the distance
+    of two centers against the radii, the place of a point on its piece, a distance against a limit, the order of
+    two directions. Each comes with a bound of its error, and answers only if the sign is clear. The coordinates
+    are taken relative to a point near the decision, so that nearly coincident arcs do not lose their digits. The
+    points are kept for the next decisions of the same operation. \tname{t_clear_decisions} compares every answer with
+    that of the exact stage alone on \num{1500} scenes of nearly coincident arcs, lines and vertices.
   \item \textbf{One point given twice} (X7). Two points of the same description (the same kind, curves, index
     and point) are one point, so their order is 0 with no arithmetic. The filters cannot decide this, because the
     difference of two equal values carries an error bound.

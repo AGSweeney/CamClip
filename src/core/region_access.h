@@ -4,6 +4,7 @@
 // need a region before makeRegion exists include this header.
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "camclip/region.h"
@@ -41,7 +42,11 @@ struct RegionAccess {
 
     // Recomputes bounds, area and depth of every contour from its path and parent and puts
     // the contours into the order of 3.4. Paths are put into their canonical form first.
-    static void finish(Region& region);
+    // known[i], where given, says what of contour i need not be done again: Measured, its area
+    // and exact bounds are those of its path, which has more than two vertices and runs the right
+    // way; AsItIs, the path is in its canonical form besides.
+    enum Known : std::uint8_t { Nothing, Measured, AsItIs };
+    static void finish(Region& region, const std::vector<std::uint8_t>* known = nullptr);
 };
 
 } // namespace camclip

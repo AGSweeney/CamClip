@@ -73,3 +73,26 @@ a rapid flagged as cutting, a cutting plunge followed by a descending helix flag
 `NotConstantLevel` and its index; the batch is one transaction, so the stock is unchanged bit
 for bit, the plunge included), and a move through the stock that is not flagged (it removes
 nothing).
+
+## Experimental: bounded cuts
+
+`stock3d bounded` (the test `example_stock3d_bounded`) cuts two programs that `cutStock`
+refuses, through the experimental layer `camclip/experimental/ramp3.h`, which is not part of the
+supported API (`docs/geometry3d.md` section 10):
+
+- **A helical bore with a flat end.** Three turns of radius 5 run from Z 1 to Z -8 with a cutter
+  of radius 3, then one full circle at Z -8. The exact removal is the band of radii 2 to 8 over
+  the depth, 480 pi.
+- **A zig-zag ramp with a bull nose.** The cutter has radius 3 and corner 1. It ramps along a
+  slot of length 30 down to Z -6, then makes a level pass. Every ramp lies inside the slot, so
+  the exact removal is the slot: the tool's own solid to depth 6, plus the slot's section times
+  30. The section is 2 (17 + pi / 4).
+
+Each program is cut by `cutPathBounded` at the steps 0.2 and 0.1, and three checks follow:
+
+- the removed volume is at most the exact one;
+- the removed volume plus the reported uncertain volume is at least the exact one;
+- `cutStock` refuses the program and leaves the stock unchanged.
+
+The flat bore leaves no uncertain material, because the final circle clears the bands of the
+helix. The bull-nose slot's uncertain volume halves with the step.

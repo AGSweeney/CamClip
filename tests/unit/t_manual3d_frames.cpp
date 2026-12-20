@@ -27,12 +27,7 @@
 #include <utility>
 #include <vector>
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "capture.h"
 #include "check.h"
 #include "gen.h"
 
@@ -414,60 +409,6 @@ std::vector<Listing> parseListings(const std::string& tex)
     return out;
 }
 
-struct Captured {
-    bool ok = false;
-    int rc = -1;
-    std::string text;
-};
-
-// Runs a program with stdout redirected to a temporary file. Nothing may print in between.
-Captured captureStdout(const std::function<int()>& program)
-{
-    Captured c;
-    std::fflush(stdout);
-    // std::tmpfile can fail where its directory is not writable (the root of a Windows drive): a
-    // file in the working directory (the build tree under CTest) is used then, and removed.
-    const char* spare = "t_manual3d_frames.capture";
-    std::FILE* t = std::tmpfile();
-    const bool named = t == nullptr;
-    if (named)
-        t = std::fopen(spare, "w+b");
-    if (!t)
-        return c;
-#ifdef _WIN32
-    const int fd = _dup(_fileno(stdout));
-    if (fd < 0 || _dup2(_fileno(t), _fileno(stdout)) != 0) {
-        std::fclose(t);
-        return c;
-    }
-#else
-    const int fd = dup(fileno(stdout));
-    if (fd < 0 || dup2(fileno(t), fileno(stdout)) < 0) {
-        std::fclose(t);
-        return c;
-    }
-#endif
-    c.rc = program();
-    std::fflush(stdout);
-#ifdef _WIN32
-    _dup2(fd, _fileno(stdout));
-    _close(fd);
-#else
-    dup2(fd, fileno(stdout));
-    close(fd);
-#endif
-    std::rewind(t);
-    char buf[4096];
-    std::size_t n = 0;
-    while ((n = std::fread(buf, 1, sizeof buf, t)) > 0)
-        c.text.append(buf, n);
-    std::fclose(t);
-    if (named)
-        std::remove(spare);
-    c.ok = true;
-    return c;
-}
-
 void checkChapter(const std::string& texFile, const std::string& selfFile,
                   const std::map<std::string, std::function<int()>>& programs, std::size_t wantPrograms,
                   std::size_t wantHeaders, std::size_t wantOutputs)
@@ -503,11 +444,11 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
             if (it == programs.end())
                 continue;
             ++outputsOf[l.id];
-            const Captured c = captureStdout(it->second);
-            CHECK_MSG(c.ok, where + "stdout could not be captured");
-            CHECK_MSG(c.rc == 0, where + "program " + l.id + " returned " + std::to_string(c.rc));
-            const std::vector<std::string> got = normalisedLines(c.text);
-            CHECK_MSG(got == l.lines, where + "the output of " + l.id + " differs from the chapter:\n" + c.text);
+            int rc = -1;
+            const std::string text = test::captureStdout(it->second, rc);
+            CHECK_MSG(rc == 0, where + "program " + l.id + " returned " + std::to_string(rc));
+            const std::vector<std::string> got = normalisedLines(text);
+            CHECK_MSG(got == l.lines, where + "the output of " + l.id + " differs from the chapter:\n" + text);
         }
     }
     for (const auto& p : programs)

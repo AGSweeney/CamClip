@@ -23,7 +23,7 @@ Point edgeJointApprox(const Workspace& ws, std::int32_t e, int end)
 {
     const XPoint X = edgeJoint(ws, e, end);
     const double eps = ws.stats.eps;
-    return pt(xRound(X, 0, eps), xRound(X, 1, eps));
+    return xRoundPoint(X, eps);
 }
 
 int edgePrims(const Workspace& ws, std::int32_t e, XPrim out[3])

@@ -29,12 +29,7 @@
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "capture.h"
 #include "check.h"
 #include "gen.h"
 
@@ -379,46 +374,6 @@ std::vector<Listing> parseListings(const std::string& tex)
     return out;
 }
 
-// Runs program with stdout redirected to a temporary file and returns what it printed. No CHECK
-// may run here: check.h prints.
-std::string captureStdout(const std::function<int()>& program, int& status)
-{
-    std::fflush(stdout);
-#ifdef _WIN32
-    const int fd = _dup(_fileno(stdout));
-    std::FILE* t = std::tmpfile();
-    if (fd < 0 || t == nullptr) {
-        status = -1;
-        return std::string();
-    }
-    _dup2(_fileno(t), _fileno(stdout));
-    status = program();
-    std::fflush(stdout);
-    _dup2(fd, _fileno(stdout));
-    _close(fd);
-#else
-    const int fd = dup(fileno(stdout));
-    std::FILE* t = std::tmpfile();
-    if (fd < 0 || t == nullptr) {
-        status = -1;
-        return std::string();
-    }
-    dup2(fileno(t), fileno(stdout));
-    status = program();
-    std::fflush(stdout);
-    dup2(fd, fileno(stdout));
-    close(fd);
-#endif
-    std::rewind(t);
-    std::string text;
-    char buffer[4096];
-    std::size_t n = 0;
-    while ((n = std::fread(buffer, 1, sizeof buffer, t)) > 0)
-        text.append(buffer, n);
-    std::fclose(t);
-    return text;
-}
-
 void checkChapter(const std::string& texFile, const std::string& selfFile,
                   const std::map<std::string, std::function<int()>>& programs, std::size_t wantPrograms,
                   std::size_t wantHeaders, std::size_t wantOutputs)
@@ -432,7 +387,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
         // The chapter is part of the repository, so this fails; the programs still run.
         for (const auto& program : programs) {
             int status = 0;
-            captureStdout(program.second, status);
+            test::captureStdout(program.second, status);
             CHECK_MSG(status == 0, "program " + program.first + " returned " + std::to_string(status));
         }
         return;
@@ -460,7 +415,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
             if (program == programs.end())
                 break;
             int status = 0;
-            const std::string printed = captureStdout(program->second, status);
+            const std::string printed = test::captureStdout(program->second, status);
             CHECK_MSG(status == 0, "program " + l.id + " returned " + std::to_string(status));
             const std::vector<std::string> got = normalisedLines(printed);
             CHECK_MSG(got == l.lines, "output at " + where + " differs from what " + l.id + " prints:\n" + printed);

@@ -10,12 +10,14 @@
 // Exit status 0 when every volume and section is within its stated bound of the closed form
 // and every refusal is the expected one.
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <vector>
 
 #include "fixtures3.h"
+#include "camclip/experimental/ramp3.h"
 
 using namespace camclip;
 using namespace stock3d;
@@ -191,11 +193,91 @@ void failureHandling()
     check(tr.result.status == Status3::Ok && stock == before, "a move not flagged as cutting removes nothing");
 }
 
+// EXPERIMENTAL (camclip/experimental/ramp3.h): programs that cutStock refuses, cut by their
+// inner bounds. The stock keeps everything the exact cut would keep; the uncertain volume is the
+// stock the outer bounds still cover.
+void boundedRun(const char* name, const Program& p, const camclip::experimental::Tool3& tool, double exact)
+{
+    using namespace camclip::experimental;
+    std::printf("\n%s (%s, radius %g)\n", name,
+                tool.profile == CutterProfile3::FlatEnd ? "flat end" : tool.profile == CutterProfile3::BullNose ? "bull nose" : "ball",
+                tool.radius);
+    Path sq;
+    sq.moveTo(Point{-40, -40});
+    sq.lineTo(Point{40, -40});
+    sq.lineTo(Point{40, 40});
+    sq.lineTo(Point{-40, 40});
+    sq.close();
+    LayeredSolid stock = *extrude(makeRegion(sq), -20, 0).value;
+    const LayeredSolid before = stock;
+    const CutRun refused = runProgram(stock, p);
+    std::printf("  cutStock: %s (%s) at segment %lld, stock unchanged: %s\n", statusText(refused.result.status),
+                reasonText(refused.result.reason), static_cast<long long>(refused.result.segment),
+                stock == before ? "yes" : "no");
+    check(refused.result.status == Status3::Unsupported && stock == before, "cutStock refuses the program");
+    for (double step : {0.2, 0.1}) {
+        LayeredSolid s = before;
+        RampOptions3 ro;
+        ro.step = step;
+        const auto t0 = std::chrono::steady_clock::now();
+        const Result3<RampReport3> r = cutPathBounded(s, refused.replay.path, refused.replay.cutting, tool, ro);
+        const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (!r.hasValue()) {
+            std::printf("  step %g: %s (%s)\n", step, statusText(r.status), reasonText(r.reason));
+            check(false, "the bounded cut is applied");
+            continue;
+        }
+        const double removed = volumeOf(before) - volumeOf(s);
+        const double tol = 1e-9 * volumeOf(before);
+        std::printf("  step %g: removed %.4f, exact %.4f, uncertain %.4f; %zu stock slabs; %.2f s\n", step, removed,
+                    exact, r.value->uncertainVolume, s.size(), sec);
+        check(removed <= exact + tol && removed + r.value->uncertainVolume >= exact - tol,
+              "removed <= exact <= removed + uncertain");
+    }
+}
+
+void boundedCuts()
+{
+    using namespace camclip::experimental;
+    const double pi = 3.14159265358979323846;
+    std::printf("\nexperimental bounded cuts\n");
+    // A helical bore: three turns of radius 5 from Z 1 to Z -8 with a flat end of radius 3, then
+    // a full circle at Z -8. Exact removal: the band of radii 2 to 8 over the depth 8.
+    Program bore;
+    bore.name = "bore";
+    bore.cutter = flatCutter(3.0, 20.0);
+    bore.start = Point3{5, 0, 1};
+    bore.moves = {arc(false, 5, 0, -8, 0, 0, 3, true), arc(false, 5, 0, -8, 0, 0, 1, true)};
+    Tool3 flat;
+    flat.radius = 3;
+    flat.length = 20;
+    boundedRun("helical bore", bore, flat, pi * (64 - 4) * 8);
+    // A zig-zag ramp into a slot of length 30 at depth 6 with a bull nose (radius 3, corner 1),
+    // then a level pass along it. Every ramp lies inside the slot, so the exact removal is the
+    // slot: the tool's solid to depth 6 plus 30 times the section 2 (17 + pi / 4).
+    Program slot;
+    slot.name = "slot";
+    slot.cutter = flatCutter(3.0, 20.0);
+    slot.start = Point3{-15, 0, 1};
+    slot.moves = {feed(15, 0, -2, true), feed(-15, 0, -5, true), feed(15, 0, -6, true), feed(-15, 0, -6, true)};
+    Tool3 bull = flat;
+    bull.profile = CutterProfile3::BullNose;
+    bull.corner = 1;
+    const double toolSolid = pi * (4 + pi + 2.0 / 3.0) + 45 * pi;
+    boundedRun("ramped slot", slot, bull, toolSolid + 30 * 2 * (17 + pi / 4));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
 {
     const char* which = argc > 1 ? argv[1] : "both";
+    if (std::strcmp(which, "bounded") == 0) {
+        std::printf("CamClip %s, release fixtures in mm\n", versionString());
+        boundedCuts();
+        std::printf("\n%s\n", failures == 0 ? "every check passed" : "FAILED");
+        return failures == 0 ? 0 : 1;
+    }
     const bool doConcentric = std::strcmp(which, "offset") != 0;
     const bool doOffset = std::strcmp(which, "concentric") != 0;
     std::printf("CamClip %s, release fixtures in mm\n", versionString());

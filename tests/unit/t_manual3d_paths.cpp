@@ -29,12 +29,7 @@ using namespace camclip;
 #include <string>
 #include <vector>
 
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
-
+#include "capture.h"
 #include "check.h"
 #include "gen.h"
 
@@ -452,47 +447,6 @@ std::vector<Listing> parseListings(const std::string& tex)
     return out;
 }
 
-// Runs program with stdout captured; returns its output and its return value. No CHECK runs
-// while stdout is redirected, because check.h prints.
-std::string captureStdout(const std::function<int()>& program, int& rc)
-{
-#ifdef _WIN32
-    const auto dupFd = _dup;
-    const auto dup2Fd = _dup2;
-    const auto filenoOf = [](FILE* f) { return _fileno(f); };
-    const auto closeFd = _close;
-#else
-    const auto dupFd = dup;
-    const auto dup2Fd = dup2;
-    const auto filenoOf = [](FILE* f) { return fileno(f); };
-    const auto closeFd = close;
-#endif
-    std::fflush(stdout);
-    const int saved = dupFd(filenoOf(stdout));
-    FILE* t = std::tmpfile();
-    if (saved < 0 || t == nullptr) {
-        rc = -1;
-        if (t)
-            std::fclose(t);
-        if (saved >= 0)
-            closeFd(saved);
-        return std::string();
-    }
-    dup2Fd(filenoOf(t), filenoOf(stdout));
-    rc = program();
-    std::fflush(stdout);
-    dup2Fd(saved, filenoOf(stdout));
-    closeFd(saved);
-    std::rewind(t);
-    std::string text;
-    char buf[4096];
-    std::size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, t)) > 0)
-        text.append(buf, n);
-    std::fclose(t);
-    return text;
-}
-
 void checkChapter(const std::string& texFile, const std::string& selfFile,
                   const std::map<std::string, std::function<int()>>& programs, std::size_t wantPrograms,
                   std::size_t wantHeaders, std::size_t wantOutputs)
@@ -507,7 +461,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
         // its output on this platform can be compared with the chapter by hand.
         for (const auto& p : programs) {
             int rc = 0;
-            const std::string printed = captureStdout(p.second, rc);
+            const std::string printed = test::captureStdout(p.second, rc);
             std::printf("printed by %s (returned %d):\n", p.first.c_str(), rc);
             for (const std::string& s : normalisedLines(printed))
                 std::printf("  | %s\n", s.c_str());
@@ -542,7 +496,7 @@ void checkChapter(const std::string& texFile, const std::string& selfFile,
             if (p == programs.end())
                 break;
             int rc = 0;
-            const std::string printed = captureStdout(p->second, rc);
+            const std::string printed = test::captureStdout(p->second, rc);
             CHECK_MSG(rc == 0, "program " + l.id + " returned " + std::to_string(rc));
             const std::vector<std::string> got = normalisedLines(printed);
             CHECK_MSG(got == l.lines, "the output of " + l.id + " differs from the listing at " + where);

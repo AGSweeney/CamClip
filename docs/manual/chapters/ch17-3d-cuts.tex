@@ -28,6 +28,8 @@ functions of this chapter.
   transaction; the value is the slab count & \ref{sec:ch17-cutstock} \\
 \code{replay} (example) & A path in the stock's frame, one cutting flag per segment, and the lists of rapids and
   skipped moves & \ref{sec:ch17-replay} \\
+\code{rampBounds}, \code{cutRamp}, \code{cutPathBounded} (experimental) & Bounds of ramps, helices and curved tools,
+  in \file{camclip/experimental/ramp3.h} & \ref{sec:ch17-ramp3} \\
 \bottomrule
 \end{tabularx}
 \src{\file{include/camclip/sweep3.h}, \file{examples/stock3d/moves3.h}}
@@ -111,7 +113,7 @@ Result3<std::size_t> drilled = removePrism(plate, makeRegion(holes), -20, 0);
 \code{removePrism} removes a prism: a planar footprint between two levels. It cannot remove a sloped or curved floor.
 To model a ramp or a ball-end finish, subtract a staircase of prisms that lies inside the true removal. Such an inner
 bound never removes material that the cutter does not reach. It leaves a staircase of material that the true cutter
-removes.
+removes. The experimental functions of section~\ref{sec:ch17-ramp3} make such staircases for you.
 
 % =====================================================================================================================
 \section{The Cutter}\label{sec:ch17-cutter}
@@ -1418,13 +1420,192 @@ A cut costs one planar sweep per flagged move and one planar Boolean for each sl
 slot through a stock of \num{4000} levels takes 0.48~s on one core of an Intel Core i9-14900T (Windows~11, MinGW-w64
 GCC~13.1, Release). The cost of a move with whole turns is that of one turn.
 
-A batch of $n$ separate features in one slab grows as about $n^{2.6}$: 18~ms for 10 slots, 0.37~s for 30, 12.8~s for
-100 and 104~s for 300. Each subtraction works on the whole region of the slab, whose contours grow with every feature
-that is cut. One slot cut \num{1000} times in one batch takes 0.25~s: repeated cuts cost linearly and leave the solid
+A batch of $n$ separate features in one slab costs little more than $n$ single cuts: 3~ms for 10 slots, 8~ms for 30,
+34~ms for 100 and 0.16~s for 300. The contours that a cut does not come near stay out of its arrangement
+(section~\ref{sec:ch07-fastpath}) and are copied. One slot cut \num{1000} times in one batch takes 0.25~s: repeated cuts cost linearly and leave the solid
 of one cut. Chapter~\ref{ch:3d-guarantees} gives the whole table of times.
 
-Your program can also cut separate features of one slab with one \code{removePrism} of their united footprint. The
-subtraction then makes one planar Boolean per slab for all of them.
+Cuts at many distinct depths cost more: each cut meets every slab above its tip. Your program can cut features of one
+depth with one \code{removePrism} of their united footprint. The subtraction then makes one planar Boolean per slab for
+all of them.
+
+% =====================================================================================================================
+\section{Experimental: Sloped and Curved Cuts}\label{sec:ch17-ramp3}
+
+\begin{caution}
+The header \file{camclip/experimental/ramp3.h} is experimental. It is not part of the supported interface:
+\file{camclip/camclip3d.h} does not include it, its names and results can change in any version, and none of the
+guarantees V1 to V28 covers it. Its checks are measurements, not derived bounds.
+\end{caution}
+
+\code{cutStock} refuses a ramp, a helix with a rise, an arc about $x$ or $y$, and a tool with a curved end. The exact
+solid that such a cut leaves has sloped or curved faces, and a layered solid cannot hold them. The functions of this
+header, in the namespace \code{camclip::experimental}, bound the cut from both sides instead, slab by slab:
+
+\begin{description}
+  \item[Inner bound] The points that the tool removes at every level of the slab. They are removed for certain.
+  \item[Outer bound] The points that the tool reaches at some level of the slab. Nothing outside them is removed.
+\end{description}
+
+Only the inner bounds are subtracted. The stock that remains holds every point that the exact cut leaves, and a
+staircase of material along the sloped and curved faces. Your program thus never shows air where material can remain.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of the experimental header}\label{tab:ch17-ramp3}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.2cm}L@{}}
+\toprule
+\textbf{Function} & \textbf{Result} \\
+\midrule
+\code{rampBounds(move, tool, ramp)} & The inner and outer bounds of one move, as a list of \code{RampSlab3}; no stock
+  is cut \\
+\code{cutRamp(stock, move, tool, ramp)} & The stock minus the inner bounds of one move, as one transaction \\
+\code{cutPathBounded(stock, path, cutting, tool, ramp)} & The stock minus the inner bounds of every flagged move of a
+  path, as one transaction. The last argument, \code{outerBounds}, receives the union of the outer bounds \\
+\code{toolOf}, \code{toolRadiusAt}, \code{toolCurvedHeight} & The \code{Tool3} of a \code{Cutter3}; the radius of a
+  tool at a height above its tip; the height of its curved part \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/experimental/ramp3.h}}
+\end{table}
+
+\subsection{The tools}
+
+A \code{Tool3} is a vertical tool along $+z$ of the stock's frame. Its tip is the lowest point on its axis. At the
+height $u$ above the tip it cuts the disc of radius $\rho(u)$ (table~\ref{tab:ch17-tools}). The cutting length must be
+larger than the height of the curved part.
+
+\begin{table}[htbp]
+\centering
+\caption{The profiles of \texttt{Tool3}; $r$ is \texttt{radius}, $c$ is \texttt{corner}, $a$ is \texttt{angle}}\label{tab:ch17-tools}
+\small
+\begin{tabularx}{\linewidth}{@{}P{2.2cm}LP{3.0cm}@{}}
+\toprule
+\textbf{Profile} & \textbf{Radius $\rho(u)$ in the curved part; $r$ above it} & \textbf{Height of the curved part} \\
+\midrule
+\code{FlatEnd} & --- & 0 \\
+\code{BallEnd} & $\sqrt{u(2r - u)}$ & $r$ \\
+\code{BullNose} & $r - c + \sqrt{u(2c - u)}$, with $0 < c \le r$ & $c$ \\
+\code{Drill} & $u \tan(a/2)$, with $a$ the full point angle, $0 < a < \pi$ & $r / \tan(a/2)$ \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/experimental/ramp3.h}}
+\end{table}
+
+A move can be a line in any direction, a plunge included, or an arc or a helix about the local $x$, $y$ or $z$ axis.
+
+\subsection{The budgets and the report}
+
+\code{RampOptions3} sets how fine the slabs are. A budget of 0 is not used.
+
+% listing: header camclip/experimental/ramp3.h
+\begin{lstlisting}
+struct RampOptions3 {
+    double width = 0.0;
+    double volume = 0.0;
+    double step = 0.0;
+};
+\end{lstlisting}
+
+\begin{description}
+  \item[\code{step}] The largest thickness of a slab at a sloped or curved face: the height of one step of the
+    staircase. Start with this budget. It is the cheapest for a ball, whose flat bottom needs many slabs for a small
+    width.
+  \item[\code{width}] The largest width of the unresolved band, measured along and across the path. A width that the
+    margins of the computation do not allow is \code{BadParameter}.
+  \item[\code{volume}] The largest unresolved volume. The width or the step is halved until the volume is within it.
+\end{description}
+
+A budget that needs more slabs than \code{Limits3::slabs} (or $2^{20}$ without a limit) is refused with
+\code{ResourceLimit}. The value of a cut is a \code{RampReport3}. Two of its fields tell you how good the bound is:
+
+\begin{description}
+  \item[\code{unresolvedVolume}] The volume between the outer and the inner bounds.
+  \item[\code{uncertainVolume}] The volume of the stock that the cut keeps but the outer bounds cover: material that
+    may or may not remain. A later move of the same call that clears a staircase makes this volume smaller.
+\end{description}
+
+The exact removed volume of a call is at least the volume that the call removes, and at most that volume plus
+\code{uncertainVolume}.
+
+\subsection{Worked example}
+
+Listing~\ref{lst:ch17-bounded} cuts a ramp and a level move with a ball of radius 3, three times, each time with half
+the step of the time before.
+
+\begin{lstlisting}[caption={A ramp with a ball-end tool, bounded},label={lst:ch17-bounded}]
+#include <camclip/camclip3d.h>
+#include <camclip/experimental/ramp3.h>
+#include <cstdio>
+#include <vector>
+using namespace camclip;
+namespace ex = camclip::experimental;
+
+int main()
+{
+    // A block 60 x 40 x 20 with its top at Z 0, and a ball of radius 3.
+    Path outline;
+    outline.moveTo({0, 0}).lineTo({60, 0}).lineTo({60, 40}).lineTo({0, 40}).close();
+    const LayeredSolid block = *extrude(makeRegion(outline), -20, 0).value;
+    ex::Tool3 ball;
+    ball.profile = CutterProfile3::BallEnd;
+    ball.radius = 3;
+    ball.length = 25;
+
+    // A ramp from Z 0 down to Z -4, then a level move.
+    const Segment3 ramp = *line3({10, 20, 0}, {30, 20, -4}).value;
+    const Segment3 level = *line3({30, 20, -4}, {50, 20, -4}).value;
+    const Path3 path = *makePath3(block.frame(), {ramp, level}).value;
+    const std::vector<bool> cutting = {true, true};
+
+    for (double step : {0.4, 0.2, 0.1}) {
+        LayeredSolid stock = block;           // each step budget cuts a new block
+        ex::RampOptions3 budget;
+        budget.step = step;
+        const Result3<ex::RampReport3> cut =
+            ex::cutPathBounded(stock, path, cutting, ball, budget);
+        if (!cut.hasValue()) {
+            std::printf("%s: %s\n", statusText(cut.status), reasonText(cut.reason));
+            return 1;
+        }
+        const double removed = *volume(block).value - *volume(stock).value;
+        std::printf("step %.1f: %zu slabs, removed %.1f, uncertain %.1f\n", step,
+                    cut.value->slabs, removed, cut.value->uncertainVolume);
+    }
+    return 0;
+}
+\end{lstlisting}
+
+The program prints:
+
+% listing: output bounded
+\begin{lstlisting}[language=console]
+step 0.4: 12 slabs, removed 578.7, uncertain 94.8
+step 0.2: 22 slabs, removed 601.3, uncertain 52.0
+step 0.1: 42 slabs, removed 613.2, uncertain 28.8
+\end{lstlisting}
+
+Each line bounds the same exact volume: the last one puts it between 613.2 and 642.0. Half the step needs about twice
+the slabs and leaves about half the uncertain volume. \code{cutStock} refuses this path with
+\code{UnsupportedProfile}.
+
+\subsection{Rules of use}
+
+\begin{itemize}
+  \item \textbf{Cut a path with one call.} \code{cutPathBounded} bounds moves that follow one another together, and
+    gives the moves of a curved tool common slab levels. The same moves in separate calls give many more slabs.
+  \item \textbf{Keep the stock for safety decisions, and show the outer bounds as a warning.} The stock is an upper bound of
+    the remaining material. Use \code{outerBounds} to show where the true surface can be lower.
+  \item \textbf{A failure changes nothing.} The stock stays as it was, bit for bit, and \code{segment} and
+    \code{operation} name the move (of moves bounded together, the first).
+  \item \textbf{The results can change} with the version, within the budgets. Do not store them as a reference.
+\end{itemize}
+
+\tname{t_ramp3} checks both bounds against the exact cut: every point that a cut removes is removed by the tool, and
+every point that the tool removes lies in the outer bound. \tname{r_ramp3} compares helical bores, a ramped slot and a
+ball-end slot with closed forms. \file{docs/geometry3d.md}, section~10, gives the construction, the margins and what is
+missing before the interface can be supported.
 
 % =====================================================================================================================
 \section{Summary}\label{sec:ch17-summary}

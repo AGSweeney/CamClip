@@ -70,6 +70,12 @@
 //       sourceDistance < limit.
 //   O22 miter and square joins without the triangle v, E, S of each corner against the
 //       corners with it; their cost over the round offset in kernel decisions (O22 cost).
+//   O23 flat corners: convex vertices of a tiny turn, where the pieces meet and no join is made,
+//       between lines and arcs of every kind, grown and shrunk; and offsets of offsets by a small
+//       step, whose number of segments must not grow where a join is as flat as a line.
+//   O24 quickCloser against distPointSeg < limit: segments and points of every kind and scale, limits
+//       at the distance and a few parts in 2^20 to 2^52 from it; sourceCloser against the smallest
+//       distance of all segments.
 //   Every result of O1 to O19 also goes through G6 as sets (offset_g6.h), which measures a lost
 //   or extra loop where P9 sees no boundary, with the centres of holes, islands and pinches
 //   climbed to.
@@ -2044,6 +2050,201 @@ void o22cost()
     GUARANTEE("O22 cost: kernel decisions of a miter or square offset / those of round", worst, 12.0);
 }
 
+// ---- O23.
+
+// Flat corners (rawcurve.cpp flatCorner).
+//   a. One vertex of turn t between two pieces, each a line or an arc bending either way, convex
+//      towards the offset side: t from far below the welding to far above the flat corner, so that
+//      both sides of each bound of the rule are met; every result under P4, P9 and G6, exactly.
+//   b. An outline offset again and again by a small step. A join with a sagitta just below eps is
+//      output as a line with a corner at each end; a join at each of those would double the pieces
+//      with every step. The number of segments stays bounded, every report is clean, and the last
+//      outline is within 3 eps a step of the distance of all steps together.
+void o23(bool full)
+{
+    long n = 0, flat = 0, joined = 0;
+    const auto corner = [](double turn, double bendA, double bendB, double lengthB = 10.0) {
+        // Into (0, 0) along +x, out of it turned by `turn`; the region on the left.
+        const double fa = 2.0 * std::atan(bendA), fb = 2.0 * std::atan(bendB);
+        const Point a = mkpt(-10.0 * std::cos(fa), 10.0 * std::sin(fa));
+        const Point b = mkpt(lengthB * std::cos(turn + fb), lengthB * std::sin(turn + fb));
+        return Paths{loopOf({{a, bendA}, {mkpt(0, 0), bendB}, {b, 0.0}, {mkpt(b.x, 40), 0.0}, {mkpt(a.x, 40), 0.0}})};
+    };
+    const std::vector<double> bends = full ? std::vector<double>{0.0, 0.2, -0.2, 0.02, -0.02} : std::vector<double>{0.0, 0.2, -0.02};
+    for (const int sc : g_scales)
+        for (const double d0 : {0.05, 1.0, 6.0})
+            for (const int sign : {1, -1})
+                for (const bool safe : {true, false})
+                    for (const double ba : bends)
+                        for (const double bb : bends)
+                            for (double t = 1e-10; t < 2e-2; t *= 10.0) {
+                                const Region R = regionOf(orientScale(corner(sign * t, ba, bb), static_cast<int>(n % 8), sc));
+                                const double delta = std::ldexp(sign * d0, sc);
+                                Report rep;
+                                const Region O = offset(R, delta, exactOpt(safe), &rep);
+                                flat += detail::lastOffsetStats().raw.flatCorners;
+                                joined += detail::lastOffsetStats().raw.joins;
+                                checkResult("O23a flat corner", R, O, rep, delta, safe);
+                                ++n;
+                            }
+    // Turns on either side of the bound of the rule (the sagitta of the join in eps), with a line and with
+    // an arc whose offset has a radius of a few lengths of the join only.
+    for (const int sc : g_scales)
+        for (const double d : {0.05, 1.0, 6.0})
+            for (const int sign : {1, -1})
+                for (const bool safe : {true, false})
+                    for (const double sag : {0.01, 0.06, 0.07, 0.5, 2.0, 3.9})
+                        for (const double lengths : {0.0, 1.5, 17.0, 60.0, 300.0, 3000.0}) {
+                            const double eps = detail::offsetEps(regionOf(corner(0.1, 0.0, 0.0)), d, Options());
+                            const double t = std::sqrt(8.0 * sag * eps / d), rho = lengths * d * t;
+                            // the arc bends away from the offset side: its offset radius is r - d
+                            const double bulge = lengths == 0.0 ? 0.0 : -sign * 0.3;
+                            const double chord = lengths == 0.0 ? 10.0 : 2.0 * (d + rho) * std::sin(2.0 * std::atan(0.3));
+                            const Region R = regionOf(orientScale(corner(sign * t, 0.0, bulge, chord), static_cast<int>(n % 8), sc));
+                            const double delta = std::ldexp(sign * d, sc);
+                            Report rep;
+                            const Region O = offset(R, delta, exactOpt(safe), &rep);
+                            flat += detail::lastOffsetStats().raw.flatCorners;
+                            checkResult("O23a bound of the flat corner", R, O, rep, delta, safe);
+                            ++n;
+                        }
+    CHECK_MSG(flat > 500 && joined > 1000, "O23a reaches corners with and without a join");
+    std::size_t most = 0;
+    long steps = 0;
+    for (const int sc : g_scales)
+        for (const int sign : {1, -1})
+            for (const double ba : {0.0, 0.2, -0.02})
+                for (const double t : {1e-2, 3e-3, 1e-3, 3e-4, 1e-4, 1e-5}) {
+                    const Region R = regionOf(orientScale(corner(sign * t, ba, 0.0), static_cast<int>(steps % 8), sc));
+                    const double step = std::ldexp(sign * 0.05, sc);
+                    Region K = R;
+                    double eps = 0.0;
+                    const int count = 12;
+                    bool ok = true;
+                    for (int i = 0; i < count; ++i, ++steps) {
+                        Report rep;
+                        K = offset(K, step, exactOpt(false), &rep);
+                        ok = ok && clean(rep);
+                        eps = std::max(eps, rep.eps);
+                    }
+                    CHECK_MSG(ok, "O23b a step of an offset of an offset is not clean");
+                    most = std::max(most, K.segmentCount());
+                    const offsetcheck::SourceDistance S(R.paths());
+                    offsetcheck::P9Stats st;
+                    offsetcheck::p9(K, S, count * step, eps, -3.0 * count, 3.0 * count, st);
+                    CHECK_MSG(st.below == 0 && st.above == 0, "O23b the steps together are not one offset of their sum");
+                }
+    // 5 segments, 4 joins at the other corners and what is left of the join at the flat one.
+    GUARANTEE("O23 segments after 12 offsets of an offset", static_cast<double>(most), 16.0);
+    std::printf("O23: %ld corners (%ld flat, %ld joins), %ld steps of offsets of offsets, at most %zu segments\n", n, flat, joined,
+                steps, most);
+}
+
+// ---- O24.
+
+// The prepared answer to "is p closer than limit to the segment" (detail::quickCloser) may abstain (0) but
+// never differ from distPointSeg. Points: anywhere, at the distance limit from the segment, at and next
+// to the ends and the centre, on and next to the rays from the centre through the ends (where the nearest
+// point changes from the arc to an end). Limits: the distance itself and at 2^-20 to 2^-52 of it.
+void o24(Rng& rng, long count)
+{
+    long asked = 0, answered = 0, differ = 0, farAsked = 0, farAnswered = 0;
+    for (long i = 0; i < 20000 * count; ++i) {
+        const int e = rng.range(0, 9) == 0 ? rng.range(-200, 200) : rng.range(-12, 12);
+        const double L = std::ldexp(rng.uniform(1.0, 2.0), e);                     // the size of the segment
+        const double off = rng.coin(0.5) ? 0.0 : std::ldexp(L, rng.range(0, 24));   // and how far from the origin
+        const double dir = rng.uniform(0.0, 6.283185307179586);
+        detail::Seg s;
+        s.a = mkpt(off * rng.uniform(-1, 1), off * rng.uniform(-1, 1));
+        s.b = mkpt(s.a.x + L * std::cos(dir), s.a.y + L * std::sin(dir));
+        switch (rng.range(0, 4)) {
+        case 0: s.bulge = 0.0; break;
+        case 1: s.bulge = rng.coin() ? 1.0 : -1.0; break;
+        case 2: s.bulge = (rng.coin() ? 1.0 : -1.0) * std::ldexp(rng.uniform(1.0, 2.0), -rng.range(1, 40)); break;
+        default: s.bulge = rng.uniform(-1.0, 1.0);
+        }
+        Point c = s.a;
+        double r = L;
+        if (s.bulge != 0.0)
+            detail::arcCentre(s.a, s.b, s.bulge, c, r);
+        const detail::QuickSeg q = detail::quickSeg(s);
+        const double reach = std::min(r, 64.0 * L);
+        for (int j = 0; j < 6; ++j) {
+            Point p;
+            const Point end = rng.coin() ? s.a : s.b;
+            switch (j) {
+            case 0: p = mkpt(s.a.x + 3 * L * rng.uniform(-1, 1), s.a.y + 3 * L * rng.uniform(-1, 1)); break;
+            case 1: {   // near the segment, as the points of an offset by a little
+                const Point m = detail::pointOnSeg(s.a, s.b, s.bulge, rng.uniform(0.0, 1.0));
+                const double h = L * std::ldexp(1.0, -rng.range(0, 30)), a = rng.uniform(0.0, 6.283185307179586);
+                p = mkpt(m.x + h * std::cos(a), m.y + h * std::sin(a));
+                break;
+            }
+            case 2: p = mkpt(end.x + L * std::ldexp(rng.uniform(-1, 1), -rng.range(0, 60)), end.y + L * std::ldexp(rng.uniform(-1, 1), -rng.range(0, 60))); break;
+            case 3: p = mkpt(c.x + reach * std::ldexp(rng.uniform(-1, 1), -rng.range(0, 60)), c.y + reach * std::ldexp(rng.uniform(-1, 1), -rng.range(0, 60))); break;
+            default: {  // next to the ray from the centre (a line: across its end) through an end
+                const Point u = s.bulge != 0.0 ? mkpt((end.x - c.x) / r, (end.y - c.y) / r) : mkpt(-std::sin(dir), std::cos(dir));
+                const double h = reach * rng.uniform(-1.5, 1.5), t = reach * std::ldexp(rng.uniform(-1, 1), -rng.range(10, 60));
+                p = mkpt(end.x + h * u.x - t * u.y, end.y + h * u.y + t * u.x);
+            }
+            }
+            const double dist = detail::distPointSeg(s.a, s.b, s.bulge, p);
+            for (int k = 0; k < 8; ++k) {
+                double limit = dist;
+                if (k >= 6)
+                    limit = dist * rng.uniform(0.0, 2.5);
+                else if (k > 0)
+                    limit = dist * (1.0 + (rng.coin() ? 1.0 : -1.0) * std::ldexp(rng.uniform(1.0, 2.0), -rng.range(20, 53)));
+                const int got = detail::quickCloser(q, p, limit);
+                ++asked;
+                answered += got != 0;
+                if (k >= 6 && off == 0.0 && std::fabs(s.bulge) > 1e-3 && std::fabs(limit - dist) > 1e-6 * (r + limit)) {
+                    ++farAsked;
+                    farAnswered += got != 0;
+                }
+                if (got != 0 && (got > 0) != (dist < limit)) {
+                    ++differ;
+                    if (differ <= 5)
+                        std::printf("O24: (%a, %a)-(%a, %a) bulge %a, p (%a, %a), limit %a, distance %a: %d\n", s.a.x, s.a.y, s.b.x, s.b.y,
+                                    s.bulge, p.x, p.y, limit, dist, got);
+                }
+            }
+        }
+    }
+    GUARANTEE("O24 quickCloser differing from distPointSeg < limit", static_cast<double>(differ), 0.0);
+    CHECK_MSG(farAsked > 1000 && static_cast<double>(farAnswered) > 0.999 * static_cast<double>(farAsked), "O24 the prepared values answer where the limit is not close");
+    // A whole source: sourceCloser against the smallest distance.
+    long whole = 0, wrong = 0;
+    for (int m = 0; m < 8; ++m) {
+        Path star;
+        star.closed = true;
+        for (int i = 0; i < 24; ++i) {
+            camclip::Vertex v;
+            const double a = 6.283185307179586 * i / 24, h = rng.uniform(6.0, 10.0);
+            v.p = mkpt(h * std::cos(a), h * std::sin(a));
+            v.bulge = rng.coin(0.4) ? 0.0 : rng.uniform(-0.15, 0.15);
+            star.v.push_back(v);
+        }
+        detail::OffsetSource src;
+        detail::buildOffsetSource(regionOf({star}), src);
+        CHECK_MSG(src.quick.size() == src.seg.size(), "O24 one prepared segment for each");
+        for (long i = 0; i < 400 * count; ++i) {
+            const Point p = mkpt(rng.uniform(-14, 14), rng.uniform(-14, 14));
+            double best = INFINITY;
+            for (const detail::Seg& s : src.seg)
+                best = std::min(best, detail::distPointSeg(s.a, s.b, s.bulge, p));
+            for (const double limit : {best, std::nextafter(best, INFINITY), best * (1 + 1e-12), best * (1 - 1e-12), rng.uniform(0.0, 8.0)}) {
+                ++whole;
+                wrong += detail::sourceCloser(src, p, limit, rng.range(-1, 23)) != (best < limit);
+            }
+        }
+    }
+    GUARANTEE("O24 sourceCloser differing from the smallest distance < limit", static_cast<double>(wrong), 0.0);
+    std::printf("O24: %ld questions, %.1f %% answered from the prepared values (%.2f %% where the limit is not close); %ld of whole sources\n",
+                asked, 100.0 * static_cast<double>(answered) / static_cast<double>(asked),
+                100.0 * static_cast<double>(farAnswered) / static_cast<double>(farAsked), whole);
+}
+
 namespace {
 
 // The sections of the run in their order, each with its part of the default suite.
@@ -2104,6 +2305,8 @@ int main(int argc, char** argv)
         {"O21", 1, [](Rng& r) { o21(r); }},
         {"O22", 1, [](Rng&) { o22(); }},
         {"O22 cost", 1, [](Rng&) { o22cost(); }},
+        {"O23", 4, [full](Rng&) { o23(full); }},
+        {"O24", 1, [count](Rng& r) { o24(r, count); }},
     };
     Rng rng(args.seed);
     if (part > 0) {

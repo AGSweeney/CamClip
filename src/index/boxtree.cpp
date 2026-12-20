@@ -153,6 +153,38 @@ struct Node {
     std::uint32_t index;
 };
 
+// Some boxes of one group, by coordinate, for the joins of two groups.
+struct Group {
+    double        xmin[BoxTree::FanOut], ymin[BoxTree::FanOut], xmax[BoxTree::FanOut], ymax[BoxTree::FanOut];
+    std::uint32_t at[BoxTree::FanOut];
+    int           n = 0;
+
+    // b, the box with index i, is kept when it meets all. Without a branch on the answer: which of the
+    // boxes of a group do is hard to predict.
+    void add(const Box& b, std::uint32_t i, const Box& all)
+    {
+        xmin[n] = b.xmin;
+        ymin[n] = b.ymin;
+        xmax[n] = b.xmax;
+        ymax[n] = b.ymax;
+        at[n] = i;
+        n += static_cast<int>(b.xmin <= all.xmax) & static_cast<int>(all.xmin <= b.xmax) &
+             static_cast<int>(b.ymin <= all.ymax) & static_cast<int>(all.ymin <= b.ymax);
+    }
+    // The places from first on of the boxes that meet b, in their order; how many.
+    int meeting(const Box& b, int first, std::uint32_t* out) const
+    {
+        int m = 0;
+        for (int k = first; k < n; ++k) {
+            out[m] = at[k];
+            m += static_cast<int>(b.xmin <= xmax[k]) & static_cast<int>(xmin[k] <= b.xmax) &
+                 static_cast<int>(b.ymin <= ymax[k]) & static_cast<int>(ymin[k] <= b.ymax);
+        }
+        return m;
+    }
+    Box box(int k) const { return Box{xmin[k], ymin[k], xmax[k], ymax[k]}; }
+};
+
 struct PairNode {
     std::int32_t  level;
     std::uint32_t a, b;     // a <= b, both in that level
@@ -342,12 +374,20 @@ bool BoxTree::join(const BoxTree& other, double grow, PairFn f, void* ctx) const
             const std::uint32_t countA = m_level[1], countB = other.m_level[1];
             const std::uint32_t loA = node.a * FanOut, hiA = std::min(countA, loA + FanOut);
             const std::uint32_t loB = node.b * FanOut, hiB = std::min(countB, loB + FanOut);
-            for (std::uint32_t ca = loA; ca < hiA; ++ca) {
-                const Box gl = grown(m_box[ca], grow);
-                if (!meet(gl, other.m_box[other.m_level[1] + node.b]))
-                    continue;
-                for (std::uint32_t cb = loB; cb < hiB; ++cb)
-                    if (meet(gl, other.m_box[cb]) && !f(ctx, m_item[ca], other.m_item[cb]))
+            // Only the leaves that meet the box of the other group can be in a pair.
+            const Box& allB = other.m_box[other.m_level[1] + node.b];
+            Group A, B;
+            for (std::uint32_t ca = loA; ca < hiA; ++ca)
+                A.add(grown(m_box[ca], grow), ca, allB);
+            if (A.n == 0)
+                continue;
+            for (std::uint32_t cb = loB; cb < hiB; ++cb)
+                B.add(other.m_box[cb], cb, ga);
+            std::uint32_t hit[FanOut];
+            for (int i = 0; i < A.n; ++i) {
+                const int m = B.meeting(A.box(i), 0, hit);
+                for (int k = 0; k < m; ++k)
+                    if (!f(ctx, m_item[A.at[i]], other.m_item[hit[k]]))
                         return false;
             }
             continue;
@@ -442,15 +482,22 @@ bool BoxTree::selfJoin(double grow, PairFn f, void* ctx) const
         if (node.level == 1) {
             // The leaves, tested and reported here in the order the stack would give them
             // (ascending ca, then cb), without pushing them.
-            Box gb[FanOut];
-            for (std::uint32_t cb = loB; cb < hiB; ++cb)
-                gb[cb - loB] = grown(m_box[base + cb], grow);
-            for (std::uint32_t ca = loA; ca < hiA; ++ca) {
-                const Box ga = grown(m_box[base + ca], grow);
-                for (std::uint32_t cb = same ? ca + 1 : loB; cb < hiB; ++cb) {
-                    if (!meet(ga, gb[cb - loB]))
-                        continue;
-                    const std::int32_t ia = m_item[base + ca], ib = m_item[base + cb];
+            // Of two groups, only the leaves that meet the box of the other one can be in a pair.
+            const Box allA = grown(m_box[m_level[1] + node.a], grow), allB = grown(m_box[m_level[1] + node.b], grow);
+            Group A, B;
+            for (std::uint32_t ca = loA; ca < hiA; ++ca)
+                A.add(grown(m_box[base + ca], grow), base + ca, allB);
+            if (A.n == 0)
+                continue;
+            if (!same)
+                for (std::uint32_t cb = loB; cb < hiB; ++cb)
+                    B.add(grown(m_box[base + cb], grow), base + cb, allA);
+            std::uint32_t hit[FanOut];
+            for (int k = 0; k < A.n; ++k) {
+                const int m = (same ? A : B).meeting(A.box(k), same ? k + 1 : 0, hit);
+                const std::int32_t ia = m_item[A.at[k]];
+                for (int h = 0; h < m; ++h) {
+                    const std::int32_t ib = m_item[hit[h]];
                     if (!(ia < ib ? f(ctx, ia, ib) : f(ctx, ib, ia)))
                         return false;
                 }

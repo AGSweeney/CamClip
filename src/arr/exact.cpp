@@ -3654,7 +3654,7 @@ int insideByDistance(KernelState& ks, const XPrim& P, const XCurve& S, XLen Rlen
         const Ld delta = ldHypot(C.x - K.x, C.y - K.y) + Ld(2.0) * (C.e + K.e);
         if (!(delta <= Ld(0.24) * K.r))
             return kUnk;
-        below = above = Ld(0.63) * delta * L2 / K.r;
+        below = above = Ld(0.63) * delta * (L2 / K.r);       // delta L2 can underflow where Ld is double
     } else if (!(L2 <= Ld(0.2) * C.r * C.r)) {
         return kUnk;
     }

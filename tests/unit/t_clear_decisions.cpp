@@ -20,6 +20,7 @@
 //       are frequent.
 //       Also for a short arc and a part on the far side of its circle, and D2 for bisectors that
 //       large weights move by some eps (farSideAndWeights).
+//       And one arc that bulges out of N(S, R) at every scale (bulgeAtEveryScale).
 //   D6  xEndFromCentre against the order of the end and the centre's axis by the extremes.
 //   D8  pathBoundsExact of one arc (exactbox.cpp, one exact sign for an extreme beside a double):
 //       each side is the least double at or beyond every point of the arc, by the exact stage.
@@ -489,6 +490,21 @@ void smallProducts()
         }, "xCurvesMeet, small products");
 }
 
+// An arc whose middle is 1.0423 R from T and whose ends are 0.30 R and 0.38 R from it, at every scale
+// down to 2^-560: outside, also where the product of three lengths is below the smallest double.
+void bulgeAtEveryScale()
+{
+    int wrong = 0;
+    for (int k = 200; k >= -560; --k) {
+        auto at = [k](double x, double y) { return P2(std::ldexp(x, k), std::ldexp(y, k)); };
+        const XCurve T = XCurve::segment(at(-0x1.fa8p-1, -0x1.8d8p-1), at(-0x1.014p+0, -0x1.858p-1), -0x1.a827999fcef34p-2);
+        const XCurve Q = XCurve::segment(at(-0x1.fa7ffffffff95p-1, -0x1.8d7ffffffff9p-1), at(-0x1.013ffffffffap+0, -0x1.858000000002p-1),
+                                         -0x1.a827999fbed2dp-2);
+        wrong += xInside(XPrim::arcOf(Q), T, XLen{2, 0}, std::ldexp(1.0, k - 45)) ? 1 : 0;
+    }
+    CHECK(wrong == 0);
+}
+
 #if defined(__GNUC__) && (defined(__x86_64__) || defined(__i386__)) && __LDBL_MANT_DIG__ == 64
 // D9. Each call is made once at 64 bits, so that its points are in the table, then at 53 bits.
 void lowPrecisionIsCounted()
@@ -553,6 +569,7 @@ int main(int argc, char** argv)
     rng.seed(seed);
     const long long err0 = xKernelErrors();
     lowPrecisionIsCounted();
+    bulgeAtEveryScale();
     for (int i = 0; i < scenes; ++i) {
         gScale = 0;
         if (i % 4 == 3) {

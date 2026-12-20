@@ -13,7 +13,7 @@ machine it came from; the times are indicative, not gated. The manual's table of
 (chapter 1) and the public benchmark in the chapter Guarantees (chapter 12) list every workload.
 
 - **Offsets of dense drawings.** `makeRegion` of an 18,684-segment drawing with an outside and
-  an inside 3 mm offset takes 402 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
+  an inside 3 mm offset takes 403 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
   Release), against a target of 150 ms and a requirement of 300 ms. One 3 mm offset
   of the dense drawing of the public benchmark (16,000 vertices, many features under 3 mm)
   takes about 6.5 s there. Putting each clean chain of

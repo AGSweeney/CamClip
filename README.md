@@ -151,9 +151,9 @@ The long tests (label `long`) run only with `ctest -C Long`. Put local paths in 
 Maturity and speed: CamClip is 1.2.0, a new library from one developer; the others are
 established projects. CamClip puts correctness first. It has no published head-to-head benchmark
 of booleans and offsets against Clipper2, and on dense polygon work it should be expected to be
-slower. Most of its own speed targets are not met: on one core of an Intel Core i9-14900T,
+slower. Most of its own speed targets are not met: on one core of an Intel Xeon W-2255,
 `makeRegion` of an 18,684-segment drawing with an outside and an inside 3 mm offset takes
-322 ms against a target of 150 ms (the manual's table of timing targets, in chapter 1, lists
+403 ms against a target of 150 ms (the manual's table of timing targets, in chapter 1, lists
 every workload). The `clip_vs_clipper2` example, where CamClip is faster, is its best case: arc
 tool paths that Clipper2 must flatten first.
 
@@ -175,8 +175,9 @@ tool paths that Clipper2 must flatten first.
     polylines, and some open cases may work.
 [^rings]: Rings, not a pocketing tool path: each ring is a full offset of the region, with no
     linking or ordering.
-[^sweep]: The shape moves without rotating. One move takes from about 0.3 ms (a line) to about
-    18 ms (an arc with a 60-edge shape), so it is not meant for real-time stock simulation.
+[^sweep]: The shape moves without rotating. One move takes from about 0.08 ms (a line) to about
+    2.9 ms (an arc with a 60-edge shape) on one core of an Intel Xeon W-2255, so it is not meant
+    for real-time stock simulation.
 [^fit]: Lines and arcs within the tolerance you give. It tries the arc through the first,
     middle and last points of a stretch; it is not a tangent-continuous (biarc) fitter.
 [^bounds]: A documented bound for each result, checked by the test suite and reported with its
@@ -248,6 +249,10 @@ that links `camclip::camclip` can be installed and exported with your own target
 
   Contracts, limits and the measured guarantees V1 to V28 are in
   [`docs/geometry3d.md`](docs/geometry3d.md).
+- Experimental, not part of the supported API and free to change: `camclip/experimental/ramp3.h`
+  gives inner and outer bounds of the volume that ramps, helices with rise and plunges remove,
+  with flat-end, ball, bull-nose and drill tools, and cuts stock with the inner bounds, so that
+  the stock never loses material that the exact cut would keep.
 
 ## A short tour
 

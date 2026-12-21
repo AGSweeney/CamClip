@@ -1053,7 +1053,7 @@ The domain list of \file{options.h} names each scalar of each operation. For exa
 Each header is also complete alone. For example, \file{measure.h} includes \file{types.h}, and \file{query.h}
 includes \file{region.h} and \file{clip.h}. Each header uses \code{\#pragma once}.
 
-\file{version.h} gives the version, 1.2.0: the frozen planar interface of version~1 and the opt-in 3D geometry.
+\file{version.h} gives the version, 1.3.0: the frozen planar interface of version~1 and the opt-in 3D geometry.
 
 \begin{lstlisting}
 namespace camclip {
@@ -1061,7 +1061,7 @@ constexpr int versionMajor = 1;
 constexpr int versionMinor = 2;
 constexpr int versionPatch = 0;
 constexpr const char* versionPreRelease = "";      // empty in a release
-const char* versionString() noexcept;              // "1.2.0"
+const char* versionString() noexcept;              // "1.3.0"
 } // namespace camclip
 \end{lstlisting}
 
@@ -1079,10 +1079,10 @@ void logVersion()
 }
 \end{lstlisting}
 
-The \code{project} command in \file{CMakeLists.txt} also sets the version 1.2.0, and the package configuration
+The \code{project} command in \file{CMakeLists.txt} also sets the version 1.3.0, and the package configuration
 keeps \code{SameMajorVersion} compatibility, so \code{find\_package(CamClip 1.0)} finds it.
-\code{t\_headers} checks the values: \code{versionMajor} is 1, \code{versionMinor} is 2, \code{versionPatch} is 0,
-\code{versionPreRelease} is empty, \code{versionString()} returns \code{"1.2.0"}, and
+\code{t\_headers} checks the values: \code{versionMajor} is 1, \code{versionMinor} is 3, \code{versionPatch} is 0,
+\code{versionPreRelease} is empty, \code{versionString()} returns \code{"1.3.0"}, and
 \code{versionString()} is \code{noexcept}.
 
 \subsection{The 3D Headers}\label{sec:ch02-3d}

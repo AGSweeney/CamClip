@@ -436,7 +436,8 @@ Nesting nestLoops(const Paths& closedPaths, double tol)
     out.depth.assign(n, 0);
     out.duplicateOf.assign(n, -1);
     out.crossing.assign(n, false);
-    if (n == 0)
+    // One loop has no other to lie in, repeat or cross: top level, depth 0.
+    if (n <= 1)
         return out;
 
     Loops L;

@@ -1,0 +1,170 @@
+\chapter{Experimental: Clearance, Clearing and Curves}\label{ch:experimental}
+
+\begin{caution}
+The headers of this chapter are experimental. They are not part of the supported interface: \file{camclip/camclip.h}
+does not include them, their names and results can change in any version, and none of the guarantees G1 to G16
+covers them. Their checks are measurements of their own tests, not derived bounds. Each header has a design note in
+\file{docs} that states its full contract, its error model and its open items.
+\end{caution}
+
+Three headers in \file{include/}\allowbreak\file{camclip/}\allowbreak\file{experimental}, all in the namespace \code{camclip::experimental}, build on the
+planar interface:
+
+\begin{table}[htbp]
+\centering
+\caption{The experimental planar headers}\label{tab:ch19-headers}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.4cm}LP{2.6cm}@{}}
+\toprule
+\textbf{Header} & \textbf{What it gives} & \textbf{Design note} \\
+\midrule
+\file{medial.h} & The largest inscribed circle with bounds from both sides; the medial axis of a region of lines and
+  arcs; where a round tool fits & \file{docs/medial-axis.md} \\
+\file{clearing.h} & Paths of a round tool that clear a pocket at one depth with a limited engagement, also the rest
+  after an earlier tool & \file{docs/clearing.md} \\
+\file{curves.h} & Rational B-splines, ellipse arcs and fit-point splines replaced by lines and arcs within a proved
+  distance & \file{docs/curves.md} \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/experimental}}
+\end{table}
+
+Every function takes the \code{Region} or the curve as given: its stored lines and arcs are the authority, not the drawing
+they came from. A result has a \code{Status} as in the rest of the interface and, where there is no result, a reason
+of the header's own. No partial result is returned as usable.
+
+\section{Clearance and the Medial Axis}\label{sec:ch19-medial}
+
+The \emph{clearance} of a point inside a region is its distance to the whole boundary, holes included. The
+\emph{medial axis} is the set of the centres of the largest disks in the region: the points with two or more distinct
+nearest points of the boundary.
+
+\begin{table}[htbp]
+\centering
+\caption{Functions of \file{medial.h}}\label{tab:ch19-medial}
+\small
+\begin{tabularx}{\linewidth}{@{}P{5.0cm}L@{}}
+\toprule
+\textbf{Function} & \textbf{Result} \\
+\midrule
+\code{largestInscribedCircle(region, opt)} & A centre, a radius whose disk lies in the region, and an upper radius that
+  no disk in the region exceeds, within \code{MedialOptions::radiusTol} (default 0.5\,\% of the upper radius); the
+  contacts at that centre \\
+\code{medialAxis(region)} & For each outer loop with its holes, the nodes and edges of the whole axis, nothing pruned \\
+\code{sampleEdge(region, component, edge, tol)} & Points along an edge; between two of them the axis and the
+  clearance are within \code{tol} of linear. The extrema of the edge are among them \\
+\code{cornerBranches}, \code{edgesWithout} & For each convex corner, its bend and the distance that stays uncovered
+  without its branch; the edges left for a limit \\
+\code{clearanceEvents(region, component)} & Where the parts of the axis with a clearance of at least $r$ start
+  (\code{Maximum}), join (\code{Neck}) and close around a hole (\code{Loop}), by falling radius \\
+\code{clearanceParts(region, component, r)} & The connected parts of the axis with a clearance of at least $r$:
+  where the centre of a tool of radius $r$ can be \\
+\bottomrule
+\end{tabularx}
+\src{\file{include/camclip/experimental/medial.h}}
+\end{table}
+
+\paragraph{The largest circle.} The search bounds the clearance over boxes from above and below and stops when the
+two radii are within the tolerance. The lower radius comes from a computed distance less its error under G10, so its
+disk lies in the region. Where many centres reach the radius, as in a slot, the result gives one of them, the same on
+every run of one build; the gap between the two radii does not bound the distance to another best centre.
+
+\paragraph{The graph.} Each edge names the two sites it keeps its distance from: a segment, or the vertex at the start of
+a segment where the boundary turns into the region. A node is a convex corner (clearance 0), the centre of an arc that
+the disk touches along its length, a change of site, a junction of three or more edges, or the single node of a disk.
+Each edge is found from both sides, and the graph is returned only when every edge has its counterpart and these checks
+pass: every node is equally far from its sites within 8 times the tolerance of its component, the contacts of the edges
+and the disks of the nodes cover the whole boundary, the graph is connected, and it has one independent cycle for each
+hole. A component that fails a check is \code{Fallback} with its reason; the other components are not affected.
+
+Every convex corner has a branch, also a join that is smooth but for the fit of an arc or the digits of a file.
+\code{cornerBranches} gives what each is worth; leaving branches out is the caller's choice.
+
+\paragraph{Limits.} Loops that touch at a point and arcs of a radius over $2^{10}$ times their component are
+\code{Fallback}. A long slot turned against the axes needs boxes in proportion to its length over its width; the work
+limit \code{maxCells} (200\,000) ends such a search with \code{WorkLimit}.
+
+\section{Clearing with a Limited Engagement}\label{sec:ch19-clearing}
+
+The \emph{engagement} is the angle of the tool's rim that cuts. A straight side cut of depth $e$ with a tool of radius
+$r$ engages $\arccos(1 - e/r)$, which \code{sideCutEngagement(r, e)} returns. Paths of constant step-over engage much
+more wherever they turn into the stock. \code{clearingPaths} limits the engagement itself.
+
+The tool starts in the widest place of each part, on a circle of radius $r/2$ (\code{Entry}: the caller brings the tool
+to depth there), grows it by a spiral, and then follows the medial axis by arcs of the largest disks. Each step is the
+longest found for which the engagement stays within \code{ClearingOptions::engagement}, against all that is cleared
+before. The moves are of four kinds:
+
+\begin{description}
+  \item[\code{Entry}] The full circle at the start, or one point where the pocket is no wider than the tool or already
+    cleared there.
+  \item[\code{Cut}] Lines and true arcs, with the largest engagement found on it.
+  \item[\code{Link}] Inside what is cleared; it cuts nothing. \code{smooth} when it leaves, runs and arrives without a
+    corner.
+  \item[\code{Lead}] With \code{leads}: the head or tail of a cut where the tool reaches at most half of
+    \code{wallCusp} into material, to be fed like a link.
+\end{description}
+
+Every move starts where the one before it ends. The walls are left with cusps of at most \code{wallCusp} (default
+$0.01\,r$) for a pass along the boundary of \code{ClearingResult::centres}, the pocket shrunk by the tool radius, which
+no move leaves. Corners sharper than the tool stay uncut. With \code{bothDirections} each cut starts from its nearer
+end, so about half are conventional, with much shorter links.
+
+\paragraph{Rest machining.} The overload with a region \code{cleared} cuts only the pocket less \code{cleared}, less
+what lies within \code{wallCusp} of the walls (\code{ClearingResult::material}). The rim inside \code{cleared} counts as
+cut. Where some of a part is cleared, the tool starts there, at one point.
+
+\paragraph{How the limit is held.} Without \code{proveEngagement} the engagement of each step is found at samples of its
+circle and can miss a peak by a few hundredths of a degree. With it, each step is also proved within the limit by
+first- and second-order bounds over the whole circle and shortened where it is not, at about 1.5 to 3.5 times the time.
+A cut that cannot be held within 1.02 times the limit, at a sharp corner or in a place hardly wider than the tool, is
+counted in \code{ClearingPart::over}, so that the caller can slow the feed there.
+
+\section{Curves to Lines and Arcs}\label{sec:ch19-curves}
+
+\code{fitCurve} replaces a rational B-spline by lines and arcs. A \code{Spline} holds a degree (1 to 25), control points,
+weights (empty: all 1) and knots (empty: one B\'ezier curve). Two functions make one from other data:
+
+\begin{description}
+  \item[\code{ellipseArc}] The exact arc of an ellipse (DXF \code{ELLIPSE}) from its centre, major half axis, ratio and
+    parameter range, as rational quadratic pieces of at most a quarter turn.
+  \item[\code{splineThrough}] The clamped cubic B-spline through fit points (DXF \code{SPLINE} with fit points), with
+    the spacing of \code{FitKnots} and optional end tangents.
+\end{description}
+
+The path starts at the start of the curve and ends at its end, and their Hausdorff distance is at most
+\code{CurveOptions::tol}. The distance is proved, not sampled: for each arc the curve's distance to its centre and the
+direction of its turn are polynomials whose Bernstein coefficients bound them over the whole stretch, and for each line
+the control points do. The path is made of biarcs that meet the curve with its own tangent, so it is tangent continuous
+wherever the curve is. With \code{smooth} false a single line or arc may span a stretch and segments may meet at a
+corner; every vertex still lies on the curve, with fewer segments.
+
+\section{Their Tests}\label{sec:ch19-tests}
+
+Each header has tests of its own in the default suite (table~\ref{tab:ch19-tests}). They check the results against
+reference functions of the tests, not against the library's own arithmetic.
+
+\begin{table}[htbp]
+\centering
+\caption{The tests of the experimental planar headers}\label{tab:ch19-tests}
+\small
+\begin{tabularx}{\linewidth}{@{}P{3.4cm}L@{}}
+\toprule
+\textbf{Test} & \textbf{What it checks} \\
+\midrule
+\tname{t_medial_disk} & Both radii against closed forms; points above the upper radius by sampling; inward offsets on
+  both sides; moves, turns, reflections, exact scaling and every outcome \\
+\tname{t_medial_axis} & The clearance of nodes, samples and extrema, the contacts and their sides, the sampling error;
+  completeness by disks grown from random points; the parts for many radii against inward offsets; shapes with
+  their numbers rounded to 2 to 11 decimals \\
+\tname{t_clearing}, six parts & With a meter that knows only the positions of the paths: no centre past
+  \code{centres}, the engagement of cuts and links, every point the tool can reach covered, smooth links; rest
+  machining, leads and notches; the same bit for bit when scaled by a power of two \\
+\tname{t_curves} & 20\,001 points of each curve within \code{tol} of the path, and the path within \code{tol} of the
+  curve, evaluated by de Boor's algorithm; the turn at smooth vertices; fit points; \code{smooth} false \\
+\bottomrule
+\end{tabularx}
+\src{\file{tests/unit}; \file{docs/medial-axis.md}, \file{docs/clearing.md}, \file{docs/curves.md}.}
+\end{table}
+
+The design notes give the measured worst cases, the length of the paths and the time of each function.

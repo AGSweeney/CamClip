@@ -206,9 +206,21 @@ void crossingPass(Workspace& ws, std::int32_t allPairsBelow)
                 const double tiny = std::ldexp(eps, -600);
                 r = pt(std::fabs(common.x) < tiny ? 0.0 : common.x, std::fabs(common.y) < tiny ? 0.0 : common.y);
             } else {
-                if (!xOnPiece(P.x, X[k]) || !xOnPiece(Q.x, X[k]))
-                    continue;
-                r = xRoundPoint(X[k], eps);
+                // A meet shown to be a common stored end u of both curves is that double point: the tests on the
+                // pieces take it as such (the filters decide them, an end of a piece by its description), and
+                // it rounds to itself (+0.0 below eps 2^-600; the decision of X2 it replaces counted as its).
+                Point u;
+                if (fast && xMeetIsEnd(P.x.curve, Q.x.curve, X, lastN, k, u)) {
+                    const XPoint U = XPoint::at(u);
+                    if (!xOnPiece(P.x, U) || !xOnPiece(Q.x, U) || !xKernelShortcut(K, XFamily::X2))
+                        continue;
+                    const double tiny = std::ldexp(eps, -600);
+                    r = pt(std::fabs(u.x) < tiny ? 0.0 : u.x, std::fabs(u.y) < tiny ? 0.0 : u.y);
+                } else {
+                    if (!xOnPiece(P.x, X[k]) || !xOnPiece(Q.x, X[k]))
+                        continue;
+                    r = xRoundPoint(X[k], eps);
+                }
             }
             if (!finite(r)) {
                 // Never inside the domain (Theorem 14 (b)): a kernel error, counted, and

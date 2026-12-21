@@ -33,22 +33,81 @@ namespace camclip {
 namespace detail {
 namespace {
 
-// sign * mag * 2^exp, mag little-endian 32-bit words without high zero words; 0 has sign 0.
+// Little-endian 32-bit words: up to kInline of them in place (the values of an arc's
+// decisions), more on the heap (where exponents far apart are aligned).
+class Mag {
+public:
+    static constexpr std::size_t kInline = 24;
+    std::size_t          size() const { return m_n; }
+    bool                 empty() const { return m_n == 0; }
+    std::uint32_t*       data() { return m_n > kInline ? m_heap.data() : m_inline; }
+    const std::uint32_t* data() const { return m_n > kInline ? m_heap.data() : m_inline; }
+    std::uint32_t&       operator[](std::size_t i) { return data()[i]; }
+    std::uint32_t        operator[](std::size_t i) const { return data()[i]; }
+    std::uint32_t        back() const { return data()[m_n - 1]; }
+    void                 assign(std::size_t n, std::uint32_t v)
+    {
+        if (n > kInline)
+            m_heap.assign(n, v);
+        else
+            std::fill(m_inline, m_inline + n, v);
+        m_n = n;
+    }
+    // To n words, the new ones v (n at least the size).
+    void grow(std::size_t n, std::uint32_t v)
+    {
+        if (n <= m_n)
+            return;
+        if (n > kInline) {
+            if (m_n <= kInline)
+                m_heap.assign(m_inline, m_inline + m_n);
+            m_heap.resize(n, v);
+        } else {
+            std::fill(m_inline + m_n, m_inline + n, v);
+        }
+        m_n = n;
+    }
+    // The first n words (n at most the size).
+    void shrink(std::size_t n)
+    {
+        if (n <= kInline && m_n > kInline)
+            std::copy(m_heap.begin(), m_heap.begin() + static_cast<std::ptrdiff_t>(n), m_inline);
+        else if (n > kInline)
+            m_heap.resize(n);
+        m_n = n;
+    }
+    // Without the k lowest words (k at most the size).
+    void dropLow(std::size_t k)
+    {
+        std::uint32_t* w = data();
+        std::copy(w + k, w + m_n, w);
+        shrink(m_n - k);
+    }
+
+private:
+    std::uint32_t              m_inline[kInline] = {};
+    std::vector<std::uint32_t> m_heap;
+    std::size_t                m_n = 0;
+};
+
+// sign * mag * 2^exp, mag without high zero words; 0 has sign 0.
 struct Dy {
-    int                        sign = 0;
-    std::vector<std::uint32_t> mag;
-    long                       exp = 0;
+    int  sign = 0;
+    Mag  mag;
+    long exp = 0;
 };
 
 void trim(Dy& x)
 {
-    while (!x.mag.empty() && x.mag.back() == 0)
-        x.mag.pop_back();
+    std::size_t n = x.mag.size();
+    while (n > 0 && x.mag[n - 1] == 0)
+        --n;
+    x.mag.shrink(n);
     std::size_t low = 0;
     while (low < x.mag.size() && x.mag[low] == 0)
         ++low;
     if (low > 0) {
-        x.mag.erase(x.mag.begin(), x.mag.begin() + static_cast<std::ptrdiff_t>(low));
+        x.mag.dropLow(low);
         x.exp += 32 * static_cast<long>(low);
     }
     if (x.mag.empty()) {
@@ -66,7 +125,9 @@ Dy fromDouble(double v)
     const double f = std::frexp(std::fabs(v), &e);   // [0.5, 1), exact for subnormals too
     const std::uint64_t m = static_cast<std::uint64_t>(std::ldexp(f, 53));
     x.sign = v < 0.0 ? -1 : 1;
-    x.mag = {static_cast<std::uint32_t>(m & 0xffffffffu), static_cast<std::uint32_t>(m >> 32)};
+    x.mag.assign(2, 0);
+    x.mag[0] = static_cast<std::uint32_t>(m & 0xffffffffu);
+    x.mag[1] = static_cast<std::uint32_t>(m >> 32);
     x.exp = e - 53;
     trim(x);
     return x;
@@ -100,11 +161,12 @@ Dy mul(const Dy& a, const Dy& b)
 }
 
 // The magnitude of x shifted left by s >= 0 bits.
-std::vector<std::uint32_t> shifted(const std::vector<std::uint32_t>& m, long s)
+Mag shifted(const Mag& m, long s)
 {
     const std::size_t words = static_cast<std::size_t>(s / 32);
     const int bits = static_cast<int>(s % 32);
-    std::vector<std::uint32_t> r(m.size() + words + 1, 0);
+    Mag r;
+    r.assign(m.size() + words + 1, 0);
     for (std::size_t i = 0; i < m.size(); ++i) {
         const std::uint64_t t = static_cast<std::uint64_t>(m[i]) << bits;
         r[i + words] |= static_cast<std::uint32_t>(t & 0xffffffffu);
@@ -113,7 +175,7 @@ std::vector<std::uint32_t> shifted(const std::vector<std::uint32_t>& m, long s)
     return r;
 }
 
-int compareMag(const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b)
+int compareMag(const Mag& a, const Mag& b)
 {
     std::size_t na = a.size(), nb = b.size();
     while (na > 0 && a[na - 1] == 0)
@@ -135,10 +197,10 @@ Dy add(const Dy& a, const Dy& b)
     if (b.sign == 0)
         return a;
     const long e = std::min(a.exp, b.exp);
-    std::vector<std::uint32_t> ma = shifted(a.mag, a.exp - e), mb = shifted(b.mag, b.exp - e);
+    Mag ma = shifted(a.mag, a.exp - e), mb = shifted(b.mag, b.exp - e);
     const std::size_t n = std::max(ma.size(), mb.size()) + 1;
-    ma.resize(n, 0);
-    mb.resize(n, 0);
+    ma.grow(n, 0);
+    mb.grow(n, 0);
     Dy x;
     x.exp = e;
     x.mag.assign(n, 0);
@@ -154,8 +216,8 @@ Dy add(const Dy& a, const Dy& b)
         const int c = compareMag(ma, mb);
         if (c == 0)
             return Dy();
-        const std::vector<std::uint32_t>& big = c > 0 ? ma : mb;
-        const std::vector<std::uint32_t>& small = c > 0 ? mb : ma;
+        const Mag& big = c > 0 ? ma : mb;
+        const Mag& small = c > 0 ? mb : ma;
         std::int64_t borrow = 0;
         for (std::size_t i = 0; i < n; ++i) {
             std::int64_t t = static_cast<std::int64_t>(big[i]) - small[i] - borrow;

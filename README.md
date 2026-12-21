@@ -31,9 +31,11 @@ See it working: the
 [interactive comparison](https://agsweeney.github.io/CamClip/clip-vs-clipper2.html) clips arc
 tool paths against a pocket with CamClip and with Clipper2, side by side.
 
-Version 1.2.0: the planar API of `include/camclip` is frozen for version 1; the 3D geometry
+Version 1.3.0: the planar API of `include/camclip` is frozen for version 1; the 3D geometry
 (frames, 3D paths, layered solids and cutter sweeps) is in headers of its own
-(`camclip/camclip3d.h`). MIT licence.
+(`camclip/camclip3d.h`). Experimental headers in `include/camclip/experimental`, outside the
+frozen API, give the medial axis, pocket clearing with a limited engagement, free-form curves to
+lines and arcs, and bounds of sloped 3D cuts. MIT licence.
 
 ## Quick start
 
@@ -148,12 +150,12 @@ The long tests (label `long`) run only with `ctest -C Long`. Put local paths in 
 | Dependencies | None (C++17 standard library) | None (C++17) | Rust: 4 small crates; C++: none (C++14, header only) | Boost, plus GMP and MPFR or Boost.Multiprecision | Boost |
 | Licence | MIT | BSL-1.0 | MIT or Apache-2.0 (Rust); MIT (C++) | GPL-3.0+ or LGPL-3.0+ by package, or commercial [^cgallic] | BSL-1.0 |
 
-Maturity and speed: CamClip is 1.2.0, a new library from one developer; the others are
+Maturity and speed: CamClip is 1.3.0, a new library from one developer; the others are
 established projects. CamClip puts correctness first. It has no published head-to-head benchmark
 of booleans and offsets against Clipper2, and on dense polygon work it should be expected to be
 slower. Most of its own speed targets are not met: on one core of an Intel Xeon W-2255,
 `makeRegion` of an 18,684-segment drawing with an outside and an inside 3 mm offset takes
-403 ms against a target of 150 ms (the manual's table of timing targets, in chapter 1, lists
+397 ms against a target of 150 ms (the manual's table of timing targets, in chapter 1, lists
 every workload). The `clip_vs_clipper2` example, where CamClip is faster, is its best case: arc
 tool paths that Clipper2 must flatten first.
 
@@ -456,7 +458,7 @@ except `std::bad_alloc` when memory runs out. `inDomain()` makes the decision up
 
 ## Examples
 
-[`examples/`](examples) holds six programs (see their READMEs):
+[`examples/`](examples) holds seven programs (see their READMEs):
 
 - [`clip_vs_clipper2`](examples/clip_vs_clipper2) clips arc tool paths against a pocket and
   draws them beside Clipper2's flattened result; it needs the Clipper2 oracle. Its page is the
@@ -467,6 +469,8 @@ except `std::bad_alloc` when memory runs out. `inDomain()` makes the decision up
 - [`stock3d`](examples/stock3d) replays plain numeric moves (rapids, feeds, arcs in centre form
   with explicit turns) into 3D paths, cuts a disc of stock with them, and checks the volumes and
   sections against closed forms; it also shows how each refusal is reported.
+- [`medial_axis`](examples/medial_axis) finds the medial axis of a pocket, its necks and the parts a
+  round tool reaches, and draws them (experimental API, [docs/medial-axis.md](docs/medial-axis.md)).
 - [`profile_lines`](examples/profile_lines) writes G-code on the lines of a DXF, with arcs as
   G2/G3.
 - [`gcode_trim`](examples/gcode_trim) trims a G-code program to a boundary. It is a separate

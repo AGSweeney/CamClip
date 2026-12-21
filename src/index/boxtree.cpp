@@ -249,7 +249,9 @@ void BoxTree::build(const Box* boxes, std::size_t count)
     other.assign(count, 0);
     for (std::size_t i = 0; i < count; ++i)
         order[i] = static_cast<std::int32_t>(i);
-    for (int pass = 0; pass < 4; ++pass) {
+    // A few boxes: a stable insertion sort, the same order without the passes over 256 digits.
+    const std::size_t kInsertionSort = 64;
+    for (int pass = 0; pass < 4 && count > kInsertionSort; ++pass) {
         const int shift = 8 * pass;
         std::size_t start[257] = {};
         for (std::size_t i = 0; i < count; ++i)
@@ -263,6 +265,15 @@ void BoxTree::build(const Box* boxes, std::size_t count)
         }
         order.swap(other);
     }
+    if (count <= kInsertionSort)
+        for (std::size_t i = 1; i < count; ++i) {
+            const std::int32_t item = order[i];
+            const std::uint32_t k = key[static_cast<std::size_t>(item)];
+            std::size_t j = i;
+            for (; j > 0 && key[static_cast<std::size_t>(order[j - 1])] > k; --j)
+                order[j] = order[j - 1];
+            order[j] = item;
+        }
 
     // Level 0: the leaves in Hilbert order. Level k: one box per group of FanOut boxes of
     // level k - 1. The top level has one box.

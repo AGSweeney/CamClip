@@ -4,6 +4,7 @@
 
 #include "boolean/fastpath.h"
 
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <utility>
@@ -12,7 +13,9 @@
 #include "camclip/query.h"
 #include "core/pathops.h"
 #include "core/region_access.h"
+#include "core/threadstate.h"
 #include "geom/arcmath.h"
+#include "geom/primdist.h"
 #include "index/boxtree.h"
 
 namespace camclip {
@@ -160,6 +163,152 @@ Region withCopiedSubtrees(const Region& arrangement, const Region* const* operan
     }
     RegionAccess::finish(out);
     return out;
+}
+
+namespace {
+struct SeparatedState {
+    bool disabled = false;
+    long count = 0;
+};
+SeparatedState& separatedState()
+{
+    return perThread<SeparatedState>();
+}
+} // namespace
+
+void setSeparatedForTest(bool enabled) { separatedState().disabled = !enabled; }
+bool separatedEnabled() { return !separatedState().disabled; }
+long& separatedCount() { return separatedState().count; }
+
+bool separatedOperands(const Region* const* operands, const std::uint8_t* channelOf, std::size_t count, double eps,
+                       bool (*select)(const std::int32_t* w, const void* ctx), const void* ctx, Region& out)
+{
+    if (count < 2 || !(eps > 0.0))
+        return false;
+    const double gap = 8.0 * eps;
+    std::size_t loops = 0;
+    for (std::size_t k = 0; k < count; ++k) {
+        if (channelOf[k] > 1)
+            return false;
+        loops += operands[k]->size();
+    }
+    if (loops == 0)
+        return false;
+    // Item 1, for every two operands whose grown boxes meet: the segments of the one with fewer
+    // segments that come near the other's box go into a tree; those of the other are taken one by
+    // one against it, and the first pair not apart ends the test.
+    std::vector<Seg> seg;
+    std::vector<Box> box;
+    BoxTree tree;
+    for (std::size_t i = 0; i < count; ++i)
+        for (std::size_t j = i + 1; j < count; ++j) {
+            const Region *ri = operands[i], *rj = operands[j];
+            if (ri->empty() || rj->empty() || !BoxTree::meet(BoxTree::grown(ri->bounds(), gap), BoxTree::grown(rj->bounds(), gap)))
+                continue;
+            if (ri->segmentCount() > rj->segmentCount())
+                std::swap(ri, rj);
+            const Box Ki = BoxTree::grown(ri->bounds(), gap), Kj = BoxTree::grown(rj->bounds(), gap);
+            seg.clear();
+            box.clear();
+            for (const Contour& c : ri->contours()) {
+                if (!BoxTree::meet(BoxTree::grown(c.bounds, gap), Kj))
+                    continue;
+                const std::size_t m = c.path.v.size();
+                for (std::size_t k = 0; k < m; ++k) {
+                    const Seg s{c.path.v[k].p, c.path.v[(k + 1) % m].p, c.path.v[k].bulge};
+                    const Box b = BoxTree::grown(segBounds(s.a, s.b, s.bulge), gap);
+                    if (!BoxTree::meet(b, Kj))
+                        continue;
+                    seg.push_back(s);
+                    box.push_back(b);
+                }
+            }
+            if (seg.empty())
+                continue;
+            tree.build(box.data(), box.size());
+            for (const Contour& c : rj->contours()) {
+                if (!BoxTree::meet(BoxTree::grown(c.bounds, gap), Ki))
+                    continue;
+                const std::size_t m = c.path.v.size();
+                for (std::size_t k = 0; k < m; ++k) {
+                    const Seg s{c.path.v[k].p, c.path.v[(k + 1) % m].p, c.path.v[k].bulge};
+                    const Box b = BoxTree::grown(segBounds(s.a, s.b, s.bulge), gap);
+                    if (!BoxTree::meet(b, Ki))
+                        continue;
+                    bool apart = true;
+                    tree.overlaps(b, [&](std::int32_t q) {
+                        apart = distSegSeg(s, seg[static_cast<std::size_t>(q)]) > gap;
+                        return apart;
+                    });
+                    if (!apart)
+                        return false;
+                }
+            }
+        }
+    // Item 4.
+    for (std::size_t k = 0; k < count; ++k)
+        if (!mayBypass(*operands[k], 0, static_cast<std::int32_t>(operands[k]->size()), eps))
+            return false;
+    // Item 5: no operand has a vertex twice (loops that touch, or a loop through one point twice).
+    // How such loops are written depends on which side the material is (two touching discs, one
+    // pinched hole), so they are left to the arrangement.
+    {
+        std::vector<std::pair<double, double>> at;
+        for (std::size_t k = 0; k < count; ++k) {
+            at.clear();
+            for (const Contour& c : operands[k]->contours())
+                for (const Vertex& v : c.path.v)
+                    at.emplace_back(v.p.x, v.p.y);
+            std::sort(at.begin(), at.end());
+            if (std::adjacent_find(at.begin(), at.end()) != at.end())
+                return false;
+        }
+    }
+    // Item 2: the winding of each other operand at a loop's first vertex (1 inside: the number of
+    // its loops that hold the vertex is odd).
+    auto inside = [](const Region& r, Point p) {
+        int n = 0;
+        for (const Contour& c : r.contours()) {
+            const Box& b = c.bounds;
+            if (p.x < b.xmin || p.x > b.xmax || p.y < b.ymin || p.y > b.ymax)
+                continue;
+            n += locateLoop(c.path, p, 0.0) == Location::Inside ? 1 : 0;
+        }
+        return (n & 1) != 0;
+    };
+    Paths kept;
+    for (std::size_t k = 0; k < count; ++k)
+        for (const Contour& c : operands[k]->contours()) {
+            const Point p = c.path.v[0].p;
+            std::int32_t w[2] = {0, 0};
+            for (std::size_t j = 0; j < count; ++j)
+                if (j != k && inside(*operands[j], p))
+                    ++w[channelOf[j]];
+            ++w[channelOf[k]];
+            const bool left = select(w, ctx);
+            --w[channelOf[k]];
+            if (left != select(w, ctx))
+                kept.push_back(c.path);
+        }
+    // Item 3.
+    if (kept.empty()) {
+        out = RegionAccess::assemble(kept, {}, eps);
+        return out.status() == Status::Ok;
+    }
+    const Nesting nesting = nestLoops(kept, eps);
+    for (std::size_t i = 0; i < kept.size(); ++i)
+        if (nesting.crossing[i] || nesting.duplicateOf[i] >= 0)
+            return false;                         // never (item 3); the general path then decides
+    out = RegionAccess::assemble(kept, nesting.parent, eps);
+    if (out.status() != Status::Ok)
+        return false;
+    // A line is stored with bulge +0.0, as the arrangement stores it (a loop turned the other way
+    // has -0.0).
+    for (Contour& c : RegionAccess::contours(out))
+        for (Vertex& v : c.path.v)
+            if (v.bulge == 0.0)
+                v.bulge = 0.0;
+    return true;
 }
 
 } // namespace detail

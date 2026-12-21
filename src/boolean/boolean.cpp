@@ -19,6 +19,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <unordered_map>
 #include <vector>
 
 #include "arr/topology.h"
@@ -242,6 +245,20 @@ Region regionOperationAt(const Region* const* operands, const std::uint8_t* chan
     std::vector<detail::Subtree> subtrees;
     std::vector<std::uint8_t> enters;
     detail::bypassPartition(operands, count, eps, none, subtrees, enters);
+    // Where subtrees enter the arrangement only because their boxes meet, the operands may still
+    // be apart (a loop inside another's hole or material): fastpath.h, separated operands.
+    if (!none && detail::separatedEnabled() && std::find(enters.begin(), enters.end(), 1) != enters.end()) {
+        Region out;
+        if (detail::separatedOperands(operands, channelOf, count, eps, select, ctx, out)) {
+            rep.eps = eps;
+            int contours = 0;
+            for (std::size_t k = 0; k < count; ++k)
+                contours += static_cast<int>(operands[k]->size());
+            rep.bypassedContours = contours;
+            ++detail::separatedCount();
+            return out;
+        }
+    }
 
     if (local && !none && detail::windowCutEnabled()) {
         Region out;
@@ -337,6 +354,167 @@ Region booleanOfRegions(BoolOp op, const Region& a, const Region& b, const Optio
 
 } // namespace
 
+namespace {
+
+// A segment and its exact reverse (the same ends swapped, the bulge negated, bit for bit) add opposite windings along the
+// same curve: together they change no winding number anywhere, so the region is the same under every fill rule without
+// them. Faces of a drawing that share an edge (a section split along a seam, a loop given twice in both directions) have
+// many; the noding would merge each pair exactly, at the cost of the exact stage. The pairs are dropped here and the
+// segments left of the loops that lost one are linked into closed loops again (each vertex keeps as many segments in as
+// out). Loops that lose nothing are kept as they are. Nothing is dropped when the bounds of what is left are not those
+// of the input, so that the eps and the frame of the call are the same.
+bool cancelReversePairs(const std::vector<const Path*>& in, Paths& out)
+{
+    struct Seg {
+        Point  a, b;
+        double bulge;
+        Tag    tag;
+        int    loop;
+        bool   gone;
+    };
+    struct Key {
+        std::uint64_t w[5];
+        bool operator==(const Key& o) const { return std::memcmp(w, o.w, sizeof w) == 0; }
+    };
+    struct Hash {
+        std::size_t operator()(const Key& k) const
+        {
+            std::uint64_t h = 0x9e3779b97f4a7c15ULL;
+            for (const std::uint64_t x : k.w)
+                h = (h ^ x) * 0xff51afd7ed558ccdULL ^ (h >> 31);
+            return static_cast<std::size_t>(h);
+        }
+    };
+    const auto bits = [](double v) {
+        std::uint64_t u = 0;
+        std::memcpy(&u, &v, sizeof u);
+        return u;
+    };
+    const auto keyOf = [&](Point a, Point b, double bulge) { return Key{{bits(a.x), bits(a.y), bits(b.x), bits(b.y), bits(bulge)}}; };
+    // First a cheap test that some segment's reverse may be there: a table of 64-bit fingerprints of the segments
+    // (equal segments have equal fingerprints; a match of fingerprints alone only sends the input to the full pass).
+    {
+        const Hash hash;
+        std::size_t total = 0;
+        for (const Path* p : in)
+            total += p->v.size();
+        std::size_t size = 16;
+        while (size < 2 * total)
+            size *= 2;
+        std::vector<std::uint64_t> table(size, 0);
+        const auto print = [&](Point a, Point b, double bulge) {
+            const std::uint64_t h = static_cast<std::uint64_t>(hash(keyOf(a, b, bulge)));
+            return h == 0 ? 1 : h;
+        };
+        bool maybe = false;
+        for (const Path* p : in) {
+            const std::vector<Vertex>& v = p->v;
+            for (std::size_t i = 0; i < v.size() && !maybe; ++i) {
+                const Point a = v[i].p, b = v[(i + 1) % v.size()].p;
+                const std::uint64_t back = print(b, a, -v[i].bulge);
+                for (std::size_t k = back & (size - 1); table[k] != 0; k = (k + 1) & (size - 1))
+                    if (table[k] == back) {
+                        maybe = true;
+                        break;
+                    }
+                std::size_t k = print(a, b, v[i].bulge) & (size - 1);
+                while (table[k] != 0)
+                    k = (k + 1) & (size - 1);
+                table[k] = print(a, b, v[i].bulge);
+            }
+            if (maybe)
+                break;
+        }
+        if (!maybe)
+            return false;
+    }
+    std::vector<Seg> seg;
+    for (std::size_t l = 0; l < in.size(); ++l) {
+        const std::vector<Vertex>& v = in[l]->v;
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const Point b = v[(i + 1) % v.size()].p;
+            seg.push_back(Seg{v[i].p, b, v[i].bulge, v[i].tag, static_cast<int>(l), false});
+        }
+    }
+    std::unordered_map<Key, std::vector<std::size_t>, Hash> open;
+    std::size_t dropped = 0;
+    for (std::size_t i = 0; i < seg.size(); ++i) {
+        const Seg& g = seg[i];
+        if (g.a.x == g.b.x && g.a.y == g.b.y)
+            continue;
+        auto it = open.find(keyOf(g.b, g.a, -g.bulge));
+        if (it != open.end() && !it->second.empty()) {
+            seg[it->second.back()].gone = true;
+            seg[i].gone = true;
+            it->second.pop_back();
+            dropped += 2;
+            continue;
+        }
+        open[keyOf(g.a, g.b, g.bulge)].push_back(i);
+    }
+    if (dropped == 0)
+        return false;
+    std::vector<char> touched(in.size(), 0);
+    for (const Seg& g : seg)
+        if (g.gone)
+            touched[static_cast<std::size_t>(g.loop)] = 1;
+    Box before, after;
+    for (const Path* p : in)
+        if (!p->v.empty())
+            detail::extendBox(before, detail::pathBounds(*p));
+    // The segments left of the loops that lost one, by their start; zero-length ones are left out (no winding).
+    std::unordered_map<Key, std::vector<std::size_t>, Hash> from;
+    for (std::size_t i = 0; i < seg.size(); ++i) {
+        const Seg& g = seg[i];
+        if (!touched[static_cast<std::size_t>(g.loop)])
+            continue;
+        if (g.gone || (g.a.x == g.b.x && g.a.y == g.b.y)) {
+            seg[i].gone = true;
+            continue;
+        }
+        from[keyOf(g.a, g.a, 0.0)].push_back(i);
+    }
+    Paths linked;
+    for (std::size_t i = 0; i < seg.size(); ++i) {
+        if (seg[i].gone || !touched[static_cast<std::size_t>(seg[i].loop)])
+            continue;
+        Path p;
+        std::size_t k = i;
+        for (;;) {
+            Seg& g = seg[k];
+            g.gone = true;
+            Vertex v;
+            v.p = g.a;
+            v.bulge = g.bulge;
+            v.tag = g.tag;
+            p.v.push_back(v);
+            if (g.b.x == seg[i].a.x && g.b.y == seg[i].a.y)
+                break;
+            std::vector<std::size_t>& next = from[keyOf(g.b, g.b, 0.0)];
+            while (!next.empty() && seg[next.back()].gone)
+                next.pop_back();
+            if (next.empty())
+                return false;                // cannot happen (in = out at every vertex); keep the input
+            k = next.back();
+            next.pop_back();
+        }
+        p.closed = true;
+        linked.push_back(std::move(p));
+    }
+    out.clear();
+    for (std::size_t l = 0; l < in.size(); ++l)
+        if (!touched[l])
+            out.push_back(*in[l]);
+    for (Path& p : linked)
+        out.push_back(std::move(p));
+    for (const Path& p : out)
+        if (!p.v.empty())
+            detail::extendBox(after, detail::pathBounds(p));
+    return !(after.xmin != before.xmin || after.xmax != before.xmax || after.ymin != before.ymin || after.ymax != before.ymax);
+}
+
+} // namespace
+
 Region makeRegion(const Paths& closedPaths, FillRule rule, const Options& opt, Report* report)
 {
     const detail::ExtendedPrecision precision;   // the library's FP environment (fpenv.h)
@@ -350,6 +528,23 @@ Region makeRegion(const Paths& closedPaths, FillRule rule, const Options& opt, R
         if (!p.closed)
             ++open;
     closedCopies.reserve(open);
+    Paths cancelled;
+    {
+        std::vector<const Path*> all;
+        all.reserve(closedPaths.size());
+        for (const Path& p : closedPaths)
+            all.push_back(&p);
+        if (closedPaths.size() > 1 && cancelReversePairs(all, cancelled)) {
+            for (const Path& p : cancelled) {
+                detail::NodingPath n;
+                n.path = &p;
+                n.channel = 0;
+                n.role = detail::Boundary;
+                np.push_back(n);
+            }
+            return detail::runRegionOperation(np.data(), np.size(), opt.eps, selectChannel0, &rule, report);
+        }
+    }
     for (const Path& p : closedPaths) {
         detail::NodingPath n;
         if (p.closed) {

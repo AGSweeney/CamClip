@@ -367,9 +367,11 @@ Table~\ref{tab:ch18-platforms} gives the platforms on which the 3D tests pass. T
 \tname{t_geometry3}, \tname{t_path3}, \tname{t_layered}, \tname{t_sweep3}, \tname{r_release3}, \tname{t_bench3d},
 the two 3D examples and the six listing tests \tname{t_manual3d_overview} to \tname{t_manual3d_guarantees}, which
 compile the listings of Part~IV and read the chapters of this manual. The column ``Default suite'' gives the tests
-that passed: 91 of 91 is the whole suite with Clipper2.
+that passed: 105 of 105 is the whole suite with Clipper2.
 The long parts run the same checks on many more random cases (label \code{long}, configuration
-\code{Long}).
+\code{Long}). Each long part ran on one platform; the column gives the parts that ran there, and together they are
+all of them: \tname{t_geometry3} 8, \tname{t_path3} 8, \tname{t_layered} 4, \tname{t_sweep3} 4, \tname{t_ramp3} 6
+and \tname{r_release3} 4, all passed.
 
 \begin{table}[htbp]
 \centering
@@ -379,22 +381,23 @@ The long parts run the same checks on many more random cases (label \code{long},
 \toprule
 \textbf{Platform} & \textbf{Default suite} & \textbf{Long parts of the 3D tests} & \textbf{Sanitizers} \\
 \midrule
-Windows 11 x86-64, MinGW-w64 GCC 13.1 & 91 of 91 & --- (Debug: the 3D unit tests, \tname{r_release3}, \tname{t_headers}, \tname{t_bench3d} and both
-  3D examples) & --- \\
-Windows x86-64, MSVC 2022 (17.14) & 91 of 91 & --- & --- \\
-Linux x86-64, glibc, GCC 15.3 & 91 of 91 & --- & ASan, UBSan \\
-Linux x86-64, glibc, GCC 11.4 & 91 of 91 & \tname{t_layered} 4/4, \tname{t_sweep3} 4/4, \tname{t_ramp3} 6/6,
-  \tname{r_release3} 4/4 & --- \\
-Alpine Linux x86-64, musl, GCC 13.2 & 91 of 91 & --- & --- \\
-Linux ARM64, glibc, GCC 13.3 & 91 of 91 & --- & --- \\
-macOS ARM64, Apple Clang 21 & 91 of 91 & \tname{t_geometry3} 8/8, \tname{t_path3} 8/8, \tname{t_ramp3} 6/6 & ASan, UBSan \\
+Windows 11 x86-64, MinGW-w64 GCC 13.1 & 105 of 105 & --- & --- \\
+Windows x86-64, MSVC 2022 (17.14) & 105 of 105 & --- & --- \\
+Linux x86-64, glibc, GCC 15.3 & 105 of 105 & \tname{t_geometry3} 7, \tname{t_path3} 4, \tname{t_layered} 4,
+  \tname{t_sweep3} 2, \tname{t_ramp3} 3 & ASan, UBSan \\
+Linux x86-64, glibc, GCC 11.4 & 105 of 105 & \tname{t_path3} 2, \tname{t_ramp3} 1, \tname{r_release3} 1 & --- \\
+Alpine Linux x86-64, musl, GCC 13.2 & 105 of 105 & \tname{t_ramp3} 2 & --- \\
+Linux ARM64, glibc, GCC 13.3 & 105 of 105 & \tname{r_release3} 2 & --- \\
+macOS ARM64, Apple Clang 21 & 105 of 105 & \tname{t_geometry3} 1, \tname{t_path3} 2, \tname{t_sweep3} 2,
+  \tname{r_release3} 1 & ASan, UBSan \\
 \bottomrule
 \end{tabularx}
 \src{\file{docs/geometry3d.md} section 8}
 \end{table}
 
 The sanitizer runs use \code{-fsanitize=address,undefined -fno-sanitize-recover=all}. They cover the four 3D unit
-tests, \tname{r_release3}, the examples, \tname{t_headers}, \tname{t_bench3d} and the main planar unit tests. On
+tests, \tname{r_release3}, the examples, \tname{t_headers}, \tname{t_bench3d}, the main planar unit tests and the
+tests of the experimental planar headers (Part~V). On
 macOS ARM64 the planar test \tname{t_threads} stops on an alignment report inside the standard library's
 \code{<regex>} and passes with \code{-fno-sanitize=alignment}. On Linux x86-64 \tname{t_domain} runs under
 UndefinedBehaviorSanitizer alone, because it checks an allocation failure that AddressSanitizer reports first. No

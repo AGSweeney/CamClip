@@ -8,6 +8,10 @@ enum class FillRule { NonZero, EvenOdd, Positive, Negative };
 enum class BoolOp   { Union, Intersection, Difference, Xor };
 
 // Any closed paths, any orientation, crossing or overlapping, resolved by the fill rule.
+// A segment and its exact reverse (the same ends swapped, the bulge negated, bit for bit) change no winding
+// number and are dropped before the noding when the bounds of the rest are those of the input (faces that share
+// an edge, a loop given in both directions); the result is the region without them, and Tag::Shared and the
+// tags of the output are those of the segments left.
 Region makeRegion(const Paths& closedPaths, FillRule rule = FillRule::NonZero,
                   const Options& opt = Options(), Report* report = nullptr);
 Region makeRegion(const Path& closedPath, FillRule rule = FillRule::NonZero,

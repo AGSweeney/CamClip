@@ -3,6 +3,57 @@
 All notable changes to CamClip are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.3.0
+
+### Speed
+
+The results are the same as those of 1.2.0, bit for bit, except where stated.
+
+- `makeRegion` takes a segment and its exact reverse out before the noding (faces of a CAD section that
+  share an edge, a loop given both ways) when the bounds of the rest are those of the input, and links
+  the rest into loops again. A table of segment fingerprints decides first whether any such pair may be
+  there. On such input a vertex of the result can move by about one eps, since the rest is welded
+  without the pairs; the region is that of the input without the pairs (test `t_pairs`, under every fill
+  rule). A meet of two curves that is shown to be a common stored end is taken as that point
+  without the exact stage.
+- A boolean whose operands come nowhere within 8 eps of each other (a band between two offsets, an island
+  in a hole) keeps or drops each loop by the selection on its two sides and nests the kept loops again,
+  without an arrangement (test `t_separated` compares the two).
+- Less fixed cost per operation: two arcs on one circle are found from their ends, a single output loop
+  is nested without the order and containment work, the integers of an exact box and the terms of an
+  exact area are kept inline for small inputs, and the filter stages scale by powers of two without a
+  library call.
+- On one core of an Intel Xeon W-2255 (medians of three runs of `bench 3 0 targets`, against 1.2.0
+  on the same host): the `sweep` of an 8-segment insert takes 0.060 ms along a line instead of 0.077,
+  0.166 ms along an arc instead of 0.239, and its 60-edge polygon along an arc 1.98 ms instead of 2.90;
+  `intersectionArea` of that sweep with a part it does not reach 0.012 ms instead of 0.240; a back-plot
+  frame 2.68 ms instead of 3.00; a pocket ladder of 14 rings 9.53 ms instead of 10.65; `poolOffsets` of
+  8 parts 2.50 ms instead of 4.46; bird1 as a pocket of 29 rings 2.29 s instead of 2.38. Miter and
+  square offsets of bird1 and bird2 take 5.1 to 6.2 and 8.0 to 10.2 times the round offset, instead of
+  6.9 to 8.3 and 10.5 to 12.9. bird1 with an outside and an inside 3 mm offset takes 398 ms instead of
+  403; the same calls on bird1 with every 18th vertex (1,040 lines) take 20 ms. On an AMD EPYC
+  4124P, `makeRegion` of the closed pencil of 1,000 lines takes 327 s instead of 380 to 391.
+
+### Experimental
+
+None of these headers is part of the supported API or included by `camclip/camclip.h`; their names
+and results may change. Each has a design note in `docs` and chapter 19 of the manual (Part V).
+
+- `camclip/experimental/medial.h`: `largestInscribedCircle`, bounded from both sides; `medialAxis` of
+  a region of lines and arcs, every component checked (equal distances at the nodes, the boundary
+  covered by the contacts, connected, one cycle for each hole) or `Fallback`; `sampleEdge`;
+  `cornerBranches` and `edgesWithout`; `clearanceEvents` and `clearanceParts`, where a round tool fits.
+  The case runner has the operations `inscribed_circle` and `medial_axis`; the example
+  `examples/medial_axis` draws a graph. Tests `t_medial_disk`, `t_medial_axis`, `medial_letters`.
+- `camclip/experimental/clearing.h`: `clearingPaths`, the paths of a round tool that clear a pocket at
+  one depth with the engagement held to a limit, following the medial axis; both directions, a
+  cusp limit on the walls, `proveEngagement`, link radius, leads, and rest machining after an earlier
+  tool (`cleared`). Test `t_clearing` (six parts) checks every result with an independent meter.
+- `camclip/experimental/curves.h`: `fitCurve`, rational B-splines (Bezier, DXF and STEP splines,
+  NURBS) and exact ellipse arcs (`ellipseArc`) to lines and biarcs within a tolerance proved by
+  Bernstein bounds, tangent continuous where the curve is, or with fewer segments (`smooth = false`);
+  `splineThrough` for splines given by fit points. Test `t_curves`.
+
 ## 1.2.0
 
 ### Fixed

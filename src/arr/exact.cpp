@@ -151,11 +151,22 @@ public:
             std::memmove(d, d + k, (m_n - k) * sizeof(u32));
         m_n = k < m_n ? m_n - k : 0;
     }
+    // Inline, as every push_back and assign calls it and nearly every call has room already.
     void reserve(std::size_t count)
     {
+        if (count > (m_big ? m_heap.size() : kInline))
+            grow(count);
+    }
+
+private:
+#if defined(__GNUC__)
+    __attribute__((noinline))
+#elif defined(_MSC_VER)
+    __declspec(noinline)
+#endif
+    void grow(std::size_t count)
+    {
         const std::size_t cap = m_big ? m_heap.size() : kInline;
-        if (count <= cap)
-            return;
         std::vector<u32> v = m_big ? std::move(m_heap) : takeWords(count);
         if (!m_big) {
             v.assign(m_inl, m_inl + m_n);
@@ -169,7 +180,6 @@ public:
         m_big = true;
     }
 
-private:
     void copyFrom(const Words& o)
     {
         m_n = 0;
@@ -261,10 +271,17 @@ Big bigOf(double d)
         nonFiniteSeen() = true;
         return r;
     }
-    int ex = 0;
-    const double fr = std::frexp(std::fabs(d), &ex);
-    u64 mant = static_cast<u64>(std::ldexp(fr, 53));
-    long e = static_cast<long>(ex) - 53;
+    // d = mant 2^e from its bits: the hidden bit added for a normal number, the exponent of the
+    // subnormals (2^-1074) for the rest.
+    u64 bits = 0;
+    std::memcpy(&bits, &d, sizeof bits);
+    const long field = static_cast<long>((bits >> 52) & 0x7ffu);
+    u64 mant = bits & ((u64(1) << 52) - 1);
+    long e = -1074;
+    if (field != 0) {
+        mant |= u64(1) << 52;
+        e = field - 1075;
+    }
     while ((mant & 1u) == 0) {
         mant >>= 1;
         ++e;
@@ -279,19 +296,24 @@ Big bigOf(double d)
 
 void shiftLeft(const Words& a, long k, Words& out)
 {
-    out.assign(static_cast<std::size_t>(k / 32), 0u);
+    const std::size_t z = static_cast<std::size_t>(k / 32), n = a.size();
     const int b = static_cast<int>(k % 32);
+    out.assign(z + n + 1, 0u);
+    const u32* const s = a.data();
+    u32* const d = out.data() + z;
     u32 carry = 0;
-    for (const u32 w : a) {
-        if (b == 0) {
-            out.push_back(w);
-        } else {
-            out.push_back((w << b) | carry);
-            carry = w >> (32 - b);
+    if (b == 0) {
+        for (std::size_t i = 0; i < n; ++i)
+            d[i] = s[i];
+    } else {
+        for (std::size_t i = 0; i < n; ++i) {
+            d[i] = (s[i] << b) | carry;
+            carry = s[i] >> (32 - b);
         }
     }
-    if (carry)
-        out.push_back(carry);
+    d[n] = carry;
+    if (carry == 0)
+        out.pop_back();
 }
 
 int cmpMag(const Words& a, const Words& b)
@@ -344,9 +366,14 @@ Big operator+(const Big& a, const Big& b)
     if (b.s == 0)
         return a;
     const long e = std::min(a.e, b.e);
-    Words A, B;
-    shiftLeft(a.m, a.e - e, A);
-    shiftLeft(b.m, b.e - e, B);
+    // The operand at the lower exponent is taken as it is; only the other is shifted.
+    Words shifted;
+    if (a.e != e)
+        shiftLeft(a.m, a.e - e, shifted);
+    else if (b.e != e)
+        shiftLeft(b.m, b.e - e, shifted);
+    const Words& A = a.e != e ? shifted : a.m;
+    const Words& B = b.e != e ? shifted : b.m;
     Big r;
     r.e = e;
     if (a.s == b.s) {
@@ -455,6 +482,30 @@ KernelState& kstate();
 // A product whose bound falls below 2^-960 could have lost bits to underflow: the value is then
 // marked bad and the stage abstains.
 
+// 2^k, k in [-1022, 1023].
+inline double pow2(int k)
+{
+    const u64 bits = static_cast<u64>(k + 1023) << 52;
+    double d;
+    std::memcpy(&d, &bits, sizeof d);
+    return d;
+}
+
+// v 2^k, the same as std::ldexp(v, k): a product by 2^k where it is exact (checked by the product
+// by 2^-k coming back to v, which also holds with the x87 precision set below 64 bits) and normal,
+// or v is 0 (its sign kept), which is nearly always; std::ldexp, a call into the library, for the
+// rest.
+template <class T>
+inline T times2(T v, int k)
+{
+    if (k >= -1022 && k <= 1022) {
+        const T r = v * static_cast<T>(pow2(k));
+        if (v == T(0) || (std::fabs(r) >= std::numeric_limits<T>::min() && r * static_cast<T>(pow2(-k)) == v))
+            return r;
+    }
+    return std::ldexp(v, k);
+}
+
 const double kF0Up = 1.0 + 0x1p-50;     // m is rounded up: (1 - u)^2 (1 + 2^-50) > 1
 const double kF0Tiny = 0x1p-960;
 
@@ -493,8 +544,8 @@ inline F0 operator*(const F0& a, const F0& b)
 inline F0 scale2(const F0& a, int k)
 {
     F0 r = a;
-    r.v = std::ldexp(a.v, k);
-    r.m = std::ldexp(a.m, k);
+    r.v = times2(a.v, k);
+    r.m = times2(a.m, k);
     if (a.m != 0.0 && (r.m < kF0Tiny || !std::isfinite(r.m)))
         r.bad = true;
     return r;
@@ -569,11 +620,11 @@ inline F1 operator*(const F1& a, const F1& b)
 inline F1 scale2(const F1& a, int k)
 {
     F1 r = a;
-    r.v = std::ldexp(a.v, k);
-    r.e = std::ldexp(a.e, k);
+    r.v = times2(a.v, k);
+    r.e = times2(a.e, k);
     // Scaling down can underflow and round: the bound takes kTiny then, also for an exact value
     // (e = 0) that did not come back whole (scaling up again is exact).
-    if (k < 0 && (r.e != Ld(0.0) || std::ldexp(r.v, -k) != a.v))
+    if (k < 0 && (r.e != Ld(0.0) || times2(r.v, -k) != a.v))
         r.e += kTiny1;
     r.bad = a.bad || !std::isfinite(r.v) || !std::isfinite(r.e);
     return r;
@@ -2816,9 +2867,61 @@ int xCurvesMeet(const XCurve& c1, const XCurve& c2, XPoint out[2])
     return n == kInvalid ? 0 : n;
 }
 
+// Whether meet k of the n common points X of the Segment curves c1 and c2 is a common stored end u of both (a double
+// point). Both curves pass through their stored ends, so a common end is one of their common points: with one common
+// point and one common end, that is the end; with two, meet k is the common end that the interval of the other meet
+// (stage 1) shows to differ from it. False where that is not shown.
+bool xMeetIsEnd(const XCurve& c1, const XCurve& c2, const XPoint X[2], int n, int k, Point& u)
+{
+    if (c1.kind != XCurve::Kind::Segment || c2.kind != XCurve::Kind::Segment || n < 1 || n > 2 || k < 0 || k >= n)
+        return false;
+    Point common[2];
+    int   m = 0;
+    for (const Point a : {c1.a, c1.b})
+        for (const Point b : {c2.a, c2.b})
+            if (same(a, b) && (m == 0 || !same(common[0], a)) && m < 2)
+                common[m++] = a;
+    if (m == 0)
+        return false;
+    if (n == 1) {
+        if (m != 1)
+            return false;
+        u = common[0];
+        return true;
+    }
+    KernelState& ks = kstate();
+    if (ks.stage != XStage::All)
+        return false;
+    const XPoint& other = X[1 - k];
+    const PointIntervals* v = pointIntervals(ks, other);
+    if (!v)
+        return false;
+    const Point o = anchorOf(other);
+    if (!std::isfinite(o.x) || !std::isfinite(o.y))
+        return false;
+    int found = -1;
+    for (int j = 0; j < m; ++j) {
+        const LPoint q = localDouble(common[j], o);
+        const bool apart = q.x + q.e < v->x.lo || q.x - q.e > v->x.hi || q.y + q.e < v->y.lo || q.y - q.e > v->y.hi;
+        if (!apart)
+            continue;
+        if (m == 1 || found >= 0)
+            found = m == 1 ? j : -2;           // with two common ends, exactly one may be shown apart from the other meet
+        else
+            found = j;
+    }
+    if (found < 0)
+        return false;
+    u = common[found];
+    return true;
+}
+
 bool xOnPiece(const XPiece& piece, const XPoint& X)
 {
     KernelState& ks = kstate();
+    // An end of the piece, by its description, is on it: the piece is closed.
+    if (ks.stage == XStage::All && (sameDescription(X, piece.s) || sameDescription(X, piece.e)))
+        return kernelShortcutIn(ks, XFamily::X7);
     if (shortcutsOn(ks)) {
         const int q = clearOnPiece(ks, piece, X);
         if (q != kUnk)

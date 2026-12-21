@@ -235,3 +235,9 @@
 % A key on the keyboard (the user manual).
 \newcommand{\kbd}[1]{\mbox{\fboxsep=1.2pt\fcolorbox{rulegray}{codebg}{\sffamily\footnotesize\strut #1}}}
 \usepackage{bookmark}
+
+% Room for table and figure numbers such as 12.10 in the lists of tables and figures.
+\makeatletter
+\renewcommand*\l@table{\@dottedtocline{1}{1.5em}{2.8em}}
+\renewcommand*\l@figure{\@dottedtocline{1}{1.5em}{2.8em}}
+\makeatother

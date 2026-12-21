@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "arr/topology.h"
+#include "boolean/fastpath.h"
 #include "boolean/localcut.h"
 #include "boolean/windowcut.h"
 #include "boolean_oracle.h"
@@ -702,6 +703,9 @@ int main(int argc, char** argv)
 {
     const std::uint64_t seed = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 20261219u;
     const int count = argc > 2 ? std::atoi(argv[2]) : 12;
+    // The local cut and the window are what is measured here: differences whose operands are apart
+    // (fastpath.h, separated operands; t_separated) are made with them too.
+    detail::setSeparatedForTest(false);
     Rng rng(seed);
     fixed(rng);
     refusals(rng);

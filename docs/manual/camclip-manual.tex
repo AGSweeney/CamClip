@@ -13,7 +13,7 @@
 
 \newcommand{\docnumber}{CC-PM-100}
 \newcommand{\docrevision}{Draft}
-\newcommand{\swversion}{CamClip 1.2.0}
+\newcommand{\swversion}{CamClip 1.3.0}
 \newcommand{\docdate}{December 2026}
 
 
@@ -182,7 +182,7 @@ bound (chapter~\ref{ch:3d-guarantees}). Every test of the default suite passes (
 of this manual come from the optional sample drawings (bird1, bird2, Breakme), which are not distributed with CamClip;
 section~\ref{sec:ch11-suite} tells you what a clean clone runs.
 The cost budgets of G8 on dense input are not all met. The speed targets are reported, not enforced,
-and most are not met: bird1 at 3~mm takes about 347~ms against the requirement of 300~ms.
+and most are not met: bird1 at 3~mm takes about 397~ms against the requirement of 300~ms.
 Section~\ref{sec:ch01-open} gives the measured times and each open item, with its evidence.
 
 \section*{How to read this manual}
@@ -196,6 +196,8 @@ check each guarantee.
 Part~IV tells you how to use the 3D geometry. Read chapter~\ref{ch:3d-overview} first. Then read
 chapters~\ref{ch:3d-frames} to~\ref{ch:3d-cuts} in order, because each one uses the types of the chapter before it.
 Chapter~\ref{ch:3d-guarantees} gives the guarantees, the limits and the measured speed.
+
+Part~V gives the experimental planar headers: the medial axis, clearing and curves (chapter~\ref{ch:experimental}).
 
 The appendices give the API reference and a glossary.
 
@@ -228,6 +230,9 @@ table or a figure gives the file that holds the value.
 \input{chapters/ch16-3d-solids}
 \input{chapters/ch17-3d-cuts}
 \input{chapters/ch18-3d-guarantees}
+
+\part{Experimental Planar Headers}
+\input{chapters/ch19-experimental}
 
 \input{chapters/appendices}
 

@@ -1788,7 +1788,7 @@ L10 & The driver on the catalogue: each channel of closed loops through \code{ma
 \tname{d_region} & \code{makeRegion} against Clipper2 under the four fill rules, by bracketing: membership (DR1),
   area (DR2), status \code{Ok} at attempt 0 (DR3), the tree against \code{PolyTreeD} (DR4). \\
 \tname{t_region_cost} & R1 and R2: \code{node} and \code{makeRegion} on \textit{bird1} under 30~ms and 100~ms
-  (measured 36.1 and 59.2~ms on an Intel Xeon W-2255, where R1 is over its budget). R3 and R4: the filter frame and the fast paths change no arrangement. \\
+  (measured 35.8 and 58.6~ms on an Intel Xeon W-2255, where R1 is over its budget). R3 and R4: the filter frame and the fast paths change no arrangement. \\
 \bottomrule
 \end{tabularx}
 \src{the headers of \file{tests/unit/t\_label.cpp}, \file{tests/property/p\_region.cpp},
@@ -1822,9 +1822,9 @@ These items are open (items 1 to 3 of section~\ref{sec:ch01-items}):
   of one more pass of labels and extraction. Attempt 1 is kept, because it is the only defence against a defect of
   the labeller.
 \item \textbf{Cost on dense input.} No test measures the budgets of G8 on dense input, and not all are met. The
-  closed pencil of \num{1000} lines meeting within $\tol$: \code{makeRegion} takes 380 to 391~s (two runs) on an AMD EPYC 4124P
+  closed pencil of \num{1000} lines meeting within $\tol$: \code{makeRegion} takes 327 to 328~s (two runs) on an AMD EPYC 4124P
   (\code{bench\_workload -{}-full}), against 2~s for \code{node} in each orientation. Fifty tangent circles:
-  \code{node} takes 0.13~s and \code{makeRegion} 0.13~s, against 0.5~s (Intel Core i9-14900T). Twenty circles
+  \code{node} takes 0.04~s and \code{makeRegion} 0.04~s, against 0.5~s (Intel Xeon W-2255). Twenty circles
   through one stored point with radius ratios from 0.99 to $1 - 10^{-12}$: \code{makeRegion} takes 0.024 to
   0.045~s; other placements of the touch point have no cost measurement. The results are correct
   (\code{Ok} at attempt~0); \tname{t_region_cost} passes as configured.

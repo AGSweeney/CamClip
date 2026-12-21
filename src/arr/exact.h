@@ -140,6 +140,9 @@ struct XPrim {
 // X1. The common points of two curves: -1 if they are the same curve, else their number (0, 1
 // or 2), written to out[0 .. n) in the order of XPoint::Meet.
 int xCurvesMeet(const XCurve& c1, const XCurve& c2, XPoint out[2]);
+// Whether meet k of the n points X that xCurvesMeet gave for the Segment curves c1 and c2 is shown to be a common
+// stored end u of both; false where it is not shown.
+bool xMeetIsEnd(const XCurve& c1, const XCurve& c2, const XPoint X[2], int n, int k, Point& u);
 
 // X1, X7. Whether the point X, which lies on piece.curve, lies on the closed piece.
 bool xOnPiece(const XPiece& piece, const XPoint& X);

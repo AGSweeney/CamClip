@@ -534,8 +534,59 @@ int bitLength(std::uint64_t x)
     return x ? n + 1 : n;
 }
 
+// A list kept inline up to N items and on the heap beyond: no allocation for the short paths
+// of most calls. Items are not initialised until written.
+template <class T, std::size_t N>
+class SmallList {
+public:
+    SmallList() = default;
+    SmallList(const SmallList&) = delete;
+    SmallList& operator=(const SmallList&) = delete;
+    void reserve(std::size_t n)
+    {
+        if (n > N)
+            heap_.reserve(n);
+    }
+    void push(const T& x)
+    {
+        if (n_ < N) {
+            in_[n_++] = x;
+            return;
+        }
+        if (n_ == N)
+            heap_.assign(in_, in_ + N);
+        heap_.push_back(x);
+        ++n_;
+    }
+    // n items of zero; what was there is dropped.
+    void zeroed(std::size_t n)
+    {
+        n_ = n;
+        if (n <= N)
+            std::fill(in_, in_ + n, T{});
+        else
+            heap_.assign(n, T{});
+    }
+    std::size_t size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    T* data() { return n_ <= N ? in_ : heap_.data(); }
+    const T* data() const { return n_ <= N ? in_ : heap_.data(); }
+    const T* begin() const { return data(); }
+    const T* end() const { return data() + n_; }
+
+private:
+    T              in_[N];
+    std::vector<T> heap_;
+    std::size_t    n_ = 0;
+};
+
 class ExactArea {
 public:
+    ExactArea() = default;
+    ExactArea(const ExactArea&) = delete;
+    ExactArea& operator=(const ExactArea&) = delete;
+    // Room for n terms.
+    void reserve(std::size_t n) { terms_.reserve(n); }
     // x y 2^shift, x and y finite.
     void addProduct(double x, double y, int shift)
     {
@@ -550,7 +601,7 @@ public:
         mulWide(mx, my, t.hi, t.lo);
         t.exp = static_cast<long>(qx) + qy + shift;
         t.neg = nx != ny;
-        terms_.push_back(t);
+        terms_.push(t);
     }
     // m 2^e, m finite.
     void addScaled(double m, int e)
@@ -559,9 +610,10 @@ public:
             return;
         Term t;
         int q = 0;
+        t.hi = 0;
         significandOf(m, t.lo, q, t.neg);
         t.exp = static_cast<long>(q) + e;
-        terms_.push_back(t);
+        terms_.push(t);
     }
     // Forms the exact sum of the terms; its sign: +1, -1, 0.
     int settle();
@@ -571,14 +623,14 @@ public:
     double scaled(int& e) const;
 
 private:
-    struct Term {
-        std::uint64_t hi = 0, lo = 0;
-        long          exp = 0;
-        bool          neg = false;
+    struct Term {        // every field written by addProduct and addScaled
+        std::uint64_t hi, lo;
+        long          exp;
+        bool          neg;
     };
-    static void addWord(std::vector<std::uint64_t>& acc, std::size_t at, std::uint64_t w)
+    static void addWord(std::uint64_t* acc, std::size_t size, std::size_t at, std::uint64_t w)
     {
-        for (; w != 0 && at < acc.size(); ++at) {
+        for (; w != 0 && at < size; ++at) {
             const std::uint64_t s = acc[at] + w;
             w = s < w ? 1u : 0u;
             acc[at] = s;
@@ -586,20 +638,21 @@ private:
     }
     bool bit(long i) const
     {
-        if (i < 0 || i >= static_cast<long>(64 * mag_.size()))
+        if (i < 0 || i >= static_cast<long>(64 * magWords_))
             return false;
-        return ((mag_[static_cast<std::size_t>(i / 64)] >> (i % 64)) & 1u) != 0;
+        return ((mag()[static_cast<std::size_t>(i / 64)] >> (i % 64)) & 1u) != 0;
     }
     bool anyBelow(long i) const      // a bit set under bit i
     {
         if (i <= 0)
             return false;
         const std::size_t whole = static_cast<std::size_t>(i / 64);
-        for (std::size_t k = 0; k < whole && k < mag_.size(); ++k)
-            if (mag_[k] != 0)
+        const std::uint64_t* m = mag();
+        for (std::size_t k = 0; k < whole && k < magWords_; ++k)
+            if (m[k] != 0)
                 return true;
         const int part = static_cast<int>(i % 64);
-        return part != 0 && whole < mag_.size() && (mag_[whole] & ((std::uint64_t(1) << part) - 1)) != 0;
+        return part != 0 && whole < magWords_ && (m[whole] & ((std::uint64_t(1) << part) - 1)) != 0;
     }
     // The magnitude divided by 2^lsb, rounded to an integer, ties to even (lsb >= top_ - 52,
     // so the result is at most 2^53).
@@ -613,8 +666,12 @@ private:
         return k;
     }
 
-    std::vector<Term>          terms_;
-    std::vector<std::uint64_t> mag_;     // the magnitude of the sum, in units of 2^base_
+    // The magnitude of the sum, in units of 2^base_: the last third of words_.
+    const std::uint64_t* mag() const { return words_.data() + 2 * magWords_; }
+
+    SmallList<Term, 32>          terms_;
+    SmallList<std::uint64_t, 48> words_;      // the positive and negative sums, then mag()
+    std::size_t                  magWords_ = 0;
     long                       base_ = 0;
     long                       top_ = -1;   // its highest set bit; -1 for 0
     bool                       neg_ = false;
@@ -622,12 +679,12 @@ private:
 
 int ExactArea::settle()
 {
-    mag_.clear();
+    magWords_ = 0;
     top_ = -1;
     neg_ = false;
     if (terms_.empty())
         return 0;
-    long lowest = terms_.front().exp, highest = lowest;
+    long lowest = terms_.begin()->exp, highest = lowest;
     for (const Term& t : terms_) {
         const int len = t.hi != 0 ? 64 + bitLength(t.hi) : bitLength(t.lo);
         lowest = std::min(lowest, t.exp);
@@ -637,15 +694,18 @@ int ExactArea::settle()
     // Every term lies below bit highest - lowest; their sum, of fewer than 2^64 terms, below
     // 64 more. Two words to spare.
     const std::size_t words = static_cast<std::size_t>((highest - lowest) / 64) + 3;
-    std::vector<std::uint64_t> pos(words, 0), neg(words, 0);
+    words_.zeroed(3 * words);
+    std::uint64_t* const pos = words_.data();
+    std::uint64_t* const neg = pos + words;
+    std::uint64_t* const mag = neg + words;
     for (const Term& t : terms_) {
-        std::vector<std::uint64_t>& acc = t.neg ? neg : pos;
+        std::uint64_t* const acc = t.neg ? neg : pos;
         const long s = t.exp - base_;
         const std::size_t at = static_cast<std::size_t>(s / 64);
         const int sh = static_cast<int>(s % 64);
-        addWord(acc, at, t.lo << sh);
-        addWord(acc, at + 1, sh != 0 ? (t.hi << sh) | (t.lo >> (64 - sh)) : t.hi);
-        addWord(acc, at + 2, sh != 0 ? t.hi >> (64 - sh) : 0u);
+        addWord(acc, words, at, t.lo << sh);
+        addWord(acc, words, at + 1, sh != 0 ? (t.hi << sh) | (t.lo >> (64 - sh)) : t.hi);
+        addWord(acc, words, at + 2, sh != 0 ? t.hi >> (64 - sh) : 0u);
     }
     int cmp = 0;
     for (std::size_t k = words; k-- > 0;)
@@ -655,21 +715,21 @@ int ExactArea::settle()
         }
     if (cmp == 0)
         return 0;
-    const std::vector<std::uint64_t>& big = cmp > 0 ? pos : neg;
-    const std::vector<std::uint64_t>& small = cmp > 0 ? neg : pos;
-    mag_.assign(words, 0);
+    const std::uint64_t* const big = cmp > 0 ? pos : neg;
+    const std::uint64_t* const small = cmp > 0 ? neg : pos;
     std::uint64_t borrow = 0;
     for (std::size_t k = 0; k < words; ++k) {
         const std::uint64_t d = big[k] - small[k];
         const std::uint64_t r = d - borrow;
         borrow = (big[k] < small[k] || d < borrow) ? 1u : 0u;
-        mag_[k] = r;
+        mag[k] = r;
     }
     for (std::size_t k = words; k-- > 0;)
-        if (mag_[k] != 0) {
-            top_ = static_cast<long>(64 * k) + bitLength(mag_[k]) - 1;
+        if (mag[k] != 0) {
+            top_ = static_cast<long>(64 * k) + bitLength(mag[k]) - 1;
             break;
         }
+    magWords_ = words;
     neg_ = cmp < 0;
     return cmp;
 }
@@ -815,6 +875,7 @@ bool areaTerms(const Path& path, ExactArea& acc)
     const std::size_t n = path.v.size();
     if (n < 2)
         return true;
+    acc.reserve(3 * n);
     for (const camclip::Vertex& v : path.v)
         if (!std::isfinite(v.p.x) || !std::isfinite(v.p.y))
             return false;

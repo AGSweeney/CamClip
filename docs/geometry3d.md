@@ -36,16 +36,16 @@ inner bound, never presented as an analytical solid).
 
 - The planar API (`camclip/camclip.h` and the headers it includes) is independent of the 3D
   geometry: no planar type has a 3D member, and `Status` and `Report` are those of the planar
-  API, with their values and fields. The version is 1.2.0: `versionMajor` 1, `versionMinor`
-  2, `versionPatch` 0, `versionPreRelease` empty, `versionString()` "1.2.0" (`t_headers`),
-  CMake `project(CamClip VERSION 1.2.0)` and the package version file made from it.
+  API, with their values and fields. The version is 1.3.0: `versionMajor` 1, `versionMinor`
+  3, `versionPatch` 0, `versionPreRelease` empty, `versionString()` "1.3.0" (`t_headers`),
+  CMake `project(CamClip VERSION 1.3.0)` and the package version file made from it.
 - `camclip/camclip.h` does **not** include the 3D headers. A program that uses only the planar
   API sees none of the 3D names and calls none of the 3D code. A program that wants the
   3D geometry includes `camclip/camclip3d.h` (or one of the four headers).
 - The 3D names live in namespace `camclip` and end in `3` (`Point3`, `Status3`, `Result3`) or are
   words of their own (`LayeredSolid`); none of them shadows a planar name.
 - The CMake package keeps `SameMajorVersion` compatibility, so `find_package(CamClip 1.0)`
-  finds the 1.2.0 package. The install consumer check (`config_install`) builds a planar
+  finds the 1.3.0 package. The install consumer check (`config_install`) builds a planar
   consumer that includes only `camclip/camclip.h` and a second one that includes
   `camclip/camclip3d.h`, makes, projects and lifts through a frame, splits a helix at a level
   and joins the pieces back, subtracts a pocket from a prism and checks its volume, and cuts a
@@ -1100,7 +1100,7 @@ answers for an exact guarantee).
 | V13, V14 (planar paths, tessellation) | derived; the deviation | 0.0453; 1.0000 (the sagitta reaches the deviation by design) | as V6 to V9 |
 | V15 to V19, V26, V27 (layered solids) | exact; derived | 0 wrong; boundaries at most 0.0107 of the bound (V16.4); volume sums 0.9999 (correct rounding) | long parts on Windows MinGW-w64 and the five Linux and macOS platforms; MSVC |
 | V20 to V23 (cuts) | exact; derived | 0 wrong; 0.1102 (V22.2); closed forms exact | long parts on Windows MinGW-w64 and the five Linux and macOS platforms; MSVC |
-| V24, V25 (release fixtures) | derived chain bounds; exact | 9.6e-10 (sections), 6.6e-9 (boundary), grid 0.0100 | Windows MinGW-w64 (Release and Debug), MSVC, Alpine Linux musl, Linux ARM64, macOS ARM64; Linux x86-64 GCC 15.3 and macOS ARM64 under sanitizers |
+| V24, V25 (release fixtures) | derived chain bounds; exact | 9.6e-10 (sections), 6.6e-9 (boundary), grid 0.0100 | Windows MinGW-w64, MSVC, Alpine Linux musl, Linux ARM64, macOS ARM64; Linux x86-64 GCC 15.3 and macOS ARM64 under sanitizers |
 | V28 (random invariants) | derived chain bounds | 5.7e-8 (V28.1 to V28.5), 5.4e-6 (V28.6); 0 wrong | long parts on Windows MinGW-w64, Alpine Linux musl, Linux ARM64 and macOS ARM64; the default cases on MSVC and MinGW-w64 Debug |
 
 ### 5.8 Claims not verified
@@ -1177,10 +1177,10 @@ The bounds of V6 to V14 are derived in their rows (section 5.2); the constants c
 
 The default suite is `ctest -E "t_noding_long_f8|bench_offset"` on a Release build (`-O2`;
 `-Wall -Wextra -Wpedantic -Wconversion -ffp-contract=off -Werror` on GCC and Clang, `/W4 /WX`
-on MSVC). With the Clipper2 oracle (the differential tests `d_*`) it has 91 tests (the sample
-drawings add checks inside tests, not tests); a clean clone, without Clipper2, has 78. Six of them,
+on MSVC). With the Clipper2 oracle (the differential tests `d_*`) it has 105 tests (the sample
+drawings add checks inside tests, not tests); a clean clone, without Clipper2, has 91. Six of them,
 `t_manual3d_overview` to `t_manual3d_guarantees`, compile and run the listings of Part IV of the
-manual and compare their printed output with the manual. With Clipper2, CTest discovers 679 tests
+manual and compare their printed output with the manual. With Clipper2, CTest discovers 693 tests
 (`ctest -N`, `ctest --show-only=json-v1`); outside their configuration these are disabled: 582
 with label `long` (configuration Long), 4 with label `bench` (configuration Bench) and
 `d_open_replay` (configuration Replay). No test has a skip property. `t_noding_long_f8` and
@@ -1188,29 +1188,35 @@ the benchmarks are excluded from every run below.
 
 | Platform | Default suite | Long parts of the 3D tests | Other runs |
 |---|---|---|---|
-| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 91 of 91 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,600 lines from 68 tests, 0 violated) | – | Debug: the four 3D unit tests, `r_release3`, `t_headers`, `t_bench3d` and both 3D examples, 9 of 9; `d_open_replay` (configuration Replay) passes |
-| Windows x86-64, MSVC 2022 (17.14, `/W4 /WX`) | 91 of 91 (Clipper2) | – | – |
-| Linux x86-64, glibc, GCC 15.3 | 91 of 91 | – | sanitizers (below) |
-| Linux x86-64, glibc, GCC 11.4 | 91 of 91 | `t_layered` 4/4, `t_sweep3` 4/4, `t_ramp3` 6/6, `r_release3` 4/4 | – |
-| Alpine Linux x86-64, musl, GCC 13.2 | 91 of 91 | – | – |
-| Linux ARM64, glibc, GCC 13.3 | 91 of 91 | – | – |
-| macOS ARM64 (long double = double), Apple Clang 21 | 91 of 91 (Clipper2) | `t_geometry3` 8/8, `t_path3` 8/8, `t_ramp3` 6/6 | sanitizers (below) |
+| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 105 of 105 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,670 lines from 77 tests, 0 violated) | – | – |
+| Windows x86-64, MSVC 2022 (17.14, `/W4 /WX`) | 105 of 105 (Clipper2; the configuration tests in a Ninja build) | – | – |
+| Linux x86-64, glibc, GCC 15.3 | 105 of 105 | `t_geometry3` 7, `t_path3` 4, `t_layered` 4, `t_sweep3` 2, `t_ramp3` 3 | sanitizers (below) |
+| Linux x86-64, glibc, GCC 11.4 | 105 of 105 | `t_path3` 2, `t_ramp3` 1, `r_release3` 1 | – |
+| Alpine Linux x86-64, musl, GCC 13.2 | 105 of 105 | `t_ramp3` 2 | – |
+| Linux ARM64, glibc, GCC 13.3 | 105 of 105 | `r_release3` 2 | – |
+| macOS ARM64 (long double = double), Apple Clang 21 | 105 of 105 (Clipper2) | `t_geometry3` 1, `t_path3` 2, `t_sweep3` 2, `r_release3` 1 | sanitizers (below) |
 
-On an Intel Core i9-14900T (Windows 11, MinGW-w64 GCC 13.1, Release) the default suite (91 tests)
-takes 601 s at `-j8` beside other work.
+On an Intel Core i9-14900T (Windows 11, MinGW-w64 GCC 13.1, Release) the default suite (105 tests)
+takes 464 s at `-j8` beside other work. On the GCC 11.4, Alpine, ARM64 and macOS platforms the
+suite ran one commit before the final version check of `t_headers`; `t_headers` ran again on the
+final commit there and passes.
 
-- **Long suite.** 182 of the 582 long tests ran for this release and pass, each on one of the three
-  Linux x86-64 platforms or on macOS ARM64 (section 12.5 of the manual lists them); `t_ramp3` ran on two.
-  The table gives the long parts of the 3D tests.
+- **Long suite.** All 582 long tests ran for this release and pass, the 400 parts of the F8 gate
+  (`t_noding_long_f8`) among them, each on one of five platforms: the two Linux x86-64 glibc
+  platforms, Alpine Linux, Linux ARM64 and macOS ARM64 (section 12.5 of the manual gives the
+  share of each). The table gives the long parts of the 3D tests that ran on each platform;
+  together they are all of them (`t_geometry3` 8, `t_path3` 8, `t_layered` 4, `t_sweep3` 4,
+  `t_ramp3` 6, `r_release3` 4).
 - **Skips inside tests**, on every platform: the timing gates (`CAMCLIP_TIMING_GATES` off), the
   B3.12 probe (not decided), and the platform-specific checks of `t_threads` (T5 runs on Windows
   only; T4 needs an x87 unit and is skipped on ARM64). Every platform reports the intended skip
   and the intended violated lines of `t_check`, the self-test of the test harness; no other
   guarantee line is violated.
 - **Sanitizers.** AddressSanitizer and UndefinedBehaviorSanitizer
-  (`-fsanitize=address,undefined -fno-sanitize-recover=all`) over 33 tests: the 3D unit tests with
-  `t_ramp3`, `r_release3`, `r_ramp3`, the examples, `t_headers`, `t_bench3d` and the main planar unit
-  tests. Apple Clang 21 on macOS ARM64 and GCC 15.3 on Linux x86-64 (leak detection on) give no report in
+  (`-fsanitize=address,undefined -fno-sanitize-recover=all`) over 46 tests: the 3D unit tests with
+  `t_ramp3`, `r_release3`, `r_ramp3`, the examples, `t_headers`, `t_bench3d`, the main planar unit
+  tests and the tests of the experimental planar headers (`t_medial_disk`, `t_medial_axis`,
+  `medial_letters`, the six parts of `t_clearing`, `t_curves`). Apple Clang 21 on macOS ARM64 and GCC 15.3 on Linux x86-64 (leak detection on) give no report in
   CamClip code. Two tests need other flags. `t_domain` checks that an output no memory holds (`splitArcs`
   with about `6e15` vertices) fails with `bad_alloc`, which AddressSanitizer reports as an error before
   any exception, so it runs under UndefinedBehaviorSanitizer alone and passes. On macOS `t_threads`
@@ -1219,7 +1225,7 @@ takes 601 s at `-j8` beside other work.
   sanitizers on Linux than its timeout of 900 s and runs there without one.
 - **Compilers**: GCC 11.4, 13.1, 13.2, 13.3 and 15.3, Apple Clang 21 and MSVC 2022 (17.14).
 - **Not run**: the long parts under sanitizers; MSVC sanitizers; the long tests on
-  Linux ARM64 and Windows. No random case has failed, so no failing case is minimised.
+  Windows. No random case has failed, so no failing case is minimised.
 
 ## 9. Test coverage
 

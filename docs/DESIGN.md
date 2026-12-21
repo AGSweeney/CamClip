@@ -396,6 +396,12 @@ for a union, an xor and the subject of a difference; dropped for an intersection
 a difference. Such a subtree is far enough from everything else that its membership, I1 and its
 place in the tree follow without computing; `src/boolean/fastpath.h` gives the argument.
 
+Where boxes meet but no segment of an operand comes within `8 eps` of a segment of another (a
+band between two offsets, an island in a hole), no arrangement is made at all: each loop lies
+wholly inside or outside every other operand, so it is kept or dropped by the selection on its two
+sides, and the kept loops are nested again. The result is the same, bit for bit, as the
+arrangement's; `src/boolean/fastpath.h` gives the argument and `t_separated` compares the two.
+
 In a difference the same holds loop by loop. A loop of the subject that comes within `32 eps`
 neither of the box of the clip nor of a loop that enters stays out, so a cut in a plate with a
 thousand holes costs the holes beside the cut. Where the plate's own outline stays out, a rectangle
@@ -623,7 +629,7 @@ The tests are built to find wrong answers, not to confirm expected ones:
 - **The guarantee report** (`docs/guarantees.md`) lists every numbered check of one run of the
   default suite: its bound, the measured worst case, and the fraction of the bound used. That run
   includes Clipper2 and the optional sample drawings (bird1, bird2, Breakme), which are not
-  distributed with CamClip. A clean clone runs 78 tests; the differential tests and the checks
+  distributed with CamClip. A clean clone runs 91 tests; the differential tests and the checks
   and timings of the sample drawings run only when that optional data is set up.
 
 The default suite passes on Windows x86-64 MinGW-w64 GCC 13.1, Windows x86-64 MSVC 2022, Linux
@@ -646,7 +652,7 @@ ones:
   proven for part of that family only, so read the status of such results.
 - **`simplify` of a region** holds its tolerance in one direction only.
 - Not in scope: Voronoi or medial-axis offsets, splines and ellipses as segment types (fit them
-  with `fitArcs`), exact coordinates of results, threads inside an operation, butt and square
+  with `fitArcs`, or the experimental `fitCurve`; the experimental `medial.h` gives the medial axis), exact coordinates of results, threads inside an operation, butt and square
   ends on open paths.
 
 ## 12. The 3D geometry

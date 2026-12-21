@@ -1,0 +1,11 @@
+camclip-case 1
+# DejaVu Sans, capitals 10 mm high: ".". 1 components, 4 segments.
+# From the font outlines of DejaVu Sans (LICENSE_DEJAVU.txt), curves fitted with arcs.
+op inscribed_circle tol 1e-7
+path closed
+v 1.466853137860082 0 0
+v 2.8801225994513029 0 0
+v 2.8801225994513029 1.7012817215363512 0
+v 1.466853137860082 1.7012817215363512 0
+end
+expect status ok radius 0.706635 tol 1.1e-6

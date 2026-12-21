@@ -86,5 +86,37 @@ void bypassPartition(const Region* const* operands, std::size_t count, double ep
 Region withCopiedSubtrees(const Region& arrangement, const Region* const* operands,
                           const std::vector<Subtree>& copy);
 
+// SEPARATED OPERANDS. When no segment of an operand comes within 8 eps of a segment of another
+// operand, the result needs no arrangement:
+//
+//   1. The gap. distSegSeg is exact to the last places of the size of the work (primdist.h), and
+//      eps is at least 32 ulp of it (options.h), so a computed gap above 8 eps is a true gap
+//      above 7 eps. Pairs are tested where the boxes of the two segments, grown by 8 eps, meet;
+//      other pairs are farther apart than that.
+//   2. Membership. Every loop of an operand then lies, all of it, inside or outside each other
+//      operand: it is connected and meets no boundary of the other. So the windings of the other
+//      channels are constant along it, those at its first vertex (located with tol 0: the
+//      vertex is farther than 7 eps from every other operand's loop). In its own channel the
+//      winding is 1 on its left and 0 on its right (a region's material lies left of each of
+//      its loops; loops of one operand do not overlap). The loop is a boundary of the result
+//      exactly when the selection differs on its two sides, which is the exact result: a
+//      point on no loop has the windings of the loops round it.
+//   3. I1 and G3. The result's loops are input loops bit for bit (G3 at 0). Loops of one
+//      operand are as disjoint as they were in it; loops of two operands are more than 7 eps
+//      apart. Their nesting is found again (nestLoops) and each is turned by its depth.
+//   4. The eps of the copied geometry: as item 4 above, every operand passes mayBypass at the
+//      operation's eps.
+//   5. The form of the loops. Loops of an operand that touch at a vertex (or a loop through one
+//      vertex twice) are written by the arrangement as the side of the material decides (two
+//      touching discs, one pinched hole); an operand with a vertex twice is left to it.
+// False where any of this does not hold (then nothing is made); else out is the result, at eps.
+bool separatedOperands(const Region* const* operands, const std::uint8_t* channelOf, std::size_t count, double eps,
+                       bool (*select)(const std::int32_t* w, const void* ctx), const void* ctx, Region& out);
+// For the tests only (per thread): false makes every operation without it; the count is of the
+// operations made with it.
+void setSeparatedForTest(bool enabled);
+bool separatedEnabled();
+long& separatedCount();
+
 } // namespace detail
 } // namespace camclip

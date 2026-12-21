@@ -48,7 +48,7 @@
 #   tools/<name>.cpp               one executable each
 
 cmake_minimum_required(VERSION 3.20)
-project(CamClip VERSION 1.2.0 LANGUAGES CXX)
+project(CamClip VERSION 1.3.0 LANGUAGES CXX)
 
 # Built on its own, CamClip builds its tests and tools and treats warnings as errors. Added to
 # another project with add_subdirectory(), it builds the library and nothing else, and leaves the
@@ -174,7 +174,7 @@ endif()
 # ---- The library --------------------------------------------------------------------------
 
 set(CAMCLIP_MODULE_DIRS
-    core geom measure polyline index query kernel arr boolean offset openoffset clip sweep geometry3 path3 layered sweep3 ramp3)
+    core geom measure polyline index query kernel arr boolean offset openoffset clip sweep geometry3 path3 layered sweep3 ramp3 medial)
 
 set(CAMCLIP_SOURCES "")
 foreach(module IN LISTS CAMCLIP_MODULE_DIRS)
@@ -512,6 +512,9 @@ set(CAMCLIP_TEST_ARGS_t_boolean 7 200 part 1/4)
 # together they run every section of t_offset 8 6 once. The whole run on one generator is
 # `t_offset 8 6` by hand; t_offset_long and t_offset_long_2 to _4 run the long form in the same parts.
 set(CAMCLIP_TEST_ARGS_t_offset 8 6 part 1/4)
+# Clearing: t_clearing (the fixed shapes), t_clearing_2 (outcomes, scale, proof, random), t_clearing_3 (rest machining) and
+# t_clearing_4 (links of a smaller radius, notches), t_clearing_5 (leads) and t_clearing_6 (steps).
+set(CAMCLIP_TEST_ARGS_t_clearing 20261220 40 part 1/6)
 # The shared-end shortcuts: t_shared_end compares the shared-end shortcuts of two arc pieces, and
 # of a line and an arc, with the exact kernel and the whole-part cover query of the run reduction with the
 # halving, on 60,000 pairs of each family and the offsets of 30 chains (about 20 s on one core);
@@ -536,6 +539,18 @@ if(TARGET t_offset)
         add_test(NAME t_offset_${part} COMMAND t_offset 8 6 part ${part}/4)
         set_tests_properties(t_offset_${part} PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
     endforeach()
+endif()
+if(TARGET t_clearing)
+    add_test(NAME t_clearing_2 COMMAND t_clearing 20261220 40 part 2/6)
+    set_tests_properties(t_clearing_2 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+    add_test(NAME t_clearing_3 COMMAND t_clearing 20261220 40 part 3/6)
+    set_tests_properties(t_clearing_3 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+    add_test(NAME t_clearing_4 COMMAND t_clearing 20261220 40 part 4/6)
+    set_tests_properties(t_clearing_4 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+    add_test(NAME t_clearing_5 COMMAND t_clearing 20261220 40 part 5/6)
+    set_tests_properties(t_clearing_5 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+    add_test(NAME t_clearing_6 COMMAND t_clearing 20261220 40 part 6/6)
+    set_tests_properties(t_clearing_6 PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
 endif()
 camclip_add_tests(property)
 if(TARGET p_openoffset)
@@ -1315,6 +1330,16 @@ if(NOT CTEST_CONFIGURATION_TYPE MATCHES \"^[Bb][Ee][Nn][Cc][Hh]$\")
 endif()
 ")
 endif()
+# The experimental largest circle (tools/bench_medial.cpp): t_bench_medial (label unit, default suite)
+# runs bench_medial --quick, medial_letters (label cases) replays tests/data/letters.
+if(TARGET bench_medial)
+    add_test(NAME t_bench_medial COMMAND bench_medial --quick)
+    set_tests_properties(t_bench_medial PROPERTIES LABELS unit TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+endif()
+if(TARGET ccl_run)
+    add_test(NAME medial_letters COMMAND ccl_run "${CMAKE_CURRENT_SOURCE_DIR}/tests/data/letters")
+    set_tests_properties(medial_letters PROPERTIES LABELS cases TIMEOUT ${CAMCLIP_TEST_TIMEOUT})
+endif()
 # The experimental ramp benchmark (tools/bench_ramp3.cpp): t_bench_ramp3 (label unit, default
 # suite) runs bench_ramp3 --quick; bench_ramp3 (label bench, configuration Bench) the table.
 if(TARGET bench_ramp3)
@@ -1409,5 +1434,6 @@ if(CAMCLIP_HAVE_CLIPPER2)
 endif()
 add_subdirectory(examples/fit_arcs)
 add_subdirectory(examples/helix_split)
+add_subdirectory(examples/medial_axis)
 add_subdirectory(examples/profile_lines)
 add_subdirectory(examples/stock3d)

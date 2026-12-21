@@ -126,6 +126,45 @@ std::int32_t rootOf(std::vector<std::int32_t>& parent, std::int32_t i)
     return i;
 }
 
+// Whether two arcs (bulges not 0, of at most half a turn) lie on one circle, from their ends:
+// 1 yes, 0 no, -1 not decided here. The answer of xCurvesMeet (one curve: -1), by other questions.
+//  - Both ends in common. The circle of a to b with bulge beta has its centre at
+//    m + (1 - beta^2) / (4 beta) perp(b - a), m the middle of a and b. So an arc of b to a with
+//    bulge gamma has the same centre (and, through a, the same radius) exactly when
+//    (1 - beta^2) / beta = -(1 - gamma^2) / gamma, that is (beta + gamma)(1 - beta gamma) = 0; an
+//    arc of a to b exactly when (beta - gamma)(1 + beta gamma) = 0. With |beta|, |gamma| <= 1 a
+//    product of +-1 is of two bulges of magnitude 1, compared as doubles.
+//  - Otherwise there are three different ends or more among the four. The circle of each
+//    holds its own two ends; it holds the other's ends that are not its own exactly when its
+//    condition there is 0 (xConditionSign). If both hold all of them, two circles share three
+//    different points and are one; if one fails to, the circles differ.
+int sameCircleByEnds(const XSeg& s, const XSeg& t)
+{
+    if (!(std::fabs(s.bulge) <= 1.0) || !(std::fabs(t.bulge) <= 1.0) || same(s.a, s.b) || same(t.a, t.b))
+        return -1;
+    const bool aa = same(s.a, t.a), ab = same(s.a, t.b), ba = same(s.b, t.a), bb = same(s.b, t.b);
+    if (aa && bb)
+        return s.bulge == t.bulge || (std::fabs(s.bulge) == 1.0 && t.bulge == -s.bulge) ? 1 : 0;
+    if (ab && ba)
+        return t.bulge == -s.bulge || (std::fabs(s.bulge) == 1.0 && t.bulge == s.bulge) ? 1 : 0;
+    const XCurve cs = XCurve::segment(s.a, s.b, s.bulge), ct = XCurve::segment(t.a, t.b, t.bulge);
+    for (const Point p : {t.a, t.b}) {
+        if (same(p, s.a) || same(p, s.b))
+            continue;
+        const int c = xConditionSign(cs, XPoint::at(p));
+        if (c != 0)
+            return c == 1 || c == -1 ? 0 : -1;
+    }
+    for (const Point p : {s.a, s.b}) {
+        if (same(p, t.a) || same(p, t.b))
+            continue;
+        const int c = xConditionSign(ct, XPoint::at(p));
+        if (c != 0)
+            return c == 1 || c == -1 ? 0 : -1;
+    }
+    return 1;
+}
+
 // Whether two segments have one exact curve.
 bool sameCurve(const XSeg& s, const XSeg& t)
 {
@@ -144,6 +183,11 @@ bool sameCurve(const XSeg& s, const XSeg& t)
     const Ld tol = circleSlack(c) + circleSlack(d);
     if (std::fabs(c.cx - d.cx) > tol || std::fabs(c.cy - d.cy) > tol || std::fabs(c.r - d.r) > tol)
         return false;
+    if (nodingFastPaths()) {
+        const int k = sameCircleByEnds(s, t);
+        if (k >= 0)
+            return k == 1;
+    }
     XPoint out[2];
     return xCurvesMeet(XCurve::segment(s.a, s.b, s.bulge), XCurve::segment(t.a, t.b, t.bulge), out) == -1;
 }

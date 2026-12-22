@@ -226,8 +226,21 @@ using FaceSelect = bool (*)(const std::int32_t* w, const void* ctx);
 // input segment each), geometry out (original rows and input bulges bit for bit where whole, the
 // apex rule elsewhere) with the exact output check and its split, slivers dropped
 // (G12), the tree by nest, C5. Returns false if C5 fired (out is then empty).
+// Many extractions on one topology, each of a few faces (the faces of a sketch): the selection per
+// cycle (sel, 1 for the selected cycles) and the darts whose cycle is selected, in increasing order,
+// in place of select. The work of a call is then of its darts, not of the arrangement; the result is
+// the same as with select. prepareExtractSubsets(ws) must run once after the topology is built.
+struct ExtractSubset {
+    const std::uint8_t*  sel;
+    const std::int32_t*  darts;
+    std::size_t          count;
+};
+void prepareExtractSubsets(const Workspace& ws);
+// For the tests only (per thread): sketchFaces extracts each face by a selection over the whole
+// arrangement, as before the subsets; the faces are the same bit for bit.
+void setSketchWholeExtractionForTest(bool on);
 bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ctx, Status status,
-                   Region& out);
+                   Region& out, const ExtractSubset* subset = nullptr);
 
 // ---- driver.cpp.
 

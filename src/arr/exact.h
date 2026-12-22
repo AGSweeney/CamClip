@@ -9,6 +9,7 @@
 #include <iterator>
 #include <utility>
 
+#include "arr/longdouble.h"
 #include "camclip/types.h"
 
 namespace camclip {
@@ -283,6 +284,22 @@ struct XKernel {
 XKernel xKernelOfThread();
 bool xKernelShortcut(XKernel k, XFamily family);
 int xDistanceCompare(XKernel k, const XPoint& X, const XPoint& Y, XLen r, double eps);
+
+// X8 for the many rays of one fan: the ray from v to b in long double, found once (the filter of
+// xAngleCompare: b - v within e in each coordinate, and its half when that is decided), and the
+// order of two such rays where it is clear of their errors. ok is false where the filters may not
+// be used (not all stages on, or not the x87 precision; nothing is counted) or b is not known
+// closely enough. xAngleOrderOfRays returns kRayOrderUnknown where it does not decide; its other
+// answers are those of xAngleCompare, and a caller counts each as a decision of X8
+// (xKernelShortcut).
+struct XRay {
+    Ld x = Ld(0.0), y = Ld(0.0), e = Ld(0.0);
+    int half = 0;
+    bool ok = false;
+};
+const int kRayOrderUnknown = 2;
+void xRayOf(XKernel k, Point v, const XPoint& b, XRay& out);
+int xAngleOrderOfRays(const XRay& a, const XRay& b);
 
 // ---- Sorting by the kernel.
 //

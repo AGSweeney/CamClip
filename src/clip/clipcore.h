@@ -49,6 +49,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "arr/arrangement.h"
 #include "camclip/clip.h"
 #include "camclip/query.h"
 #include "query/locator_impl.h"
@@ -66,6 +67,18 @@ struct ClipFrame {
 };
 ClipFrame clipFrame(const Box& regionBox, const Paths& paths, const Options& opt);
 ClipFrame clipFrame(const Box& regionBox, const Path& path, const Options& opt);
+
+// The kernel pieces of the segment from a to b (stored coordinates) in the local frame of origin o, as clip takes
+// them: an arc over half a turn split at its apex, an arc above the radius cap as chords with their ends on it, a
+// segment beyond 2^1021 in halves. Each piece has its curve, its ends, its length and the fractions [fa, fb] of the
+// source segment that it covers (by arc length). For the sketch tools (camclip/experimental/sketch.h).
+struct SegmentPiece {
+    Curve  cv;
+    Point  p0, p1;
+    double len = 0.0;
+    double fa = 0.0, fb = 1.0;
+};
+void segmentPieces(Point a, Point b, double bulge, Point o, double eps, std::vector<SegmentPiece>& out);
 
 // The location of p against the region whose loops are the closed paths of table: OnBoundary
 // within tol of a segment, else Inside for winding number 1 (3.4, I3). The same decisions as

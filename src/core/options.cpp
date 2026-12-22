@@ -301,7 +301,7 @@ double minTolerance(const Box& bounds)
 
 const char* versionString() noexcept
 {
-    return "1.3.0";
+    return "1.4.0";
 }
 
 } // namespace camclip

@@ -56,6 +56,35 @@ const XLen kOne{1, 0};
 const XLen kQuarter{1, -2};
 const XLen kSixteenth{1, -4};
 
+// True only where dist(p, S) > d for certain, in doubles: then S-b makes no strut of (p, S), as
+// the exact tests below would find (an end of S within delta_M of p is within d of p; otherwise
+// dist(p, S) > d fails the X11 test or the foot is not interior). A segment of at most half a turn
+// lies between its chord and the parallel at its sagitta s = |bulge| |b - a| / 2, on the side of
+// the bulge (a line: s = 0). With h the signed distance of p from the chord's line, left of a -> b
+// positive, and the arc to the right for bulge > 0, p is farther than d from S where h > d (or
+// h > s + d) on one side or h < -(s + d) (or h < -d) on the other. Compared without the division,
+// as c = h |b - a| against (s + d) |b - a| = |bulge| L2 / 2 + d L: each rounded value is within
+// a few units in the last place of its exact value, and both sides carry a relative margin of
+// 2^-30 and an absolute one of 2^-1000, far above those errors (underflow included).
+bool farFromSegment(Point p, const XSeg& S, double d)
+{
+    const double dx = S.b.x - S.a.x, dy = S.b.y - S.a.y;
+    const double qx = p.x - S.a.x, qy = p.y - S.a.y;
+    const double c = dx * qy - dy * qx;
+    const double cErr = 0x1p-30 * (std::fabs(dx * qy) + std::fabs(dy * qx)) + 0x1p-1000;
+    const double L2 = dx * dx + dy * dy;
+    const double L = std::sqrt(L2);
+    const double ab = std::fabs(S.bulge);
+    const double near = (1.0 + 0x1p-30) * d * L + 0x1p-1000;               // d |b - a|, rounded up
+    const double far = (1.0 + 0x1p-30) * (0.5 * ab * L2 + d * L) + 0x1p-1000;   // (s + d) |b - a|
+    if (!std::isfinite(c) || !std::isfinite(far))
+        return false;
+    // The side of the bulge: right (h < 0) for bulge > 0, left for bulge < 0.
+    const double hiLim = S.bulge < 0.0 ? far : near;    // h above this: far
+    const double loLim = S.bulge > 0.0 ? far : near;    // h below minus this: far
+    return c - cErr > hiLim || c + cErr < -loLim;
+}
+
 Box pointBox(Point p)
 {
     Box b;
@@ -197,6 +226,10 @@ void buildStruts(Workspace& ws)
             {
                 const XSeg& S = ws.xseg[static_cast<std::size_t>(si)];
                 ++ws.stats.strutCandidates;
+                // Decided without the kernel where certain: p an end of S (distance 0, S-a covers
+                // it), or p farther than delta_M from S (no strut).
+                if (same(p, S.a) || same(p, S.b) || farFromSegment(p, S, 1.5 * eps))
+                    continue;
                 if (xDistanceCompare(K, P, XPoint::at(S.a), kReach, eps) <= 0 ||
                     xDistanceCompare(K, P, XPoint::at(S.b), kReach, eps) <= 0)
                     continue;                                   // S-a covers it

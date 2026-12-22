@@ -1,6 +1,6 @@
 # Roadmap
 
-CamClip 1.3.0 is complete in function: every operation of the planar API is built, the opt-in 3D
+CamClip 1.4.0 is complete in function: every operation of the planar API is built, the opt-in 3D
 geometry (`camclip/camclip3d.h`) provides frames, 3D paths, layered solids and cutter sweeps, and
 every correctness check of the default suite passes. What remains is mostly speed, wider testing,
 and reproducible public numbers. The manual's table of open items (chapter 1) gives each item
@@ -13,24 +13,24 @@ machine it came from; the times are indicative, not gated. The manual's table of
 (chapter 1) and the public benchmark in the chapter Guarantees (chapter 12) list every workload.
 
 - **Offsets of dense drawings.** `makeRegion` of an 18,684-segment drawing with an outside and
-  an inside 3 mm offset takes 397 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
+  an inside 3 mm offset takes 386 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
   Release), against a target of 150 ms and a requirement of 300 ms. One 3 mm offset
   of the dense drawing of the public benchmark (16,000 vertices, many features under 3 mm)
-  takes about 6 s there. Putting each clean chain of
+  takes about 4 s there. Putting each clean chain of
   the raw offset curve into the arrangement as a polyline is a candidate remedy.
-- **Sweeps.** One move of a lathe insert takes 0.06 to 2.0 ms on the Xeon W-2255, against
-  0.03 ms; an arc move costs 3 to 12 times a line move. The subtract and area steps that
-  follow take 0.32 to 0.53 ms and 0.004 to 0.15 ms, against 0.15 and 0.1 ms. The cost is the
+- **Sweeps.** A line move of a convex lathe insert takes 0.007 to 0.015 ms on the Xeon W-2255
+  and meets the target of 0.03 ms; an arc move takes 0.14 to 1.1 ms. The subtract and area steps that
+  follow take 0.30 to 0.51 ms and 0.004 to 0.13 ms, against 0.15 and 0.1 ms. The cost is the
   fixed cost of a region operation on a few dozen segments; a direct path for small input is a
   candidate.
 - **Long toolpaths.** The sweep of a whole toolpath is slow: on the Xeon W-2255 the round tool
-  along 1,000 moves takes 0.43 to 0.54 s, and the insert along 100 moves 0.03 to 0.20 s.
+  along 1,000 moves takes 0.27 to 0.36 s, and the insert along 100 moves 0.02 to 0.13 s.
 - **Pocket ladders.** `offsetRings` computes every ring from the region itself: on the Xeon
-  W-2255 14 rings take 9.5 ms (target 3 ms), and a 29-ring pocket of a large drawing 2.3 s
+  W-2255 14 rings take 6.3 ms (target 3 ms), and a 29-ring pocket of a large drawing 2.2 s
   (target 1 s). An incremental ladder is the planned optimisation.
 - **Pencil noding.** `makeRegion` of a closed pencil of 1,000 lines meeting within `eps` takes
-  327 to 328 s on an AMD EPYC 4124P, against a target of 2 s for its noding.
-- **Miter and square joins.** They take 7 to 15 times as long as round joins; building the
+  323 s on an AMD EPYC 4124P, against a target of 2 s for its noding.
+- **Miter and square joins.** They take 2.5 to 8.5 times as long as round joins; building the
   corners into the raw offset curve would remove the corner booleans.
 - **A chain-level bypass in booleans.** Differences leave out the contours and stretches that the cut does not come
   near; unions and intersections do not yet.
@@ -42,7 +42,7 @@ machine it came from; the times are indicative, not gated. The manual's table of
   part of the guarantee report use the large sample drawings, which are not distributed.
 - **A head-to-head benchmark of booleans and offsets against Clipper2.**
 - **The long suite on Windows and on every platform.** All 582 long tests, the F8 gate among
-  them, pass on version 1.3.0, each on one of five platforms; none runs on Windows.
+  them, pass on version 1.4.0, each on one of five platforms; none runs on Windows.
 - **Wider fuzzing**: scales outside 1 mm to 1 m, and brute-force checks of each interval and cut
   point.
 - **Proofs** for the cases that are measured but not proven: three or more arcs tangent at one
@@ -65,6 +65,13 @@ The contracts and measured guarantees are in `docs/geometry3d.md`; the benchmark
 - **Sanitizers over the long parts and with Clang.** AddressSanitizer and
   UndefinedBehaviorSanitizer cover, with GCC, the default 3D tests and the main planar unit
   tests.
+
+## Sketches
+
+- **Faces of a loose sketch.** The experimental `sketchFaces` (`docs/sketch.md`) gives every
+  closed area of a sketch of crossing strokes, with a snap distance for gaps, and the edits
+  `trimStroke` and `extendStroke`. Open: a snap that extends strokes along their own direction
+  (`extendStroke` does it one stroke at a time).
 
 ## Fitting and simplification
 

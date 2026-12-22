@@ -33,9 +33,9 @@
 // until it lasts 20 ms, and the time of one call is reported; a workload stops after --max-seconds
 // of runs, default 60, with at least one run). It prints one table: workload, size, runs, median and
 // min in ms, segments in and out, status, and a digest of the result (FNV-1a of the bits of every
-// output path or number, every field of every vertex's tag, and every field of every Report the
-// workload received: two builds that give the same digest gave the same result, bit for bit, on
-// the same host). Each row is also printed as one machine-readable line
+// output path or number, every field of every vertex's tag, and every field of every Report that
+// one call of the workload received: two builds that give the same digest gave the same result,
+// bit for bit, on the same host). Each row is also printed as one machine-readable line
 //   BENCHCSV,<build>,<workload>,<size>,<runs>,<median ms>,<min ms>,<segs in>,<segs out>,<status>,<digest>
 // and written to the file of --csv (with a header line). tools/bench_compare.py compares two
 // builds from these lines.
@@ -269,6 +269,8 @@ void timeIt(Row& row, const std::function<void()>& f)
     double t0 = nowMs();
     f();
     const double first = nowMs() - t0;
+    // The Reports of one call: the number of timed calls depends on the time, the digest must not.
+    const Digest reports = g_reports;
     std::vector<double> runs;
     double spent = first;
     int inner = 1;
@@ -284,6 +286,7 @@ void timeIt(Row& row, const std::function<void()>& f)
         spent += dt;
         runs.push_back(dt / inner);
     }
+    g_reports = reports;
     std::sort(runs.begin(), runs.end());
     const std::size_t n = runs.size();
     row.runs = static_cast<int>(n);

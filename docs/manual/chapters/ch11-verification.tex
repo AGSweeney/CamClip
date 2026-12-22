@@ -255,7 +255,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{p_openoffset} & 9 60 & \num{1433} & 25 & properties of the open offsets \\
 \tname{p_openoffset_h4} & 91 2000 long 864/2000 & 16 & 9 & an open path with an arc above the radius cap \\
 \tname{d_open} & 9 24 & 672 & 4 & the open offsets against Clipper2 \\
-\tname{t_sweep} & 10 2 & \num{11547} & 15 & the sweeps (SW1 to SW11) \\
+\tname{t_sweep} & 10 2 & \num{11973} & 16 & the sweeps (SW1 to SW13) \\
 \tname{p_sweep} & 10 48 & 531 & 8 & properties of the sweeps (P21) \\
 \tname{p_sweep_h4} & 10 1 case 1803 & 17 & 8 & a disc along an open path with a round join written as a line \\
 \tname{d_sweep} & 10 16 & 384 & 3 & the sweeps against Clipper2 \\
@@ -716,7 +716,7 @@ kissing circles through a stored point and on closed pencils; P7 (G15); P27 and 
 G12 at the widths $1.9\tol$ and $1.95\tol$. Its tree check computes the boxes of the loops itself, not from the stored
 boxes. \tname{d_region} compares memberships, areas, ring and hole counts and the nesting with Clipper2
 \code{PolyTreeD}. \tname{t_region_cost} measures \code{node} (R1, budget 30~ms) and \code{makeRegion} (R2,
-budget 100~ms) on \textit{bird1}: 35.8 and 58.6~ms (Intel Xeon W-2255, where R1 is over its budget). Table~\ref{tab:ch07-mr-results} gives the measured results and
+budget 100~ms) on \textit{bird1}: 34.5 and 57.4~ms (Intel Xeon W-2255, where R1 is over its budget). Table~\ref{tab:ch07-mr-results} gives the measured results and
 section~\ref{sec:ch09-tests6} what each test measures.
 
 \subsection{Booleans}\label{sec:ch11-boolean}
@@ -751,8 +751,8 @@ S6 of \code{offsetSide}, determinism and scaling (OO10), and the cost of a penci
 \tname{p_openoffset_h4} runs an open path with an arc above the radius cap, whose joins about the vertices of the
 chords are written as lines.
 
-\tname{t_sweep} checks the sweeps, SW1 to SW11: closed-form areas of stadiums, sectors and rectangles, the boundary
-against the exact sweep, the circle shortcut against the patches, the safe result, determinism and scaling.
+\tname{t_sweep} checks the sweeps, SW1 to SW13: closed-form areas of stadiums, sectors and rectangles, the boundary
+against the exact sweep, the circle and convex shortcuts against the patches, the shared sides taken out, the safe result, determinism and scaling.
 \tname{p_sweep} checks P21 on 48 random cases, \tname{p_sweep_h4} a disc along an open path with a round join
 written as a line, and \tname{d_sweep} the sweeps against Clipper2. Chapter~\ref{ch:booleans} gives the measured
 results and the limits of each operation.
@@ -1105,101 +1105,101 @@ sweep does not reach the part.
 \endhead
 \bottomrule
 \endfoot
-sweep move round line 2~mm & 1 & 0.049 & 0.049 \\
-sweep move round line 50~mm & 1 & 0.047 & 0.047 \\
-sweep move round arc R5 20\textdegree & 1 & 0.062 & 0.062 \\
-sweep move round arc R5 270\textdegree & 1 & 0.241 & 0.240 \\
-sweep move round arc R50 5\textdegree & 1 & 0.059 & 0.059 \\
-sweep move round arc R50 180\textdegree & 1 & 0.113 & 0.113 \\
-sweep move insert line 2~mm & 1 & 0.046 & 0.046 \\
-sweep move insert line 50~mm & 1 & 0.050 & 0.050 \\
-sweep move insert arc R5 20\textdegree & 1 & 0.176 & 0.176 \\
-sweep move insert arc R5 270\textdegree & 1 & 1.74 & 1.74 \\
-sweep move insert arc R50 5\textdegree & 1 & 0.058 & 0.058 \\
-sweep move insert arc R50 180\textdegree & 1 & 1.03 & 1.02 \\
-sweep path round contour & 10 & 1.12 & 1.12 \\
-sweep path round contour & 100 & 9.59 & 9.58 \\
-sweep path round contour & 1\,000 & 427 & 427 \\
-sweep path round zigzag & 10 & 0.997 & 0.997 \\
-sweep path round zigzag & 100 & 11.2 & 11.2 \\
-sweep path round zigzag & 1\,000 & 540 & 539 \\
-sweep path round trochoidal & 10 & 2.49 & 2.49 \\
-sweep path round trochoidal & 100 & 57.5 & 57.5 \\
-sweep path round trochoidal & 1\,000 & 450 & 450 \\
-sweep path insert contour & 10 & 1.65 & 1.65 \\
-sweep path insert contour & 100 & 34.6 & 34.6 \\
-sweep path insert zigzag & 10 & 4.32 & 4.32 \\
-sweep path insert zigzag & 100 & 42.2 & 42.2 \\
-sweep path insert trochoidal & 10 & 17.1 & 17.1 \\
-sweep path insert trochoidal & 100 & 197 & 197 \\
-stock-swept contour & 10 & 0.206 & 0.206 \\
-unite moves contour & 10 & 3.84 & 3.84 \\
-\code{intersectionArea} contour & 10 & 0.877 & 0.876 \\
-\code{overlaps} contour & 10 & 0.876 & 0.876 \\
-backplot contour & 10 & 6.90 & 6.90 \\
-stock-swept contour & 100 & 0.248 & 0.248 \\
-unite moves contour & 100 & 69.5 & 69.4 \\
-\code{intersectionArea} contour & 100 & 1.00 & 1.00 \\
-\code{overlaps} contour & 100 & 1.00 & 1.00 \\
-backplot contour & 100 & 39.6 & 39.6 \\
-stock-swept contour & 1\,000 & 0.237 & 0.237 \\
-\code{intersectionArea} contour & 1\,000 & 0.985 & 0.984 \\
-\code{overlaps} contour & 1\,000 & 0.986 & 0.985 \\
-stock-swept zigzag & 10 & 0.171 & 0.170 \\
-unite moves zigzag & 10 & 3.24 & 3.23 \\
-\code{intersectionArea} zigzag & 10 & 0.496 & 0.496 \\
-\code{overlaps} zigzag & 10 & 0.496 & 0.496 \\
-backplot zigzag & 10 & 5.38 & 5.37 \\
-stock-swept zigzag & 100 & 0.230 & 0.230 \\
-unite moves zigzag & 100 & 61.5 & 61.5 \\
-\code{intersectionArea} zigzag & 100 & 1.42 & 1.42 \\
-\code{overlaps} zigzag & 100 & 1.42 & 1.42 \\
-backplot zigzag & 100 & 56.3 & 56.3 \\
-stock-swept zigzag & 1\,000 & 0.298 & 0.298 \\
-\code{intersectionArea} zigzag & 1\,000 & 1.63 & 1.63 \\
-\code{overlaps} zigzag & 1\,000 & 1.63 & 1.63 \\
-stock-swept trochoidal & 10 & 0.186 & 0.186 \\
-unite moves trochoidal & 10 & 9.87 & 9.86 \\
-\code{intersectionArea} trochoidal & 10 & 0.002 & 0.002 \\
-\code{overlaps} trochoidal & 10 & 0.002 & 0.002 \\
-backplot trochoidal & 10 & 7.98 & 7.97 \\
-stock-swept trochoidal & 100 & 1.16 & 1.16 \\
-unite moves trochoidal & 100 & 169 & 169 \\
-\code{intersectionArea} trochoidal & 100 & 1.16 & 1.16 \\
-\code{overlaps} trochoidal & 100 & 1.16 & 1.16 \\
-backplot trochoidal & 100 & 78.3 & 78.3 \\
-stock-swept trochoidal & 1\,000 & 6.49 & 6.49 \\
-\code{intersectionArea} trochoidal & 1\,000 & 6.77 & 6.77 \\
-\code{overlaps} trochoidal & 1\,000 & 6.77 & 6.76 \\
-drawing \code{makeRegion} & 2\,000 & 17.9 & 17.9 \\
-drawing offset $+3$ & 2\,000 & 88.3 & 88.3 \\
-drawing offset $-3$ & 2\,000 & 94.0 & 93.9 \\
-drawing \code{makeRegion} & 16\,000 & 105 & 105 \\
-drawing offset $+3$ & 16\,000 & \num{6079} & \num{6068} \\
-drawing offset $-3$ & 16\,000 & \num{5797} & \num{5794} \\
-joins drawing round $+3$ & 2\,486 & 88.4 & 88.4 \\
-joins drawing miter $+3$ & 2\,486 & 194 & 194 \\
-joins drawing square $+3$ & 2\,486 & 262 & 262 \\
-joins drawing round $-3$ & 2\,486 & 94.2 & 94.1 \\
-joins drawing miter $-3$ & 2\,486 & 215 & 215 \\
-joins drawing square $-3$ & 2\,486 & 277 & 277 \\
-joins polygon round $+3$ & 500 & 20.1 & 20.1 \\
-joins polygon miter $+3$ & 500 & 45.0 & 45.0 \\
-joins polygon square $+3$ & 500 & 46.9 & 46.8 \\
-joins polygon round $-3$ & 500 & 13.9 & 13.9 \\
-joins polygon miter $-3$ & 500 & 35.6 & 35.6 \\
-joins polygon square $-3$ & 500 & 36.7 & 36.6 \\
-ladder pocket & 14 & 9.58 & 9.57 \\
-ladder drawing & 13 & \num{2983} & \num{2982} \\
-pencil closed & 50 & 189 & 189 \\
-pencil closed & 200 & \num{6188} & \num{6186} \\
+sweep move round line 2~mm & 1 & 0.0479 & 0.0478 \\
+sweep move round line 50~mm & 1 & 0.0468 & 0.0467 \\
+sweep move round arc R5 20\textdegree & 1 & 0.0601 & 0.0601 \\
+sweep move round arc R5 270\textdegree & 1 & 0.216 & 0.216 \\
+sweep move round arc R50 5\textdegree & 1 & 0.0578 & 0.0576 \\
+sweep move round arc R50 180\textdegree & 1 & 0.114 & 0.114 \\
+sweep move insert line 2~mm & 1 & 0.0053 & 0.0053 \\
+sweep move insert line 50~mm & 1 & 0.0050 & 0.0050 \\
+sweep move insert arc R5 20\textdegree & 1 & 0.128 & 0.128 \\
+sweep move insert arc R5 270\textdegree & 1 & 0.971 & 0.971 \\
+sweep move insert arc R50 5\textdegree & 1 & 0.0566 & 0.0566 \\
+sweep move insert arc R50 180\textdegree & 1 & 0.593 & 0.593 \\
+sweep path round contour & 10 & 0.927 & 0.926 \\
+sweep path round contour & 100 & 5.08 & 5.07 \\
+sweep path round contour & 1\,000 & 273 & 273 \\
+sweep path round zigzag & 10 & 0.723 & 0.722 \\
+sweep path round zigzag & 100 & 6.15 & 6.15 \\
+sweep path round zigzag & 1\,000 & 359 & 358 \\
+sweep path round trochoidal & 10 & 1.65 & 1.65 \\
+sweep path round trochoidal & 100 & 35.1 & 35.1 \\
+sweep path round trochoidal & 1\,000 & 294 & 294 \\
+sweep path insert contour & 10 & 1.05 & 1.05 \\
+sweep path insert contour & 100 & 20.1 & 20.0 \\
+sweep path insert zigzag & 10 & 2.21 & 2.20 \\
+sweep path insert zigzag & 100 & 27.4 & 27.4 \\
+sweep path insert trochoidal & 10 & 9.76 & 9.74 \\
+sweep path insert trochoidal & 100 & 128 & 128 \\
+stock-swept contour & 10 & 0.208 & 0.208 \\
+unite moves contour & 10 & 2.59 & 2.58 \\
+\code{intersectionArea} contour & 10 & 0.591 & 0.590 \\
+\code{overlaps} contour & 10 & 0.591 & 0.591 \\
+backplot contour & 10 & 5.65 & 5.64 \\
+stock-swept contour & 100 & 0.250 & 0.250 \\
+unite moves contour & 100 & 46.1 & 46.0 \\
+\code{intersectionArea} contour & 100 & 0.778 & 0.778 \\
+\code{overlaps} contour & 100 & 0.778 & 0.778 \\
+backplot contour & 100 & 33.7 & 33.7 \\
+stock-swept contour & 1\,000 & 0.239 & 0.239 \\
+\code{intersectionArea} contour & 1\,000 & 0.853 & 0.852 \\
+\code{overlaps} contour & 1\,000 & 0.854 & 0.854 \\
+stock-swept zigzag & 10 & 0.173 & 0.173 \\
+unite moves zigzag & 10 & 1.58 & 1.58 \\
+\code{intersectionArea} zigzag & 10 & 0.430 & 0.429 \\
+\code{overlaps} zigzag & 10 & 0.430 & 0.430 \\
+backplot zigzag & 10 & 4.20 & 4.19 \\
+stock-swept zigzag & 100 & 0.234 & 0.233 \\
+unite moves zigzag & 100 & 39.9 & 39.9 \\
+\code{intersectionArea} zigzag & 100 & 1.20 & 1.20 \\
+\code{overlaps} zigzag & 100 & 1.20 & 1.20 \\
+backplot zigzag & 100 & 46.6 & 46.6 \\
+stock-swept zigzag & 1\,000 & 0.299 & 0.298 \\
+\code{intersectionArea} zigzag & 1\,000 & 1.39 & 1.39 \\
+\code{overlaps} zigzag & 1\,000 & 1.39 & 1.39 \\
+stock-swept trochoidal & 10 & 0.188 & 0.187 \\
+unite moves trochoidal & 10 & 5.11 & 5.11 \\
+\code{intersectionArea} trochoidal & 10 & 0.0021 & 0.0021 \\
+\code{overlaps} trochoidal & 10 & 0.0021 & 0.0021 \\
+backplot trochoidal & 10 & 5.97 & 5.96 \\
+stock-swept trochoidal & 100 & 1.14 & 1.14 \\
+unite moves trochoidal & 100 & 111 & 111 \\
+\code{intersectionArea} trochoidal & 100 & 1.02 & 1.02 \\
+\code{overlaps} trochoidal & 100 & 1.02 & 1.02 \\
+backplot trochoidal & 100 & 60.4 & 60.4 \\
+stock-swept trochoidal & 1\,000 & 6.27 & 6.26 \\
+\code{intersectionArea} trochoidal & 1\,000 & 5.72 & 5.72 \\
+\code{overlaps} trochoidal & 1\,000 & 5.73 & 5.72 \\
+drawing \code{makeRegion} & 2\,000 & 16.6 & 16.6 \\
+drawing offset $+3$ & 2\,000 & 57.7 & 57.7 \\
+drawing offset $-3$ & 2\,000 & 65.2 & 65.1 \\
+drawing \code{makeRegion} & 16\,000 & 104 & 104 \\
+drawing offset $+3$ & 16\,000 & \num{3837} & \num{3834} \\
+drawing offset $-3$ & 16\,000 & \num{3701} & \num{3696} \\
+joins drawing round $+3$ & 2\,486 & 57.8 & 57.8 \\
+joins drawing miter $+3$ & 2\,486 & 145 & 145 \\
+joins drawing square $+3$ & 2\,486 & 186 & 186 \\
+joins drawing round $-3$ & 2\,486 & 65.3 & 65.2 \\
+joins drawing miter $-3$ & 2\,486 & 167 & 166 \\
+joins drawing square $-3$ & 2\,486 & 204 & 204 \\
+joins polygon round $+3$ & 500 & 15.0 & 15.0 \\
+joins polygon miter $+3$ & 500 & 35.0 & 35.0 \\
+joins polygon square $+3$ & 500 & 36.3 & 36.3 \\
+joins polygon round $-3$ & 500 & 9.94 & 9.93 \\
+joins polygon miter $-3$ & 500 & 27.1 & 27.1 \\
+joins polygon square $-3$ & 500 & 27.9 & 27.8 \\
+ladder pocket & 14 & 6.36 & 6.35 \\
+ladder drawing & 13 & \num{1942} & \num{1941} \\
+pencil closed & 50 & 162 & 162 \\
+pencil closed & 200 & \num{5896} & \num{5891} \\
 \end{longtable}
 }
 \src{\file{tools/bench\_workload.cpp}, \file{tests/support/workload.cpp}; \tname{bench_workload_ab}.}
 
 The closed pencil of \num{1000} lines (\code{-{}-full}) is in table~\ref{tab:ch01-times}. The drawing of the workload
 is harder than the sample drawings: its many features below 3~mm make the two offsets of the drawing of \num{16000}
-vertices take about 12~s, against about 0.4~s for \code{makeRegion} and both offsets of bird1.
+vertices take about 7.5~s, against about 0.4~s for \code{makeRegion} and both offsets of bird1.
 
 \section{The Long Suite}\label{sec:ch11-long}
 
@@ -1286,19 +1286,19 @@ of each platform.
 \toprule
 Platform & Long tests & F8 parts & Wall time \\
 \midrule
-Linux x86-64, glibc, GCC~15.3 (Intel Xeon W-2255, \code{-j20}) & 246 & 173 & \num{21525}\,s \\
-Linux x86-64, glibc, GCC~11.4 (Intel Xeon E5-2690~v2, \code{-j16}) & 147 & 102 & \num{15507}\,s \\
-Alpine Linux x86-64, musl, GCC~13.2 (AMD EPYC 4124P, \code{-j8}) & 77 & 54 & \num{11319}\,s \\
-macOS ARM64, Apple Clang~21 (Apple M4, \code{-j8}) & 77 & 54 & \num{13282}\,s \\
-Linux ARM64, glibc, GCC~13.3 (NVIDIA Jetson Orin Nano, \code{-j6}) & 35 & 17 & \num{8344}\,s \\
+Linux x86-64, glibc, GCC~15.3 (Intel Xeon W-2255, \code{-j20}) & 230 & 161 & \num{26704}\,s \\
+Linux x86-64, glibc, GCC~11.4 (Intel Xeon E5-2690~v2, \code{-j20}) & 123 & 76 & \num{9762}\,s \\
+Alpine Linux x86-64, musl, GCC~13.2 (AMD EPYC 4124P, \code{-j8}) & 88 & 58 & \num{11007}\,s \\
+macOS ARM64, Apple Clang~21 (Apple M4, \code{-j10}) & 125 & 89 & \num{13917}\,s \\
+Linux ARM64, glibc, GCC~13.3 (NVIDIA Jetson Orin Nano, \code{-j4}) & 16 & 16 & \num{7033}\,s \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Some times, each run beside other tests: the longest is \tname{t_noding_long}, \num{6780}~s on the Xeon W-2255; a part
-of \tname{t_moves_long} takes \num{6311}~s on the Apple M4; a part of \tname{t_boolean_long} \num{4605}~s on the
-W-2255; a part of \tname{p_boolean_long} up to \num{3253}~s on the E5-2690~v2; a part of \tname{d_fuzz_long} up to
-\num{3589}~s on the Jetson; a part of \tname{t_noding_long_f8} 935 to \num{2097}~s. A long test has a timeout of 2 to
+Some times, each run beside other tests: the longest is a part of \tname{t_label_long}, \num{9412}~s on the Xeon
+W-2255; a part of \tname{t_moves_long} takes \num{8835}~s on the Apple M4; a pencil part of \tname{t_noding_long} up
+to \num{5498}~s on the M4, and \tname{t_noding_long} itself \num{3451}~s there; a part of \tname{p_boolean_long} up
+to \num{2822}~s on the M4; a part of \tname{t_noding_long_f8} 791 to \num{2277}~s. A long test has a timeout of 2 to
 48 hours.
 
 \section{Independent Checks}\label{sec:ch11-independent}

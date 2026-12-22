@@ -450,7 +450,7 @@ struct FilterFrame {
 };
 
 struct PointIntervals;
-const std::size_t kPointSlots = 256;
+const std::size_t kPointSlots = 4096;   // pointIntervals: about 1 MB a thread
 
 struct KernelState {
     KernelState();
@@ -1522,6 +1522,44 @@ struct FrameScope {
     void off() { f.on = false; }
 };
 
+// The filters of decideK alone (stages 0 and 1, with all stages on and the x87 precision): its
+// answer where they decide, counted and subject to xKernelFailForTest as that decision, else kUnk
+// with nothing counted, so that a caller may try something else before the exact stage (decideK,
+// which then counts the decision once).
+template <class F> int filterK(XFamily family, F f, const Point* anchor = nullptr)
+{
+    KernelState& ks = kstate();
+    if (ks.stage != XStage::All || !extendedPrecisionOn())
+        return kUnk;
+    int r = kUnk;
+    bool first = false;
+    {
+        FrameScope frame(ks.frame, anchor);
+        r = f(static_cast<F0*>(nullptr));
+        first = r != kUnk;
+        if (!first)
+            r = f(static_cast<F1*>(nullptr));
+    }
+    if (r == kUnk)
+        return kUnk;
+    if (ks.failAfter >= 0 && ks.failFamily == static_cast<int>(family)) {
+        if (ks.failAfter == 0) {
+            ks.failAfter = -1;
+            ++ks.errors;
+            return kInvalid;
+        }
+        --ks.failAfter;
+    }
+    XFamilyStats& st = ks.stats[static_cast<int>(family)];
+    if (first)
+        ++st.stage0;
+    else
+        ++st.stage1;
+    if (r == kInvalid)
+        ++ks.errors;
+    return r;
+}
+
 template <class F> int decideK(XFamily family, F f, const Point* anchor = nullptr)
 {
     KernelState& ks = kstate();
@@ -2224,6 +2262,8 @@ struct D2 {
     return std::ldexp(a.hi + a.lo, k);
 }
 [[maybe_unused]] inline double toDoubleM(Ld a, int k) { return static_cast<double>(std::ldexp(a, k)); }
+[[maybe_unused]] inline Ld toLdM(const D2& a, int k) { return std::ldexp(static_cast<Ld>(a.hi), k); }
+[[maybe_unused]] inline Ld toLdM(Ld a, int k) { return std::ldexp(a, k); }
 [[maybe_unused]] inline D2 mOf(double x, D2*) { return D2{x, 0.0}; }
 [[maybe_unused]] inline Ld mOf(double x, Ld*) { return static_cast<Ld>(x); }
 
@@ -2642,6 +2682,47 @@ int clearAngleOrder(KernelState& ks, Point v, const XPoint& b1, const XPoint& b2
     return c == kUnk ? kUnk : -c;
 }
 
+} // namespace
+
+void xRayOf(XKernel k, Point v, const XPoint& b, XRay& out)
+{
+    KernelState& ks = *static_cast<KernelState*>(k.state);
+    out.ok = false;
+    if (ks.stage != XStage::All || !extendedPrecisionOn() || !std::isfinite(v.x) || !std::isfinite(v.y))
+        return;
+    LPoint a;
+    if (!localPoint(ks, b, v, a))
+        return;
+    // The half as clearAngleOrder takes it.
+    double y = 0.0;
+    int sy = clearSign(a.y, a.e);
+    if (sy == kUnk && exactCoordinate(b, 1, y))
+        sy = y > v.y ? 1 : (y < v.y ? -1 : 0);
+    if (sy == 0)
+        sy = clearSign(a.x, a.e);
+    if (sy == kUnk)
+        return;
+    out.x = a.x;
+    out.y = a.y;
+    out.e = a.e;
+    out.half = sy > 0 ? 0 : 1;
+    out.ok = true;
+}
+
+int xAngleOrderOfRays(const XRay& a, const XRay& b)
+{
+    if (!a.ok || !b.ok)
+        return kRayOrderUnknown;
+    if (a.half != b.half)
+        return a.half < b.half ? -1 : 1;
+    const Ld na = std::fabs(a.x) + std::fabs(a.y), nb = std::fabs(b.x) + std::fabs(b.y);
+    const int c = clearSign(a.x * b.y - a.y * b.x,
+                            Ld(2.0) * (na * b.e + nb * a.e + a.e * b.e) + Ld(8.0) * kLdEps * na * nb + kLdTiny);
+    return c == kUnk ? kRayOrderUnknown : -c;
+}
+
+namespace {
+
 // The rounding of x = o + t for t in the interval v: Certain if every such x rounds to d (the
 // interval lies strictly between the midpoints of d and its neighbours, and above the flush of
 // xRound to 0), Near if d is an estimate within a few units in the last place, else None.
@@ -2665,13 +2746,13 @@ RoundGuess roundInterval(const IV& v, double o, double eps, double& d)
     return v.hi - v.lo <= Ld(16.0) * up ? RoundGuess::Near : RoundGuess::None;
 }
 
-// An estimate of coordinate `axis` of X, within a few units in the last place of a double, by the
-// exact values and a long mantissa.
-double roundEstimate(const XPoint& X, int axis)
+// Coordinate `axis` of X from its exact values in a long mantissa, with no subtraction of
+// values of like size: false where X has no such point.
+bool wideCoordinate(const XPoint& X, int axis, Wide& out)
 {
     RP<Ex> r;
     if (pointRP(X, r) != 1)
-        return 0.0;
+        return false;
     const Ex& p = axis == 0 ? r.px : r.py;
     const Ex& q = axis == 0 ? r.qx : r.qy;
     Wide num;
@@ -2683,7 +2764,52 @@ double roundEstimate(const XPoint& X, int axis)
         const Wide den = wideAdd(wideOf(p.b), wideMul(wideOf((-q).b), wideSqrt(wideOf(r.D.b))));
         num = wideDiv(wideOf(t.b), den);
     }
-    return wideToDouble(wideDiv(num, wideOf(r.den.b)));
+    out = wideDiv(num, wideOf(r.den.b));
+    return true;
+}
+
+// An estimate of coordinate `axis` of X, within a few units in the last place of a double, by the
+// exact values and a long mantissa.
+double roundEstimate(const XPoint& X, int axis)
+{
+    Wide w;
+    return wideCoordinate(X, axis, w) ? wideToDouble(w) : 0.0;
+}
+
+// The rounding of the coordinate w of wideCoordinate where its error bound decides it (a shortcut of
+// X2): true and d the nearest double where the coordinate x is certainly strictly between the
+// midpoints on either side of d. With a 64-bit significand (u = 2^-64, the x87 precision of
+// shortcutsOn) w is within 12 u |x| of x, from any rounding direction within 24 u: wideOf takes the
+// top three words of a Big, a truncation below 2^-64 relative (the top word is at least 1) and one
+// rounding; a square root, product or quotient adds the errors of its operands and one rounding
+// (the root half of its operand's); a sum of terms of one sign (no subtraction of like values:
+// wideCoordinate) the larger error and one rounding, and a term dropped 200 binades below adds
+// 2^-199. So 2 u for p, q, D, den and t, 2 u for sqrt D, 5 u for q sqrt D, 6 u for the sum, and
+// 9 u or 12 u after the divisions. The test below allows e = 2^-59 |w| = 32 u |w|: w - e and
+// w + e round by at most u |w| (the sums of adjacent doubles and the halving are exact in 64
+// bits), so a computed w - e above lo puts w above lo + 31 u |w|, and x, within 24 u |w| (1 +
+// 2^-58) of w, above lo; likewise below hi. |x| in [2^-900, 2^1000]: d, its neighbours and the
+// midpoints are finite normal doubles and the scaling of w is exact.
+bool wideRoundCertain(const Wide& w, double& d)
+{
+    if constexpr (kLdDigits != 64) {
+        (void)w;
+        (void)d;
+        return false;
+    } else {
+        if (isZeroM(w.m) || w.e < -900 || w.e > 1000)
+            return false;
+        const Ld x = static_cast<Ld>(toLdM(w.m, static_cast<int>(w.e)));
+        if (!std::isfinite(x))
+            return false;
+        d = static_cast<double>(x);
+        const double dn = std::nextafter(d, -std::numeric_limits<double>::infinity());
+        const double up = std::nextafter(d, std::numeric_limits<double>::infinity());
+        const Ld lo = Ld(0.5) * (static_cast<Ld>(dn) + static_cast<Ld>(d));
+        const Ld hi = Ld(0.5) * (static_cast<Ld>(d) + static_cast<Ld>(up));
+        const Ld e = std::fabs(x) * ldPow2(-59);
+        return d != 0.0 && x - e > lo && x + e < hi;
+    }
 }
 
 // The sign of coordinate `axis` of X minus (lo + hi) / 2.
@@ -2701,6 +2827,24 @@ int midCompare(const XPoint& X, int axis, double lo, double hi)
         const N& q = axis == 0 ? r.qx : r.qy;
         return sgn1(scale2(p, 1) - r.den * (crd<N>(lo, axis) + crd<N>(hi, axis)), scale2(q, 1), r.D);
     });
+}
+
+// midCompare by the filters alone (filterK): kUnk where they do not decide.
+int midFilter(const XPoint& X, int axis, double lo, double hi)
+{
+    // In the frame of a point whose coordinate `axis` is lo (FilterFrame): the comparison is of
+    // x - lo with (hi - lo) / 2, both of the size of an ulp, not of x.
+    Point anc = anchorOf(X);
+    (axis == 0 ? anc.x : anc.y) = lo;
+    return filterK(XFamily::X2, [&](auto* tag) -> int {
+        using N = std::remove_pointer_t<decltype(tag)>;
+        RP<N> r;
+        KTRY(ok, pointRP(X, r));
+        (void)ok;
+        const N& p = axis == 0 ? r.px : r.py;
+        const N& q = axis == 0 ? r.qx : r.qy;
+        return sgn1(scale2(p, 1) - r.den * (crd<N>(lo, axis) + crd<N>(hi, axis)), scale2(q, 1), r.D);
+    }, &anc);
 }
 
 double evenOf(double a, double b)
@@ -2968,7 +3112,43 @@ double roundByStages(const XPoint& X, int axis, double eps, const double* near)
     if (flush == kInvalid)
         return std::numeric_limits<double>::quiet_NaN();   // no such point, or a non-finite input
     const double big = std::numeric_limits<double>::max();
-    double d = near ? *near : roundEstimate(X, axis);
+    double d = 0.0;
+    KernelState& ks = kstate();
+    // With an estimate from the intervals, the midpoints next to it are compared by the filters
+    // first; where they do not decide, the long-mantissa value is tried once (below), and only then
+    // the exact stage.
+    bool wideTried = false;
+    double wideD = 0.0;
+    bool wideCertain = false;
+    auto mid = [&](double lo, double hi) -> int {
+        if (near && kLdDigits == 64 && shortcutsOn(ks)) {
+            const int f = midFilter(X, axis, lo, hi);
+            if (f != kUnk)
+                return f;
+            if (!wideTried) {
+                wideTried = true;
+                Wide w;
+                if (wideCoordinate(X, axis, w) && wideRoundCertain(w, wideD)) {
+                    wideCertain = true;
+                    return 0;   // unused: the caller returns wideD
+                }
+            }
+        }
+        return midCompare(X, axis, lo, hi);
+    };
+    if (near) {
+        d = *near;
+    } else if (shortcutsOn(ks) && kLdDigits == 64) {
+        // No estimate from the intervals: the long-mantissa value, and where its error bound
+        // decides the rounding no midpoint need be compared.
+        Wide w;
+        const bool have = wideCoordinate(X, axis, w);
+        if (have && wideRoundCertain(w, d))
+            return kernelShortcutIn(ks, XFamily::X2) ? d : std::numeric_limits<double>::quiet_NaN();
+        d = have ? wideToDouble(w) : 0.0;
+    } else {
+        d = roundEstimate(X, axis);
+    }
     if (!std::isfinite(d) || std::fabs(d) >= 0x1p1023) {
         // Near or beyond the top of the doubles. IEEE 754 round to nearest: a magnitude of at
         // least DBL_MAX + 2^970 (the midpoint between DBL_MAX and 2^1024, a tie that goes to
@@ -2996,10 +3176,15 @@ double roundByStages(const XPoint& X, int axis, double eps, const double* near)
             d = 0.0;
         d = std::max(-big, std::min(big, d));
     }
+    auto certainResult = [&]() {
+        return kernelShortcutIn(ks, XFamily::X2) ? wideD : std::numeric_limits<double>::quiet_NaN();
+    };
     for (int guard = 0; guard < 64; ++guard) {
         const double up = std::nextafter(d, std::numeric_limits<double>::infinity());
         if (std::isfinite(up)) {
-            const int s = midCompare(X, axis, d, up);
+            const int s = mid(d, up);
+            if (wideCertain)
+                return certainResult();
             if (s > 0) {
                 d = up;
                 continue;
@@ -3009,7 +3194,9 @@ double roundByStages(const XPoint& X, int axis, double eps, const double* near)
         }
         const double dn = std::nextafter(d, -std::numeric_limits<double>::infinity());
         if (std::isfinite(dn)) {
-            const int s = midCompare(X, axis, dn, d);
+            const int s = mid(dn, d);
+            if (wideCertain)
+                return certainResult();
             if (s < 0) {
                 d = dn;
                 continue;

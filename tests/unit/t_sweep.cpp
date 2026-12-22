@@ -861,10 +861,10 @@ void sw12(long count)
             const std::string name = "SW12 shape " + std::to_string(s) + " path " + std::to_string(i);
             const Region S = regionOf(shapes[s]);
             Report r1, r2;
-            const Region A = runSweep(S, paths[i], r1);
+            const Region A = runSweep(S, paths[i], r1, false);   // the general construction
             const int out = detail::sweepStats().cancelled, in = detail::sweepStats().loopSegments;
             detail::setSweepCancelForTest(false);
-            const Region B = runSweep(S, paths[i], r2);
+            const Region B = runSweep(S, paths[i], r2, false);
             detail::setSweepCancelForTest(true);
             CHECK_MSG(out > 0 && detail::sweepStats().cancelled == 0, name + ": sides taken out and left in");
             // Segments without length go too and are not counted.
@@ -883,6 +883,96 @@ void sw12(long count)
 }
 
 } // namespace
+
+// ---- SW13. The convex shortcut: a shape of one convex loop along one line is built directly (the
+// back of the shape at the start, its front at the end, two lines between), not from patches. Against
+// the patches on convex polygons, rounded polygons, a half disc, the insert and its polygon, along random
+// lines, lines parallel to a side, along a side exactly, very short and long lines; every result
+// checked. A shape that is not convex and a path of two segments take the patches.
+
+void sw13(long count)
+{
+    Rng rng(1313);
+    std::vector<std::pair<std::string, Paths>> shapes = {
+        {"rectangle", {loopOf({mkpt(-1, -0.5), mkpt(1, -0.5), mkpt(1, 0.5), mkpt(-1, 0.5)}, {}, 100)}},
+        {"half disc", {loopOf({mkpt(-1, 0), mkpt(1, 0)}, {0.0, 1.0}, 100)}},
+        {"insert", {insert(80.0, 6.35, 0.4, 45.0, 100)}},
+        {"insert 35", {insert(35.0, 3.0, 0.2, 10.0, 100)}},
+        {"60-gon", {stamped(genRegularPolygon(60, mkpt(0.2, -0.1), 1.5, 0.1), 100)}}};
+    for (long k = 0; k < count / 2 + 2; ++k) {
+        // points on a circle in increasing angle: a convex polygon, rounded or not
+        const int n = rng.range(3, 9);
+        std::vector<double> ang;
+        for (int i = 0; i < n; ++i)
+            ang.push_back(rng.uniform(0.0, 2 * kPi));
+        std::sort(ang.begin(), ang.end());
+        std::vector<Point> v;
+        for (const double a : ang)
+            v.push_back(mkpt(2 * std::cos(a) + 0.3, 2 * std::sin(a) - 0.2));
+        bool ok = true;     // corners far enough apart for the rounding
+        for (std::size_t i = 0; i < v.size(); ++i) {
+            const Point& w = v[(i + 1) % v.size()];
+            ok = ok && std::hypot(v[i].x - w.x, v[i].y - w.y) > 0.5;
+        }
+        if (!ok)
+            continue;
+        shapes.push_back({"polygon " + std::to_string(k), {loopOf(v, {}, 100)}});
+        shapes.push_back({"rounded polygon " + std::to_string(k), {roundedPolygon(v, rng.uniform(0.02, 0.2), 100)}});
+    }
+    double worst = 0;
+    long taken = 0, results = 0;
+    for (const auto& sh : shapes) {
+        const Region S = regionOf(sh.second);
+        // the moves: random lines, the axes, along each side of the shape and against it
+        std::vector<Path> paths = {openOf({mkpt(0, 0), mkpt(5, 0)}, {}, 0), openOf({mkpt(0, 0), mkpt(0, -3)}, {}, 0),
+                                   openOf({mkpt(1, 1), mkpt(1 + 1e-6, 1 + 3e-7)}, {}, 0),
+                                   openOf({mkpt(-40, 30), mkpt(60, -20)}, {}, 0)};
+        for (int i = 0; i < 4; ++i) {
+            const double a = rng.uniform(0.0, 2 * kPi), l = rng.uniform(0.1, 8.0);
+            paths.push_back(openOf({mkpt(0.5, -0.5), mkpt(0.5 + l * std::cos(a), -0.5 + l * std::sin(a))}, {}, 0));
+        }
+        const Path& loop = S[0].path;
+        const std::size_t step = std::max<std::size_t>(1, loop.v.size() / 6);   // at most about 6 sides
+        for (std::size_t i = 0; i < loop.v.size(); i += step) {
+            const Point a = loop.v[i].p, b = loop.v[(i + 1) % loop.v.size()].p;
+            if (loop.v[i].bulge != 0.0)
+                continue;
+            paths.push_back(openOf({mkpt(0, 0), mkpt(2 * (b.x - a.x), 2 * (b.y - a.y))}, {}, 0));
+            paths.push_back(openOf({mkpt(0, 0), mkpt(-(b.x - a.x), -(b.y - a.y))}, {}, 0));
+        }
+        for (std::size_t i = 0; i < paths.size(); ++i) {
+            const std::string name = "SW13 " + sh.first + " path " + std::to_string(i);
+            Report r1, r2;
+            const Region A = runSweep(S, paths[i], r1, true);
+            const bool took = detail::sweepStats().shortcut;
+            CHECK_MSG(took, name + ": the shortcut was taken");
+            taken += took;
+            const Region B = runSweep(S, paths[i], r2, false);
+            const double x = xorArea(A, B);
+            const double lim = 8 * std::max(r1.eps, r2.eps) * (offsetcheck::perimeter(A) + offsetcheck::perimeter(B));
+            CHECK_MSG(x <= lim, name + ": the shortcut against the patches");
+            worst = std::max(worst, x / lim * 8);
+            if (results++ % 10 == 0)
+                checkResult(name, S, paths[i], A, r1, rng, 40);
+        }
+    }
+    // Not convex, and two segments: the patches.
+    {
+        const Region L = regionOf({loopOf({mkpt(0, 0), mkpt(3, 0), mkpt(3, 1), mkpt(1, 1), mkpt(1, 3), mkpt(0, 3)}, {}, 100)});
+        Report r;
+        const Path line = openOf({mkpt(0, 0), mkpt(4, 1)}, {}, 0);
+        const Region A = runSweep(L, line, r, true);
+        CHECK_MSG(!detail::sweepStats().shortcut, "SW13 an L shape takes the patches");
+        checkResult("SW13 L shape", L, line, A, r, rng, 60);
+        const Region R = regionOf({loopOf({mkpt(-1, -0.5), mkpt(1, -0.5), mkpt(1, 0.5), mkpt(-1, 0.5)}, {}, 100)});
+        const Path two = openOf({mkpt(0, 0), mkpt(4, 1), mkpt(5, 3)}, {}, 0);
+        const Region B = runSweep(R, two, r, true);
+        CHECK_MSG(!detail::sweepStats().shortcut, "SW13 a path of two lines takes the patches");
+        checkResult("SW13 two lines", R, two, B, r, rng, 60);
+    }
+    std::printf("SW13: %ld results by the convex shortcut\n", taken);
+    GUARANTEE("SW13 P21 convex line sweep: shortcut xor patches (eps times the perimeters)", worst, 8.0);
+}
 
 int main(int argc, char** argv)
 {
@@ -904,6 +994,7 @@ int main(int argc, char** argv)
     timed("SW10", [] { sw10(); });
     timed("SW11", [] { sw11(); });
     timed("SW12", [&] { sw12(args.count); });
+    timed("SW13", [&] { sw13(args.count); });
     std::printf("%ld results (%ld not clean); P21: %ld points, %ld classified (%ld inside, %ld outside), %ld wrong; "
                 "boundary %ld points, worst %.3g eps; tags: %ld segments (%ld shape, %ld path, %ld envelope)\n",
                 g_results, g_notClean, g_st.points, g_st.classified, g_st.inside, g_st.outside, g_st.wrong,

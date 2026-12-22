@@ -356,6 +356,7 @@ struct Workspace {
     std::vector<Box>          xvbox;        // scratch: vertex boxes for xvtree
     BoxTree                   xvtree;
     std::vector<std::int32_t> fanScratch;   // scratch of computeRotation
+    std::vector<XRay> fanRay;               // computeRotation: the ray of each edge end (by id)
     // The moves (moves.cpp). xownerSeg: per record of arr.owner, its
     // segment of xseg (records are appended by moves; a record taken off an edge stays in the table,
     // unlinked). xmove: per segment of xseg, what phase M1 did with it (MoveResult, noding.h).

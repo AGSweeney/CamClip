@@ -2520,7 +2520,16 @@ bool wedgeCut(Workspace& ws, Topology& t, ExtractScratch& X, double eps, const T
 
 } // namespace
 
-bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ctx, Status status, Region& out)
+void prepareExtractSubsets(const Workspace& ws)
+{
+    ExtractScratch& X = scratch();
+    X.passes.assign(ws.arr.vertex.size(), 0);
+    X.vpos.assign(ws.arr.vertex.size(), -1);
+    X.done.assign(2 * ws.arr.edge.size(), 0);
+}
+
+bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ctx, Status status, Region& out,
+                   const ExtractSubset* subset)
 {
     // C5 of this call only: the counters of t add up over the calls on one topology,
     // so that the failure of one selection fails no later selection on the same topology.
@@ -2529,23 +2538,59 @@ bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ct
     ExtractScratch& X = scratch();
     const std::size_t nc = t.cycleDart.size(), ne = arr.edge.size(), nv = arr.vertex.size();
     const double eps = arr.eps;
-    X.sel.assign(nc, 0);
-    for (std::size_t c = 0; c < nc; ++c)
-        X.sel[c] = select(&t.label[2 * c], ctx) ? 1 : 0;
+    // With a subset, the selection and the candidate darts come from the caller, and the scratch per vertex and per
+    // dart is clean on entry (prepareExtractSubsets) and left clean: only the entries of the darts are touched.
+    const std::uint8_t* sel = nullptr;
+    if (subset) {
+        sel = subset->sel;
+    } else {
+        X.sel.assign(nc, 0);
+        for (std::size_t c = 0; c < nc; ++c)
+            X.sel[c] = select(&t.label[2 * c], ctx) ? 1 : 0;
+        sel = X.sel.data();
+    }
     auto isBoundary = [&](std::int32_t d) {
-        return X.sel[static_cast<std::size_t>(t.cycleOf[static_cast<std::size_t>(d)])] &&
-               !X.sel[static_cast<std::size_t>(t.cycleOf[static_cast<std::size_t>(d ^ 1)])];
+        return sel[static_cast<std::size_t>(t.cycleOf[static_cast<std::size_t>(d)])] &&
+               !sel[static_cast<std::size_t>(t.cycleOf[static_cast<std::size_t>(d ^ 1)])];
     };
+    auto tailOf = [&arr](std::int32_t d) {
+        const Edge& E = arr.edge[static_cast<std::size_t>(d / 2)];
+        return static_cast<std::size_t>((d & 1) == 0 ? E.v0 : E.v1);
+    };
+    struct CleanUp {
+        const ExtractSubset* subset;
+        ExtractScratch& X;
+        decltype(tailOf)& tail;
+        ~CleanUp()
+        {
+            if (!subset)
+                return;
+            for (std::size_t i = 0; i < subset->count; ++i) {
+                const std::int32_t d = subset->darts[i];
+                X.done[static_cast<std::size_t>(d)] = 0;
+                X.passes[tail(d)] = 0;
+                X.vpos[tail(d)] = -1;
+            }
+        }
+    } cleanUp{subset, X, tailOf};
     // The boundary darts and how many leave each vertex.
-    X.passes.assign(nv, 0);
-    X.done.assign(2 * ne, 0);
-    for (std::size_t e = 0; e < ne; ++e) {
-        if (!live(arr.edge[e]))
-            continue;
-        for (int s = 0; s < 2; ++s) {
-            const std::int32_t d = static_cast<std::int32_t>(2 * e) + s;
-            if (isBoundary(d))
-                ++X.passes[static_cast<std::size_t>(s == 0 ? arr.edge[e].v0 : arr.edge[e].v1)];
+    if (subset) {
+        for (std::size_t i = 0; i < subset->count; ++i) {
+            const std::int32_t d = subset->darts[i];
+            if (live(arr.edge[static_cast<std::size_t>(d / 2)]) && isBoundary(d))
+                ++X.passes[tailOf(d)];
+        }
+    } else {
+        X.passes.assign(nv, 0);
+        X.done.assign(2 * ne, 0);
+        for (std::size_t e = 0; e < ne; ++e) {
+            if (!live(arr.edge[e]))
+                continue;
+            for (int s = 0; s < 2; ++s) {
+                const std::int32_t d = static_cast<std::int32_t>(2 * e) + s;
+                if (isBoundary(d))
+                    ++X.passes[static_cast<std::size_t>(s == 0 ? arr.edge[e].v0 : arr.edge[e].v1)];
+            }
         }
     }
     // The successor of a boundary dart: rotate clockwise at the head from the
@@ -2573,11 +2618,18 @@ bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ct
     X.loops.clear();
     X.meta.clear();
     X.inner.clear();
-    X.vpos.assign(nv, -1);
-    X.done.assign(2 * ne, 0);
+    if (subset) {
+        for (std::size_t i = 0; i < subset->count; ++i)
+            X.done[static_cast<std::size_t>(subset->darts[i])] = 0;
+    } else {
+        X.vpos.assign(nv, -1);
+        X.done.assign(2 * ne, 0);
+    }
     X.loopDarts.clear();
     X.loopStart.assign(1, 0);
-    for (std::size_t d0 = 0; d0 < 2 * ne; ++d0) {
+    const std::size_t candidates = subset ? subset->count : 2 * ne;
+    for (std::size_t i0 = 0; i0 < candidates; ++i0) {
+        const std::size_t d0 = subset ? static_cast<std::size_t>(subset->darts[i0]) : i0;
         const std::int32_t start = static_cast<std::int32_t>(d0);
         if (X.done[d0] || !live(arr.edge[d0 / 2]) || !isBoundary(start))
             continue;

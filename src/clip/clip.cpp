@@ -334,6 +334,23 @@ struct Ovl {
 
 } // namespace
 
+void segmentPieces(Point a, Point b, double bulge, Point o, double eps, std::vector<SegmentPiece>& out)
+{
+    std::vector<Sub> subs;
+    subPieces(a, b, bulge, o, eps, subs);
+    out.clear();
+    for (const Sub& s : subs) {
+        SegmentPiece p;
+        p.cv = s.cv;
+        p.p0 = s.p0;
+        p.p1 = s.p1;
+        p.len = s.len;
+        p.fa = s.fa;
+        p.fb = s.fb;
+        out.push_back(p);
+    }
+}
+
 ClipFrame clipFrame(const Box& regionBox, const Paths& paths, const Options& opt)
 {
     Box box = regionBox;

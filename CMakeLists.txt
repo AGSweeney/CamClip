@@ -48,7 +48,7 @@
 #   tools/<name>.cpp               one executable each
 
 cmake_minimum_required(VERSION 3.20)
-project(CamClip VERSION 1.3.0 LANGUAGES CXX)
+project(CamClip VERSION 1.4.0 LANGUAGES CXX)
 
 # Built on its own, CamClip builds its tests and tools and treats warnings as errors. Added to
 # another project with add_subdirectory(), it builds the library and nothing else, and leaves the

@@ -1,4 +1,4 @@
-\chapter{Experimental: Clearance, Clearing and Curves}\label{ch:experimental}
+\chapter{Experimental: Clearance, Clearing, Curves and Sketches}\label{ch:experimental}
 
 \begin{caution}
 The headers of this chapter are experimental. They are not part of the supported interface: \file{camclip/camclip.h}
@@ -7,7 +7,7 @@ covers them. Their checks are measurements of their own tests, not derived bound
 \file{docs} that states its full contract, its error model and its open items.
 \end{caution}
 
-Three headers in \file{include/}\allowbreak\file{camclip/}\allowbreak\file{experimental}, all in the namespace \code{camclip::experimental}, build on the
+Four headers in \file{include/}\allowbreak\file{camclip/}\allowbreak\file{experimental}, all in the namespace \code{camclip::experimental}, build on the
 planar interface:
 
 \begin{table}[htbp]
@@ -24,6 +24,8 @@ planar interface:
   after an earlier tool & \file{docs/clearing.md} \\
 \file{curves.h} & Rational B-splines, ellipse arcs and fit-point splines replaced by lines and arcs within a proved
   distance & \file{docs/curves.md} \\
+\file{sketch.h} & Every closed area of a loose sketch of crossing strokes, each a region, and the area under a picked
+  point; trim and extend of strokes & \file{docs/sketch.md} \\
 \bottomrule
 \end{tabularx}
 \src{\file{include/camclip/experimental}}
@@ -139,6 +141,37 @@ the control points do. The path is made of biarcs that meet the curve with its o
 wherever the curve is. With \code{smooth} false a single line or arc may span a stretch and segments may meet at a
 corner; every vertex still lies on the curve, with fewer segments.
 
+\section{The Faces of a Sketch}\label{sec:ch19-sketch}
+
+A sketch is a set of strokes, lines and arcs drawn in any order and direction: they cross each other, end on another
+stroke, run past a corner or stop short of it. \code{sketchFaces} returns every bounded face of the drawing, each
+closed area that the strokes enclose, as a \code{Region} of one outer loop and its holes; \code{faceAt} gives the face
+that holds a point inside, so that a click inside an outline picks the area to extrude. Two overlapping rectangles give
+three faces, a grid of crossing lines one face for each cell, and an outline inside another a ring and its island.
+
+The strokes are noded as \code{makeRegion} nodes its input (chapter~\ref{ch:arrangement}), as open paths that add to
+no winding number, so that every edge stays. The faces are those of the arrangement itself, not of a fill rule: each
+boundary cycle that is not the outer cycle of its component is a face, and one ray down from the least vertex of each
+component finds the cycles that enclose it, by the winding number of each cycle as a loop. A stroke that encloses
+nothing (a dangling end, an overshoot, a line between two loops) has the same face on both sides and is never a
+boundary. Each face is extracted from its own edges with the output check and C5 of \code{makeRegion}, so that the
+extraction of all faces is linear in the arrangement; a failed check gives the noding at $16\tol$, then
+\code{Fallback}.
+
+\code{freeEnds} lists the ends of the strokes that meet nothing: a gap wider than $\tol$ is not closed unless
+\code{SketchOptions::snap} reaches over it. The snap joins pairs of free ends no farther apart than it, the nearest
+first, then each end still free to the nearest point of a stroke within it (its own stroke too, without the segment it
+ends), and finds the faces again; the lines it added are returned in \code{closures}.
+
+Two edits prepare a sketch before its faces are taken. \code{trimStroke} cuts the stroke nearest a picked point where it
+meets the other strokes and itself, and removes the stretch between the cuts on either side of the pick (to the
+stroke's end where there is no cut on that side): an overshoot past a corner is trimmed away with one pick.
+\code{extendStroke} grows the nearer end of the stroke nearest the pick along its own curve, a line along its line and
+an arc round its circle with the same centre and radius (not beyond where the circle leaves the box of the sketch), to
+the first stroke it meets, within an optional \code{maxLength}. Both return the edited strokes in a \code{SketchEdit};
+the meetings come from the contact kernel, as in the clip operations, so a cut or a new end is an end point, the end of
+an overlap or a crossing within $\tol/8$ of both curves.
+
 \section{Their Tests}\label{sec:ch19-tests}
 
 Each header has tests of its own in the default suite (table~\ref{tab:ch19-tests}). They check the results against
@@ -162,9 +195,14 @@ reference functions of the tests, not against the library's own arithmetic.
   machining, leads and notches; the same bit for bit when scaled by a power of two \\
 \tname{t_curves} & 20\,001 points of each curve within \code{tol} of the path, and the path within \code{tol} of the
   curve, evaluated by de Boor's algorithm; the turn at smooth vertices; fit points; \code{smooth} false \\
+\tname{t_sketch} & Fixed sketches against their faces, areas and free ends; gaps above and below $\tol$; random
+  polygons drawn as loose strokes: faces that do not overlap and whose union is the polygons' with holes filled; the
+  same faces bit for bit as an extraction over the whole arrangement; the snap on gaps at corners, short Ts and nearly
+  closed outlines; exact scaling; trim and extend on fixed sketches and on random lines and arcs (new ends on other
+  strokes, an arc kept on its circle, an extension that passes none) \\
 \bottomrule
 \end{tabularx}
-\src{\file{tests/unit}; \file{docs/medial-axis.md}, \file{docs/clearing.md}, \file{docs/curves.md}.}
+\src{\file{tests/unit}; \file{docs/medial-axis.md}, \file{docs/clearing.md}, \file{docs/curves.md}, \file{docs/sketch.md}.}
 \end{table}
 
 The design notes give the measured worst cases, the length of the paths and the time of each function.

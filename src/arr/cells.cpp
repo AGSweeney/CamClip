@@ -624,10 +624,121 @@ int pieceDirection(const XPiece& P)
 // v to the line and the foot's side are taken with explicit bounds on their long double error
 // (each a few units 2^-p of |v - s| + |e - s|), and decided only where the margins exceed them.
 // Any other case takes cellRuns.
+// ---- The same for an arc piece and a vertex v whose near vertices are all farther than 2 rho
+// from it, the circle (c, R) of the piece with R > 4 rho, and ends that are doubles or x-extremes
+// known within eS, eE (xEndApprox), as in fastArcVisits. Only the disc condition can bound the
+// runs (Lemma A). The circle meets the closed disc D(v, rho) in one arc of the circle (the points
+// where cos of the angle from the direction of v is at least a constant) of less than half a turn
+// (an arc of more than half a turn holds two points 2 R apart, and the disc no two points more
+// than 2 rho < 2 R apart), and the piece spans at most half a turn, so their common part is one
+// arc or nothing:
+//   s and e inside                        one run (Start, End);
+//   s inside, e outside                   one run (Start, the root it leaves by, xArcRootIndex at s);
+//   s outside, e inside                   one run (the root it enters by, at e, End);
+//   s and e outside                       the common part holds no end, so it is the whole arc of the
+//     circle in the disc or nothing: nothing where the circle is farther than rho from v,
+//     | |v - c| - R | > rho; else, where it is nearer, the whole arc exactly when N, the point of the
+//     circle nearest to v (its middle), lies on the piece: one run between the two roots, entered
+//     behind N and left ahead of it (xArcRootIndex at N, which is within rho of v).
+// The piece lies in the closed half `half` of its circle and is x-monotone there, so N lies on it
+// where it is strictly in that half and strictly between the ends in x, and off it where it is
+// strictly beyond an end in x or strictly in the other half. With the centre and radius within S
+// (xCircleApprox), |v - c| is within 2 S of its exact value (S is 2^13 units of roundoff of the
+// circle's size: the rounding of the distance is far below it), the gap within 4 S, and N within
+// 8 S: S for the centre, S for the radius, and the turn of the direction from c, S / |v - c| with
+// |v - c| > R - rho > 3 R / 4, times R, plus the rounding. Every test takes those errors and the
+// ends' (and the relative margin 2^-30 on rho, as above); anything else takes cellRuns.
+bool fastArcVertexRun(Workspace& ws, XKernel K, std::int32_t p, std::int32_t v, std::vector<XVisit>& out)
+{
+    const XPieceRec& P = ws.xpiece[static_cast<std::size_t>(p)];
+    const XCurve& C = P.x.curve;
+    if (C.kind != XCurve::Kind::Segment || C.bulge == 0.0 || (P.x.half != 1 && P.x.half != -1))
+        return false;
+    const RhoTests T(ws.stats.eps);
+    if (!T.ok || !T.nearClear(ws, v))
+        return false;
+    Ld sx, sy, eS, ex, ey, eE;
+    if (!xEndApprox(P.x.s, sx, sy, eS) || !xEndApprox(P.x.e, ex, ey, eE))
+        return false;
+    Ld cx, cy, R, S;
+    if (!xCircleApprox(C.a, C.b, C.bulge, cx, cy, R, S))
+        return false;
+    const Ld rho = T.rho;
+    if (!(R - S > Ld(4.0) * rho * (Ld(1.0) + Ld(0x1p-20))))
+        return false;
+    Point cc;
+    double Rd = 0.0;
+    arcCentre(C.a, C.b, C.bulge, cc, Rd);
+    if (!finite(cc) || !std::isfinite(Rd))
+        return false;
+    const Point V = ws.arr.vertex[static_cast<std::size_t>(v)].p;
+    const Ld ds = RhoTests::d2(sx, sy, V), de = RhoTests::d2(ex, ey, V);
+    const bool sIn = T.inside(ds, eS), sOut = T.outside(ds, eS), eIn = T.inside(de, eE), eOut = T.outside(de, eE);
+    if (!(sIn || sOut) || !(eIn || eOut))
+        return false;
+    const Ld chx = ex - sx, chy = ey - sy, chErr = eS + eE;
+    XVisit r;
+    r.piece = p;
+    r.vertex = v;
+    bool run = true;
+    if (sIn && eIn) {
+        r.in.kind = XBreakStart;
+        r.out.kind = XBreakEnd;
+    } else if (sIn) {
+        r.in.kind = XBreakStart;
+        r.out.kind = XBreakDisc;
+        if (!xArcRootIndex(sx, sy, eS, chx, chy, chErr, cc, Rd, V, 1, r.out.index))
+            return false;
+    } else if (eIn) {
+        r.in.kind = XBreakDisc;
+        r.out.kind = XBreakEnd;
+        if (!xArcRootIndex(ex, ey, eE, chx, chy, chErr, cc, Rd, V, -1, r.in.index))
+            return false;
+    } else {
+        const Ld wx = static_cast<Ld>(V.x) - cx, wy = static_cast<Ld>(V.y) - cy;
+        const Ld dv = std::sqrt(wx * wx + wy * wy);
+        if (!(dv > Ld(0.0)) || !std::isfinite(static_cast<double>(dv)))
+            return false;
+        const Ld gap = std::fabs(dv - R), eg = Ld(4.0) * S;
+        if (gap - eg > rho * (Ld(1.0) + Ld(0x1p-30))) {
+            run = false;
+        } else if (gap + eg < rho * (Ld(1.0) - Ld(0x1p-30))) {
+            const Ld nx = cx + R * wx / dv, ny = cy + R * wy / dv, eN = Ld(8.0) * S;
+            const Ld mx = eN + std::max(eS, eE), my = eN + S;
+            const Ld lo = std::min(sx, ex), hi = std::max(sx, ex);
+            const Ld side = (ny - cy) * static_cast<Ld>(P.x.half);
+            if (side > my && nx > lo + mx && nx < hi - mx) {
+                r.in.kind = XBreakDisc;
+                r.out.kind = XBreakDisc;
+                if (!xArcRootIndex(nx, ny, eN, chx, chy, chErr, cc, Rd, V, -1, r.in.index) ||
+                    !xArcRootIndex(nx, ny, eN, chx, chy, chErr, cc, Rd, V, 1, r.out.index))
+                    return false;
+            } else if (side < -my || nx < lo - mx || nx > hi + mx) {
+                run = false;
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    }
+    if (!xKernelShortcut(K, XFamily::X6) || !xKernelShortcut(K, XFamily::X7))
+        return false;
+    ++ws.stats.cellPairs;
+    ++ws.stats.fastVertexRuns;
+    if (run) {
+        out.push_back(r);
+        ++ws.stats.xRuns;
+    }
+    return true;
+}
+
 bool fastVertexRun(Workspace& ws, XKernel K, std::int32_t p, std::int32_t v, std::vector<XVisit>& out)
 {
     const XPieceRec& P = ws.xpiece[static_cast<std::size_t>(p)];
     const XCurve& C = P.x.curve;
+    if (C.kind == XCurve::Kind::Segment && C.bulge != 0.0)
+        return fastArcVertexRun(ws, K, p, v, out);
     if (C.kind != XCurve::Kind::Segment || C.bulge != 0.0 || P.x.s.kind != XPoint::Kind::Double || P.x.e.kind != XPoint::Kind::Double)
         return false;
     const RhoTests T(ws.stats.eps);

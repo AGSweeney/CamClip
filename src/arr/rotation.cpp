@@ -173,11 +173,25 @@ void computeRotation(Workspace& ws)
         arr.fan[static_cast<std::size_t>(fill[static_cast<std::size_t>(E.v0)]++)] = 2 * id;
         arr.fan[static_cast<std::size_t>(fill[static_cast<std::size_t>(E.v1)]++)] = 2 * id + 1;
     }
+    // The rays of a fan in long double, found once per end (xRayOf): most comparisons are decided
+    // by them, each counted as the decision of X8 it is; the rest by xAngleCompare.
+    const XKernel K = xKernelOfThread();
+    std::vector<XRay>& ray = ws.fanRay;
+    ray.resize(2 * arr.edge.size());
+    auto compare = [&ws, &ray, K](Point vp, std::int32_t p, std::int32_t q) {
+        const int c = xAngleOrderOfRays(ray[static_cast<std::size_t>(p)], ray[static_cast<std::size_t>(q)]);
+        if (c != kRayOrderUnknown)
+            return xKernelShortcut(K, XFamily::X8) ? c : 0;
+        return xAngleCompare(vp, fanDirectionPoint(ws, p), fanDirectionPoint(ws, q));
+    };
     for (std::size_t v = 0; v < nv; ++v) {
         const auto first = arr.fan.begin() + arr.fanStart[v], last = arr.fan.begin() + arr.fanStart[v + 1];
         if (last - first < 2)
             continue;
         const Point vp = arr.vertex[v].p;
+        if (last - first > 2)
+            for (auto it = first; it != last; ++it)
+                xRayOf(K, vp, fanDirectionPoint(ws, *it), ray[static_cast<std::size_t>(*it)]);
         if (last - first == 2) {
             // Two ends: one comparison gives the order and the tie check of K5.
             ++ws.stats.fanComparisons;
@@ -188,14 +202,14 @@ void computeRotation(Workspace& ws)
                 ++ws.stats.fanTies;
             continue;
         }
-        xSort(first, last, [&ws, vp](std::int32_t p, std::int32_t q) {
+        xSort(first, last, [&ws, &compare, vp](std::int32_t p, std::int32_t q) {
             ++ws.stats.fanComparisons;
-            const int c = xAngleCompare(vp, fanDirectionPoint(ws, p), fanDirectionPoint(ws, q));
+            const int c = compare(vp, p, q);
             return c != 0 ? c < 0 : p < q;
         });
         // K5: no two ends on one ray (counted; Theorem 1 says never).
         for (auto it = first; it + 1 < last; ++it)
-            if (xAngleCompare(vp, fanDirectionPoint(ws, *it), fanDirectionPoint(ws, *(it + 1))) == 0)
+            if (compare(vp, *it, *(it + 1)) == 0)
                 ++ws.stats.fanTies;
     }
 }

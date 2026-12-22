@@ -284,6 +284,9 @@ void setSharedEndMeetBoundForTest(bool enabled);
 // an x-extreme of a segment's circle (from its centre and radius, within 4 circleSlack). False
 // for any other point.
 bool xEndApprox(const XPoint& X, Ld& x, Ld& y, Ld& err);
+// The circle of the segment (a, b, bulge), bulge != 0, in long double: its centre (cx, cy) and
+// radius r each within err of the exact ones (circleSlack). False where not finite.
+bool xCircleApprox(Point a, Point b, double bulge, Ld& cx, Ld& cy, Ld& r, Ld& err);
 // The same for two whole segments (a1, b1, bulge1) and (a2, b2, bulge2), |bulge| <= 1: true if
 // they have a stored end in common, leave it apart as above, and so meet only there.
 bool xSegmentsMeetOnlyAtSharedEnd(Point a1, Point b1, double bulge1, Point a2, Point b2, double bulge2);

@@ -1113,7 +1113,7 @@ These items of the offsets are open (section~\ref{sec:ch01-items}):
     A search of each covered face needs one query for each edge of the face.
   \item \textbf{The run reduction.} One input is known where the reduction of covered runs (step~2) changes the
     answer.
-  \item \textbf{Speed.} bird1 at 3~mm takes about 397~ms (section~\ref{sec:ch07-offset-time}).
+  \item \textbf{Speed.} bird1 at 3~mm takes about 386~ms (section~\ref{sec:ch07-offset-time}).
 \end{itemize}
 Use \code{safeSide = true} (the default) for tool paths, and read the status of each result.
 \end{warning}
@@ -1125,7 +1125,7 @@ offset of bird1, a drawing of \num{18684} segments, in a Release build. These ti
 reported, not enforced. Table~\ref{tab:ch07-offset-now} gives the rows of \code{bench 1 30}, run alone on one
 core of an Intel Xeon W-2255 (Linux, GCC~15). Every result is correct: \code{Status::Ok} at attempt~0, no doubtful face
 and no rejected edge, P9 and G6 as sets on each offset. At 3~mm the target of 150~ms and the requirement of 300~ms are
-not met on bird1: 397.4~ms with \code{bench 1 30}, and 397.1 to 398.1~ms (minimum and median of three runs) with
+not met on bird1: 385.4~ms with \code{bench 1 30}, and 385.9~ms (minimum and median of three runs) with
 \code{bench 3 0 targets}. bird2 meets the requirement. The stand-in is the generated outline of \num{18688} vertices
 that runs \code{bench} where the drawings are not present.
 
@@ -1139,22 +1139,22 @@ of an Intel Xeon W-2255)}
 \toprule
 \textbf{Drawing} & \textbf{0.5~mm} & \textbf{3~mm} & \textbf{25~mm} & \textbf{76~mm} \\
 \midrule
-bird1 (\num{18684} segments) & 389.4 & 397.4 & 235.6 & 217.5 \\
-bird2 (\num{20075} segments) & 261.9 & 241.9 & 166.8 & 135.9 \\
-stand-in (\num{18688} vertices) & \num{1620} & \num{1175} & 587 & 404 \\
+bird1 (\num{18684} segments) & 381.6 & 385.4 & 224.1 & 204.8 \\
+bird2 (\num{20075} segments) & 258.6 & 237.2 & 160.6 & 129.4 \\
+stand-in (\num{18688} vertices) & \num{1361} & 982 & 508 & 346 \\
 \bottomrule
 \end{tabular}
 \src{\code{bench 1 30}, GCC~15, Release; \file{tools/bench.cpp} (\code{kBaseline} holds reference rows).}
 \end{table}
 
-\code{makeRegion} takes 52 to 60~ms of each total. On the stand-in, the noding and the extraction take most of the
+\code{makeRegion} takes 51 to 58~ms of each total. On the stand-in, the noding and the extraction take most of the
 time: the exact kernel decides the crossings of many short connectors and joins at the folds of its jitter. A remedy
 is not built: put each clean chain of the raw curve into the arrangement as a polyline, and put its own elements back
 after extraction.
 
 \code{OffsetCheck::Exact} is off by default. On bird1 at $\pm 3$~mm (probe, fastest of 5 runs on the same computer), an
-offset takes 145 to 161~ms with \code{OffsetCheck::None}; \code{Samples} adds about 16~ms and \code{Exact} 149 to
-162~ms. \code{Exact} is on in every test. On a second
+offset takes 140 to 154~ms with \code{OffsetCheck::None}; \code{Samples} adds about 16~ms and \code{Exact} 149 to
+161~ms. \code{Exact} is on in every test. On a second
 test computer the time is printed against the budget but does not fail the test.
 
 % =====================================================================================================================
@@ -1312,16 +1312,16 @@ The times below are the fastest of 3 runs on one core of an Intel Xeon W-2255 (L
 against the library, with the default options unless stated. The main contour of the drawing bird1 has \num{18046}
 vertices. For \code{offsetSide}, this contour is opened at its first vertex.
 \begin{itemize}
-  \item \code{offsetOpen}, bands of bird1 with round joins: 0.36~s at 0.25~mm, 0.40~s at 1~mm and 0.39~s at 5~mm.
+  \item \code{offsetOpen}, bands of bird1 with round joins: 0.36~s at 0.25~mm, 0.39~s at 1~mm and 0.38~s at 5~mm.
   \item \code{offsetSide} of the opened bird1 outline: 0.38~s at $-1$~mm, 0.41~s at $+1$~mm, 1.02~s at $-5$~mm and
     1.02~s at $+5$~mm. Each result is \code{Status::Ok} with no rejected edge.
   \item Miter and square joins cost much more than round joins. An offset of a region of bird1 or bird2 at
-    $\pm 3$~mm with miter joins takes 5.1 to 6.2 times the round offset, and with square joins 8.0 to 10.2 times
+    $\pm 3$~mm with miter joins takes 4.8 to 5.9 times the round offset, and with square joins 6.7 to 8.5 times
     (table~\ref{tab:ch01-joins}). On a generated outline of \num{2000} vertices (seed 2027) at $\pm 3$, the ratio is
-    6.2 to 6.7 (miter) and 11.7 to 12.0 (square).
+    5.7 to 5.9 (miter) and 8.7 to 8.9 (square).
   \item The pencil: an open polyline of $N$ segments that flattens an arc of radius 5, at \code{halfWidth} 5, with
-    the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.06, 0.09 and 0.14~s, $N = 1000$
-    takes 0.65, 0.76 and 0.93~s, and $N = 3000$ takes 5.71, 6.65 and 6.52~s (round, miter, square). The closed
+    the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.06, 0.09 and 0.12~s, $N = 1000$
+    takes 0.65, 0.74 and 0.87~s, and $N = 3000$ takes 5.71, 6.62 and 6.37~s (round, miter, square). The closed
     3000-gon shrunk by its radius takes 0.003~s, and shrunk by 4.9 it takes 0.88~s.
 \end{itemize}
 
@@ -1459,6 +1459,14 @@ arc, radius $r_s$ & arc, radius $r_g$ & The parameter rectangle is cut along the
     $\tol/2$, is written as a line. Such a line takes the tag of the shape segment that holds its outward normal: the
     direction from the path vertex to the middle of the line. The first segment of the circle can be $2r$ away from
     the line, so it would be the wrong tag. A nose circle of radius $r_n$ along a line gives a stadium. Along an arc of radius $r_p$, it gives arcs of radius $r_p + r_n$ and $\abs{r_p - r_n}$ and two end caps.
+  \item \textbf{Convex shortcut.} If the shape is one convex loop (every arc counter-clockwise and every corner
+    turning left) and the path is one line from $p_0$ to $p_1 = p_0 + d$, the sweep is the convex hull of the shape at
+    $p_0$ and at $p_1$, and \code{sweep} builds it without the arrangement. Its boundary is the part of the shape whose
+    outward normal $n$ has $n \cdot d < 0$ at $p_0$, the part with $n \cdot d > 0$ at $p_1$, and between them the two
+    lines that the points of the shape with normal perpendicular to $d$ trace (\code{SweepPath}). Arcs are cut where
+    their normal is perpendicular to $d$. A side parallel to $d$ is a copy of the shape segment (\code{SweepShape})
+    at one end, followed by the line. Every vertex is a point of the shape plus $p_0$ or $p_1$, rounded once, so G3
+    holds. A shape that is not such a loop, and any other path, takes the patches.
   \item \textbf{Guarantee.} G3 applies: each point of the result boundary is within $4\tol$ of the exact boundary of
     the Minkowski sum.
   \item \textbf{Tolerance.} $\tol$ is the tolerance of the box of the path plus the box of the shape. A tolerance
@@ -1521,10 +1529,10 @@ one case of \tname{p_sweep_long_1} with such a line.
 \subsection{Cost}\label{sec:ch07-sweep-time}
 
 The design sets a target of 30~\si{\micro\second} for the \code{sweep} of one move of a lathe insert (W1). It is not
-met (table~\ref{tab:ch01-times}): for an 80~degree insert of 8 segments, a line move takes 0.06~ms and a 90~degree
-arc move 0.17~ms; for a polygon of 60 edges, 0.17 and 2.0~ms (medians of three runs). That is about 2 to 66 times
-the target. The public benchmark (table~\ref{tab:ch11-workload}) gives 0.05 to 0.24~ms for one move of a round tool
-and 0.05 to 1.7~ms for one move of an insert of 16 lines. Both run on an Intel Xeon W-2255. Two patches that share a
+met for arc moves (table~\ref{tab:ch01-times}): for an 80~degree insert of 8 segments, a line move takes 0.007~ms
+and a 90~degree arc move 0.14~ms; for a polygon of 60 edges, 0.015 and 1.1~ms (medians of three runs). A line move
+takes the convex shortcut; an arc move is 4.8 and 38 times the target. The public benchmark (table~\ref{tab:ch11-workload}) gives 0.05 to 0.22~ms for one move of a round tool
+and 0.005~ms (a line) to 0.97~ms (an arc) for one move of an insert of 16 lines. Both run on an Intel Xeon W-2255. Two patches that share a
 side each hold it, once in each direction, so the operation takes such pairs out before the arrangement; they add
 nothing to any winding number. What remains is mostly the fixed cost of a region operation: the noding, the labels, and
 the checks of a few dozen segments.
@@ -1533,11 +1541,11 @@ the checks of a few dozen segments.
 
 These items are open (items 19 to 21 of section~\ref{sec:ch01-items}):
 \begin{itemize}
-  \item \textbf{Speed of one move.} One move takes about 3 to 97 times its target
-    (section~\ref{sec:ch07-sweep-time}). The cause is the fixed cost of each region operation. A direct path for
-    small input, for example a convex shape along one segment, and a lower fixed cost would remove it.
-  \item \textbf{Arcs.} An arc move of W1 costs about 3 to 15 times a line move. In the public benchmark an arc move of
-    the round tool costs 1.1 to 4.9 times a line move, and of the insert of 16 lines 1.1 to 41 times, the most for
+  \item \textbf{Speed of one move.} An arc move takes 4.8 to 38 times its target, and a line move of a shape that is
+    not convex takes the patches too (section~\ref{sec:ch07-sweep-time}). The cause is the fixed cost of each region
+    operation.
+  \item \textbf{Arcs.} An arc move of W1 costs about 22 to 74 times a line move of the convex shortcut. In the public benchmark an arc move of
+    the round tool costs 1.2 to 4.6 times a line move, and of the insert of 16 lines 11 to 190 times, the most for
     a long arc of small radius.
   \item \textbf{Long tests.} \tname{d_sweep_long} (500 cases for each family) and \tname{p_sweep_long} pass on
     Linux x86-64 and on macOS ARM64 (section~\ref{sec:ch11-long}).

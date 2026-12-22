@@ -452,6 +452,19 @@ bool xEndApprox(const XPoint& X, Ld& x, Ld& y, Ld& err)
     return std::isfinite(static_cast<double>(x)) && std::isfinite(static_cast<double>(y)) && std::isfinite(static_cast<double>(err));
 }
 
+bool xCircleApprox(Point a, Point b, double bulge, Ld& cx, Ld& cy, Ld& r, Ld& err)
+{
+    if (bulge == 0.0)
+        return false;
+    const CircleL cl = circleL(a, b, bulge);
+    cx = cl.cx;
+    cy = cl.cy;
+    r = cl.r;
+    err = circleSlack(cl);
+    return std::isfinite(static_cast<double>(cx)) && std::isfinite(static_cast<double>(cy)) &&
+           std::isfinite(static_cast<double>(r)) && std::isfinite(static_cast<double>(err));
+}
+
 bool xSharedEndArcsApart(const XPiece& P, const XPiece& Q, Point& at)
 {
     if (P.curve.kind != XCurve::Kind::Segment || Q.curve.kind != XCurve::Kind::Segment || P.curve.bulge == 0.0 ||

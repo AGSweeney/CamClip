@@ -3,6 +3,55 @@
 All notable changes to CamClip are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.4.0
+
+An experimental header for the faces of a loose sketch, with trim and extend; faster noding,
+offsets and sweeps with the same results, bit for bit, except where stated.
+
+### Experimental
+
+- `camclip/experimental/sketch.h`: `sketchFaces`, every bounded face of a loose sketch of crossing
+  lines and arcs (strokes in any order and direction, with dangling ends and overshoots), each a
+  region of one outer loop and its holes, and the free ends of the strokes; `faceAt`, the face
+  that holds a point. `SketchOptions::snap` closes gaps up to a distance with lines from the free
+  ends (returned in `closures`). The faces are extracted in time linear in the sketch (a grid of
+  6,241 faces in 71 ms on one core of an Intel Xeon W-2255). `trimStroke` removes the stretch of a
+  stroke between its cuts on either side of a picked point; `extendStroke` grows a stroke's end
+  along its line or circle to the first stroke it meets. Test `t_sketch`; design note
+  `docs/sketch.md`.
+
+### Fixed
+
+- `src/arr/exact.cpp` builds again with MSVC under `/W4 /WX` (a test on a constant).
+
+### Speed
+
+- `sweep` of a shape of one convex loop along one line builds the convex hull of the shape at the
+  two ends directly, without the arrangement (test `t_sweep` SW13). On one core of an Intel Xeon
+  W-2255 an 8-segment insert along a line takes 0.007 ms instead of 0.060, its 60-edge polygon
+  0.015 ms instead of 0.168. The vertices of such a sweep are points of the shape plus the ends of
+  the line; they can differ in their last bits from those of the arrangement.
+- Noding decides more cases without exact arithmetic, with the same results bit for bit: a
+  point and a segment that are certainly far apart need no strut test, and a computed point is
+  rounded from its long-mantissa value where that value's error bound decides (x87 builds). The
+  table of evaluated points of each thread grows to 4096 entries (about 1 MB). On one core of an
+  Intel Xeon W-2255, an offset of 312 segments takes 12.9 ms instead of 17.3, and the 88
+  workloads of `bench_workload` take 0.62 to 1.00 of their earlier times (median 0.90).
+- The cells of noding take the runs of an arc piece through a vertex with no near neighbour
+  from long double tests with proved error bounds, as they already did for line pieces; results
+  the same bit for bit. Round offsets of arc-rich regions take about 0.75 to 0.85 of their
+  earlier times (the drawing offsets at +-3 mm, `offsetRings` of the drawing, sweeps of round
+  tools along arcs).
+- Rounding a computed point tries the filters first and then the long-mantissa value with a
+  tighter proved bound before any exact comparison, and the order of the edges about a vertex is
+  decided from rays found once per edge end. Results the same bit for bit; `offsetRings` and round
+  offsets of arc-rich regions about 8 % faster again.
+
+### Tools
+
+- `bench_workload`: a row's digest folds the Reports of one call, not of every timed repeat, so it
+  no longer depends on the time of the run.
+
 ## 1.3.0
 
 ### Speed

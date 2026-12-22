@@ -239,6 +239,152 @@ void retagShortcut(Region& out, const Path& circleLoop, Point centre, double eps
     }
 }
 
+// The tangent of a segment of a counter-clockwise loop at its start (atStart) or end.
+Point segTangent(const detail::SweepSeg& s, bool atStart)
+{
+    if (!s.arc)
+        return detail::pt(s.b.x - s.a.x, s.b.y - s.a.y);
+    const double t = atStart ? s.lo : s.hi;      // a convex loop's arcs run counter-clockwise
+    return detail::pt(-std::sin(t), std::cos(t));
+}
+
+// The convex shortcut: a shape of one convex loop moved along one line by d. The sweep is the
+// convex hull of the shape at p0 and at p1 = p0 + d. Its boundary, counter-clockwise: the part of
+// the shape whose outward normal n has dot(n, d) < 0 (the back) at p0, the part with
+// dot(n, d) > 0 (the front) at p1, and between them the two lines that the points of the shape
+// with normal perpendicular to d trace (a vertex, the tangent point of an arc, or a side
+// parallel to d, which the line then covers). Arcs are cut where their normal is
+// perpendicular to d, and each piece goes with the side of its middle. Every vertex is a point of
+// the shape translated by p0 or p1, so the result is within one rounding of the exact sweep.
+// Convexity: every arc counter-clockwise and every corner turning left, up to rounding of the
+// tangents (a corner reflex by 1e-9 of a radian leaves the loop simple). Returns false, and
+// the general construction runs, when the shape is not such a loop or the result is not a valid
+// region.
+bool convexLineSweep(const Path& loop, const Path& P, double eps, Region& out)
+{
+    const std::size_t n = detail::segCount(loop);
+    if (n < 2 || P.v.size() != 2 || P.v[0].bulge != 0.0)
+        return false;
+    std::vector<detail::SweepSeg> S;
+    S.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const detail::Seg s = detail::segOf(loop, i);
+        if (s.bulge < 0.0 || detail::same(s.a, s.b))
+            return false;
+        S.push_back(detail::makeSweepSeg(s.a, s.b, s.bulge, withKind(loop.v[i].tag, SegKind::SweepShape)));
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        const Point tin = segTangent(S[(i + n - 1) % n], false), tout = segTangent(S[i], true);
+        const double c = tin.x * tout.y - tin.y * tout.x;
+        if (c < -1e-9 * std::hypot(tin.x, tin.y) * std::hypot(tout.x, tout.y))
+            return false;
+    }
+    const Point p0 = P.v[0].p, p1 = P.v[1].p;
+    const double dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const double thd = std::atan2(dy, dx);
+    const Tag pathTag = withKind(P.v[0].tag, SegKind::SweepPath);
+
+    // The pieces in loop order: the segment, its angle range (arcs) and its side, -1 the back,
+    // +1 the front, 0 a line parallel to d.
+    struct Piece {
+        std::size_t seg;
+        double t0, t1;
+        int side;
+    };
+    std::vector<Piece> pieces;
+    pieces.reserve(n + 4);
+    for (std::size_t i = 0; i < n; ++i) {
+        const detail::SweepSeg& s = S[i];
+        if (!s.arc) {
+            // outward normal of a counter-clockwise loop: the right normal of the direction
+            const double d = (s.b.y - s.a.y) * dx - (s.b.x - s.a.x) * dy;
+            pieces.push_back(Piece{i, 0.0, 0.0, d > 0.0 ? 1 : (d < 0.0 ? -1 : 0)});
+            continue;
+        }
+        double cut[2];
+        int nc = 0;
+        for (const double base : {thd + 0.5 * kPi, thd - 0.5 * kPi}) {
+            double a = base;
+            while (a < s.lo)
+                a += 2.0 * kPi;
+            while (a >= s.lo + 2.0 * kPi)
+                a -= 2.0 * kPi;
+            if (a > s.lo && a < s.hi)
+                cut[nc++] = a;
+        }
+        if (nc == 2 && cut[1] < cut[0])
+            std::swap(cut[0], cut[1]);
+        double at = s.lo;
+        for (int k = 0; k <= nc; ++k) {
+            const double to = k < nc ? cut[k] : s.hi;
+            const double mid = 0.5 * (at + to);
+            const double d = std::cos(mid) * dx + std::sin(mid) * dy;
+            pieces.push_back(Piece{i, at, to, d > 0.0 ? 1 : -1});
+            at = to;
+        }
+    }
+    // Start at a back piece that follows a piece that is not one.
+    const std::size_t m = pieces.size();
+    std::size_t first = m;
+    for (std::size_t k = 0; k < m; ++k)
+        if (pieces[k].side < 0 && pieces[(k + m - 1) % m].side >= 0) {
+            first = k;
+            break;
+        }
+    if (first == m || std::none_of(pieces.begin(), pieces.end(), [](const Piece& pc) { return pc.side > 0; }))
+        return false;
+
+    Path q;
+    q.closed = true;
+    q.v.reserve(m + 2);
+    int at = -1;                  // the copy of the last piece put: -1 at p0, +1 at p1
+    Point lastEnd;                // the end of the last piece put, in the shape's frame
+    bool any = false;
+    for (std::size_t k = 0; k < m; ++k) {
+        Piece pc = pieces[(first + k) % m];
+        if (pc.side == 0)
+            pc.side = at;          // a side parallel to d: its copy where the walk is, then the line
+        const detail::SweepSeg& s = S[pc.seg];
+        const Point start = s.arc ? detail::arcPointAt(s, pc.t0) : s.a;
+        const Point end = s.arc ? detail::arcPointAt(s, pc.t1) : s.b;
+        if (any && pc.side != at) {
+            // the line traced from the end of the last piece to the start of this one
+            camclip::Vertex v;
+            v.p = detail::add(lastEnd, at < 0 ? p0 : p1);
+            v.bulge = 0.0;
+            v.tag = pathTag;
+            q.v.push_back(v);
+        }
+        const Point off = pc.side < 0 ? p0 : p1;
+        if (s.arc) {
+            detail::putArc(q, s, off, pc.t0, pc.t1, s.tag, nullptr);
+        } else {
+            camclip::Vertex v;
+            v.p = detail::add(start, off);
+            v.bulge = 0.0;
+            v.tag = s.tag;
+            q.v.push_back(v);
+        }
+        at = pc.side;
+        lastEnd = end;
+        any = true;
+    }
+    if (at > 0) {
+        // the line back from the front at p1 to the first back piece at p0
+        camclip::Vertex v;
+        v.p = detail::add(lastEnd, p1);
+        v.bulge = 0.0;
+        v.tag = pathTag;
+        q.v.push_back(v);
+    }
+    Path clean;
+    if (detail::normalizePath(q, eps, clean) != Status::Ok || clean.v.size() < 2)
+        return false;
+    Paths loops(1, std::move(clean));
+    out = RegionAccess::assemble(loops, std::vector<int>(1, -1), eps, Status::Ok);
+    return out.status() == Status::Ok && out.size() == 1 && out[0].area > 0.0;
+}
+
 } // namespace
 
 Region sweep(const Region& shape, const Path& path, const Options& opt, Report* report)
@@ -312,6 +458,16 @@ Region sweep(const Region& shape, const Path& path, const Options& opt, Report* 
         if (out.status() == Status::InvalidInput)
             rep.status = Status::InvalidInput;
         return done(out);
+    }
+
+    // The convex shortcut: one convex loop along one line.
+    if (detail::sweepShortcutEnabled() && shape.size() == 1 && pathSegs == 1 && chorded == 0) {
+        Region out;
+        if (convexLineSweep(shape[0].path, P, eps, out)) {
+            stats.shortcut = true;
+            rep.status = Status::Ok;
+            return done(out);
+        }
     }
 
     // The segments of the shape and of the path, with the vertices at their ends.

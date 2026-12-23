@@ -1,6 +1,6 @@
 # Roadmap
 
-CamClip 1.4.0 is complete in function: every operation of the planar API is built, the opt-in 3D
+CamClip 1.4.1 is complete in function: every operation of the planar API is built, the opt-in 3D
 geometry (`camclip/camclip3d.h`) provides frames, 3D paths, layered solids and cutter sweeps, and
 every correctness check of the default suite passes. What remains is mostly speed, wider testing,
 and reproducible public numbers. The manual's table of open items (chapter 1) gives each item
@@ -13,11 +13,11 @@ machine it came from; the times are indicative, not gated. The manual's table of
 (chapter 1) and the public benchmark in the chapter Guarantees (chapter 12) list every workload.
 
 - **Offsets of dense drawings.** `makeRegion` of an 18,684-segment drawing with an outside and
-  an inside 3 mm offset takes 386 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
-  Release), against a target of 150 ms and a requirement of 300 ms. One 3 mm offset
+  an inside 3 mm offset takes 286 ms on an Intel Xeon W-2255 (Linux x86-64 GCC 15,
+  Release): within the requirement of 300 ms, against a target of 150 ms. One 3 mm offset
   of the dense drawing of the public benchmark (16,000 vertices, many features under 3 mm)
-  takes about 4 s there. Putting each clean chain of
-  the raw offset curve into the arrangement as a polyline is a candidate remedy.
+  takes about 4 s there; its jitter leaves few stretches clean enough to go into the
+  arrangement as chords.
 - **Sweeps.** A line move of a convex lathe insert takes 0.007 to 0.015 ms on the Xeon W-2255
   and meets the target of 0.03 ms; an arc move takes 0.14 to 1.1 ms. The subtract and area steps that
   follow take 0.30 to 0.51 ms and 0.004 to 0.13 ms, against 0.15 and 0.1 ms. The cost is the
@@ -26,11 +26,11 @@ machine it came from; the times are indicative, not gated. The manual's table of
 - **Long toolpaths.** The sweep of a whole toolpath is slow: on the Xeon W-2255 the round tool
   along 1,000 moves takes 0.27 to 0.36 s, and the insert along 100 moves 0.02 to 0.13 s.
 - **Pocket ladders.** `offsetRings` computes every ring from the region itself: on the Xeon
-  W-2255 14 rings take 6.3 ms (target 3 ms), and a 29-ring pocket of a large drawing 2.2 s
+  W-2255 14 rings take 6.4 ms (target 3 ms), and a 29-ring pocket of a large drawing 1.7 s
   (target 1 s). An incremental ladder is the planned optimisation.
 - **Pencil noding.** `makeRegion` of a closed pencil of 1,000 lines meeting within `eps` takes
   323 s on an AMD EPYC 4124P, against a target of 2 s for its noding.
-- **Miter and square joins.** They take 2.5 to 8.5 times as long as round joins; building the
+- **Miter and square joins.** On the two sample drawings they take 6.5 to 13.7 times as long as round joins; building the
   corners into the raw offset curve would remove the corner booleans.
 - **A chain-level bypass in booleans.** Differences leave out the contours and stretches that the cut does not come
   near; unions and intersections do not yet.
@@ -42,7 +42,7 @@ machine it came from; the times are indicative, not gated. The manual's table of
   part of the guarantee report use the large sample drawings, which are not distributed.
 - **A head-to-head benchmark of booleans and offsets against Clipper2.**
 - **The long suite on Windows and on every platform.** All 582 long tests, the F8 gate among
-  them, pass on version 1.4.0, each on one of five platforms; none runs on Windows.
+  them, pass on version 1.4.1, each on one of five platforms; none runs on Windows.
 - **Wider fuzzing**: scales outside 1 mm to 1 m, and brute-force checks of each interval and cut
   point.
 - **Proofs** for the cases that are measured but not proven: three or more arcs tangent at one

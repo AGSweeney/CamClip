@@ -95,9 +95,9 @@ void optionsAndRegion()
     CHECK(std::is_nothrow_move_constructible<Locator>::value);
     CHECK(std::is_nothrow_move_assignable<Locator>::value);
 
-    CHECK(versionMajor == 1 && versionMinor == 4 && versionPatch == 0);
+    CHECK(versionMajor == 1 && versionMinor == 4 && versionPatch == 1);
     CHECK(std::strcmp(versionPreRelease, "") == 0);
-    CHECK(std::strcmp(versionString(), "1.4.0") == 0);
+    CHECK(std::strcmp(versionString(), "1.4.1") == 0);
     CHECK(noexcept(versionString()));
 
     // The frozen API: the accessors that cannot fail are noexcept.

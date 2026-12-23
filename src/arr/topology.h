@@ -239,6 +239,10 @@ void prepareExtractSubsets(const Workspace& ws);
 // For the tests only (per thread): sketchFaces extracts each face by a selection over the whole
 // arrangement, as before the subsets; the faces are the same bit for bit.
 void setSketchWholeExtractionForTest(bool on);
+// Whether a test switch of extraction or of the driver that changes what is checked or recorded is on
+// (setOutputCheckAllForTest, setStrutPartsForTest, setI1FailuresForTest, setTopologyCheckFailForTest).
+bool extractTestHooksOn();
+bool topologyTestHooksOn();
 bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ctx, Status status,
                    Region& out, const ExtractSubset* subset = nullptr);
 

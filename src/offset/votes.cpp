@@ -40,12 +40,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
+#include "arr/noding.h"
 #include "arr/topology.h"
 #include "camclip/query.h"
 #include "core/pathops.h"
 #include "core/region_access.h"
+#include "geom/arcmath.h"
 #include "geom/primdist.h"
 #include "offset/offset_impl.h"
 
@@ -58,6 +61,7 @@ namespace {
 
 struct OffsetTestState {
     int failChecks = -1;
+    bool chains = true;
     OffsetStats last;
 };
 
@@ -85,6 +89,22 @@ bool selectCycle(const std::int32_t* w, const void* ctx)
     return s.sel[static_cast<std::size_t>((w - s.base) / 2)] != 0;
 }
 
+// The part of the segment from a to b with this bulge (local frame) between the feet of the
+// points jb and ja (local frame) on it, in the coordinates of the source.
+Seg curvePart(Point a, Point b, double bulge, Point jb, Point ja, Point origin)
+{
+    const double tb = closestOnSeg(a, b, bulge, jb).t;
+    const double ta = closestOnSeg(a, b, bulge, ja).t;
+    const double lo = std::fmin(tb, ta), hi = std::fmax(tb, ta);
+    Seg s;
+    s.a = add(pointOnSeg(a, b, bulge, lo), origin);
+    s.b = add(pointOnSeg(a, b, bulge, hi), origin);
+    s.bulge = (bulge == 0.0 || hi <= lo) ? 0.0 : partBulge(bulge, hi - lo);
+    if (same(s.a, s.b))
+        s.bulge = 0.0;
+    return s;
+}
+
 // The curve part of live edge e (from the foot of v0 to the foot of v1, on its piece), in
 // the coordinates of the source: a segment of the curve of a segment that runs over the piece.
 Seg edgeCurvePart(const Workspace& ws, std::int32_t e, bool* lineSupport = nullptr)
@@ -98,18 +118,8 @@ Seg edgeCurvePart(const Workspace& ws, std::int32_t e, bool* lineSupport = nullp
     // The feet of the two end vertices on the curve stand for the joints (each joint is within
     // rho = 11/16 eps of its vertex, K10, so the foot is within rho of the joint along the curve);
     // rounding the exact joints (edgeJointApprox) costs an exact construction per edge.
-    const Point jb = arr.vertex[static_cast<std::size_t>(E.v0)].p;
-    const Point ja = arr.vertex[static_cast<std::size_t>(E.v1)].p;
-    const double tb = closestOnSeg(xs.a, xs.b, xs.bulge, jb).t;
-    const double ta = closestOnSeg(xs.a, xs.b, xs.bulge, ja).t;
-    const double lo = std::fmin(tb, ta), hi = std::fmax(tb, ta);
-    Seg s;
-    s.a = add(pointOnSeg(xs.a, xs.b, xs.bulge, lo), arr.origin);
-    s.b = add(pointOnSeg(xs.a, xs.b, xs.bulge, hi), arr.origin);
-    s.bulge = (xs.bulge == 0.0 || hi <= lo) ? 0.0 : partBulge(xs.bulge, hi - lo);
-    if (same(s.a, s.b))
-        s.bulge = 0.0;
-    return s;
+    return curvePart(xs.a, xs.b, xs.bulge, arr.vertex[static_cast<std::size_t>(E.v0)].p,
+                     arr.vertex[static_cast<std::size_t>(E.v1)].p, arr.origin);
 }
 
 // The raw element whose curve live edge e is drawn on (the representative of its piece).
@@ -231,6 +241,11 @@ struct VoteScratch {
     std::vector<std::int32_t> farFirst;      // per edge: its unmatched offset pieces and joins,
     std::vector<std::int32_t> farOwner;      //   farOwner[farFirst[e] .. farFirst[e + 1])
     std::vector<Seg>          rawSeg;        // per raw element: its own segment
+    std::vector<std::int32_t> edgeChain;     // with chords: per edge, the chain whose chord it is, -1
+    std::vector<std::int32_t> chainEdge;     //   and per chain, its edge
+    std::vector<Point>        middles;       // scratch: the middles of a chain's parts
+    std::vector<Point>        split;         // with chords: per inner element, its x-extreme vertex
+    std::vector<std::uint8_t> splitMade;     //   (local frame), once made
 };
 
 VoteScratch& voteScratch()
@@ -238,9 +253,367 @@ VoteScratch& voteScratch()
     return perThread<VoteScratch>();
 }
 
+// ---- Chains.
+//
+// Most of a dense raw curve is clean: stretches of offset pieces and joins with nothing else near
+// them. Noding such a stretch gives one edge per element (two where an arc passes its leftmost or
+// rightmost point) between vertices that are the elements' own points, and every later step reads
+// those edges one by one. A chain is such a stretch e_0 .. e_m (m >= 3): its inner elements
+// e_1 .. e_{m-1} go into noding as one chord from the start of e_1 to the end of e_{m-1}, and e_0
+// and e_m as themselves. The steps after noding do on the chord what they would do on the edges of
+// the inner elements, from the elements' own curve parts: the votes, C8, and extraction, which
+// writes the elements themselves (ChordChains). The arrangement is otherwise the one without
+// chords:
+//
+//   - within 8 eps of the box of the inner elements there is no segment but the chain's
+//     (every reach of noding is below that: welding eps / 2, cells 11/16 eps, struts 3/2 eps,
+//     moves 4 eps), and no other chain's chord; the chord and the region between it and the
+//     inner elements lie in that box;
+//   - each element of the chain is at least 16 eps long, a line or an arc of at most a quarter
+//     turn (at most a sweep of pi / 4) that normalisation keeps as it is or makes a line (a flat
+//     arc), and no connector; the turn at each joint is at most 10 degrees and that of the inner
+//     elements together at most pi / 4. So the inner elements lie in a cone of half-angle pi / 4
+//     at each end of the chord, and e_0 and e_m in cones of half-angle pi / 8 pointing away:
+//     they meet the chord only at its ends, and leave them apart;
+//   - an inner arc has its leftmost or rightmost point, where noding splits it, at least 2 eps
+//     from both of its ends, or not on it;
+//   - the inner elements lie strictly inside the box of the raw curve, so the box of noding, its
+//     eps and its origin are those without chords; the elements and pieces keep their order
+//     (a class is of segments whose boxes meet, so an element's class holds only its
+//     neighbours), and with them the vertices, the edges outside the chains and their order.
+//
+// Some outcomes of the steps after noding depend on the order of the edges, which the chords
+// change: which far sides vote before a face is covered, the order of C8's rejections, and the
+// repairs of extraction. The offset with chords is kept only where none of these arise (every
+// face covered by an owner before the far sides vote, or not covered; no doubtful face; no edge
+// failing C8; an extraction with no weld, sliver, repair or cut loop), and is otherwise made again
+// without chords: the result is the one without chords either way, bit for bit. None arises on the
+// sample drawings.
+
+constexpr double kChainPi = 3.14159265358979323846;
+constexpr double kChainMargin = 4.0;              // eps: boxes grown by it each, so 8 eps apart
+constexpr double kChainMinLength = 16.0;          // eps: the chord of every element of a chain
+constexpr double kChainTurn = kChainPi / 4.0;     // the sweep of an element; the turn of the inner ones
+constexpr double kChainJoint = kChainPi / 18.0;   // the turn at a joint
+constexpr std::int32_t kChainMaxInner = 32;
+
+struct ChainElem {
+    Point        a, b;           // its ends (the raw curve's own points)
+    double       bulge = 0.0;    // as normalisation leaves it (a flat arc is a line)
+    std::int32_t k = -1;         // its raw element
+    std::int8_t  extreme = 0;    // an arc: its x-extreme strictly inside it (+1 rightmost, -1 leftmost)
+};
+
+struct ChainSeg {
+    std::int32_t loop = 0, index = 0;
+    double       bulge = 0.0;    // as normalisation leaves it
+    double       t0 = 0.0, t1 = 0.0;   // its directions at its start and end
+    double       sweep = 0.0;    // |sweep|
+    std::int8_t  extreme = 0;
+    std::uint8_t member = 0;     // may be an element of a chain
+    std::uint8_t inner = 0;      // may be an inner element
+};
+
+struct ChainSpan {
+    std::int32_t loop, j1, j2;   // the inner elements j1 .. j2 of the loop
+    Box          reach, chord;   // the box of the inner elements and that of the chord, grown
+};
+
+struct ChainPlan {
+    Paths                     loops;   // the raw loops, each chain's inner elements as its chord
+    std::vector<ChainElem>    elem;    // the inner elements, chain by chain (ChordChains::first)
+    ChordChains               chords;
+    std::vector<ChainSeg>     seg;     // scratch of planChains
+    std::vector<std::int32_t> segFirst;
+    std::vector<Box>          box, sbox, reach;
+    std::vector<std::uint8_t> touched, dead;
+    std::vector<ChainSpan>    span;
+    std::vector<Box>          prefix;  // scratch: the grown boxes of the prefixes of a stretch
+    std::vector<std::int32_t> hits;
+    BoxTree                   tree, reachTree;
+};
+
+ChainPlan& chainPlan()
+{
+    return perThread<ChainPlan>();
+}
+
+double chainWrap(double a)
+{
+    while (a > kChainPi)
+        a -= 2.0 * kChainPi;
+    while (a <= -kChainPi)
+        a += 2.0 * kChainPi;
+    return a;
+}
+
+// The chains of the raw curve at the eps eps0 of the call; false if there are none.
+bool planChains(const RawCurve& raw, double eps0, ChainPlan& P)
+{
+    P.elem.clear();
+    P.chords.firstTag = static_cast<std::int32_t>(raw.elem.size());
+    P.chords.first.assign(1, 0);
+    P.chords.seg.clear();
+    P.span.clear();
+    if (!(eps0 > 0.0))
+        return false;
+    // The box of noding and its eps (prepareInput: the caller's eps, raised to the floor of the box).
+    Box G;
+    P.segFirst.assign(1, 0);
+    for (const Path& L : raw.loops) {
+        if (!L.v.empty())
+            extendBox(G, pathBounds(L));
+        P.segFirst.push_back(P.segFirst.back() + static_cast<std::int32_t>(segCount(L)));
+    }
+    if (G.empty() || (G.xmin == G.xmax && G.ymin == G.ymax))
+        return false;
+    double eps = eps0;
+    const double floorEps = minTolerance(G);
+    if (!(eps >= floorEps))
+        eps = floorEps;
+    const std::size_t n = static_cast<std::size_t>(P.segFirst.back());
+    if (n < 4)
+        return false;
+    const double margin = kChainMargin * eps;
+    const double flatTurn = std::tan(kChainTurn / 4.0);   // the bulge of the largest sweep
+    P.seg.resize(n);
+    P.box.resize(n);
+    P.sbox.resize(n);
+    for (std::size_t l = 0; l < raw.loops.size(); ++l) {
+        const Path& L = raw.loops[l];
+        const std::size_t m = segCount(L);
+        const bool closed = L.closed && m == L.v.size();
+        for (std::size_t j = 0; j < m; ++j) {
+            const std::size_t s = static_cast<std::size_t>(P.segFirst[l]) + j;
+            ChainSeg& c = P.seg[s];
+            c = ChainSeg();
+            c.loop = static_cast<std::int32_t>(l);
+            c.index = static_cast<std::int32_t>(j);
+            const camclip::Vertex& v = L.v[j];
+            const Point a = v.p, b = L.v[(j + 1) % L.v.size()].p;
+            P.sbox[s] = segBounds(a, b, v.bulge);
+            P.box[s] = BoxTree::grown(P.sbox[s], margin);
+            const std::int32_t k = v.tag.path;
+            if (!closed || k < 0 || static_cast<std::size_t>(k) >= raw.elem.size() ||
+                raw.elem[static_cast<std::size_t>(k)].kind == RawConnector)
+                continue;
+            if (!(std::fabs(v.bulge) <= 1.0) || !(dist(a, b) >= kChainMinLength * eps))
+                continue;
+            // Normalisation: an arc of sagitta below eps is a line, and one above the radius cap
+            // (made chords there) is not an element.
+            double bu = v.bulge;
+            if (bu != 0.0 && arcSagitta(a, b, bu) < eps)
+                bu = 0.0;
+            std::size_t parts = 0;
+            if (bu != 0.0 && aboveRadiusCap(a, b, bu, eps, 0.5 * eps, parts))
+                continue;
+            if (!(std::fabs(bu) <= flatTurn))
+                continue;
+            const double th = sweepOfBulge(bu);
+            const double phi = std::atan2(b.y - a.y, b.x - a.x);
+            c.bulge = bu;
+            c.t0 = phi - 0.5 * th;
+            c.t1 = phi + 0.5 * th;
+            c.sweep = std::fabs(th);
+            c.member = 1;
+            c.inner = 1;
+            // An arc whose directions at both ends point clearly right or clearly left
+            // (|cos| >= 1/8, the same sign) has no x-extreme within 2 eps of it: its
+            // radius is at least 16 / (2 sin(pi / 8)) > 20 eps, and the extremes are at least
+            // asin(1/8) round the circle from its ends.
+            const double c0 = std::cos(c.t0), c1 = std::cos(c.t1);
+            if (bu != 0.0 && !((c0 >= 0.125 && c1 >= 0.125) || (c0 <= -0.125 && c1 <= -0.125))) {
+                Point cc;
+                double r = 0.0;
+                arcCentre(a, b, bu, cc, r);
+                const double a0 = std::atan2(a.y - cc.y, a.x - cc.x);
+                for (const int side : {1, -1}) {
+                    const Point E = pt(cc.x + side * r, cc.y);
+                    if (!(std::fmin(dist(E, a), dist(E, b)) >= 2.0 * eps)) {
+                        c.inner = 0;
+                        break;
+                    }
+                    double pos = (side > 0 ? 0.0 : kChainPi) - a0;
+                    if (th < 0.0)
+                        pos = -pos;
+                    pos = std::fmod(pos, 2.0 * kChainPi);
+                    if (pos < 0.0)
+                        pos += 2.0 * kChainPi;
+                    if (pos < std::fabs(th))
+                        c.extreme = static_cast<std::int8_t>(side);
+                }
+            }
+        }
+    }
+    // Clean: no box but its neighbours' within 8 eps of it.
+    P.touched.assign(n, 0);
+    P.tree.build(P.box);
+    P.tree.selfJoin(0.0, [&P](std::int32_t x, std::int32_t y) {
+        const ChainSeg& p = P.seg[static_cast<std::size_t>(x)];
+        const ChainSeg& q = P.seg[static_cast<std::size_t>(y)];
+        if (p.loop == q.loop) {
+            const std::int32_t m = P.segFirst[static_cast<std::size_t>(p.loop) + 1] - P.segFirst[static_cast<std::size_t>(p.loop)];
+            const std::int32_t d = std::abs(p.index - q.index);
+            if (d == 1 || d == m - 1)
+                return true;
+        }
+        P.touched[static_cast<std::size_t>(x)] = P.touched[static_cast<std::size_t>(y)] = 1;
+        return true;
+    });
+    // The chains: in each run of elements whose joints turn little, greedily from its start, each
+    // chain's last element the next one's first. A loop is not followed round its start.
+    for (std::size_t l = 0; l < raw.loops.size(); ++l) {
+        const Path& L = raw.loops[l];
+        const std::int32_t f = P.segFirst[l], m = P.segFirst[l + 1] - f;
+        auto S = [&P, f](std::int32_t i) -> const ChainSeg& { return P.seg[static_cast<std::size_t>(f + i)]; };
+        auto ok = [&P, &S, f](std::int32_t i) { return S(i).member && !P.touched[static_cast<std::size_t>(f + i)]; };
+        std::int32_t j = 0;
+        while (j < m) {
+            if (!ok(j)) {
+                ++j;
+                continue;
+            }
+            std::int32_t e = j;
+            while (e + 1 < m && ok(e + 1) && std::fabs(chainWrap(S(e + 1).t0 - S(e).t1)) <= kChainJoint)
+                ++e;
+            std::int32_t g = j;
+            while (g + 3 <= e) {
+                // The longest stretch of inner elements g + 1 .. i (i + 1 <= e) that keeps the turn,
+                // each an inner element, inside the box of the raw curve; then the segments whose
+                // boxes meet its box grown, in one query; then the longest prefix g + 1 .. i, at
+                // least two elements, whose grown box no segment meets but the elements g .. i + 1.
+                P.prefix.clear();
+                Box inner;
+                double turn = 0.0;
+                for (std::int32_t i = g + 1; i + 1 <= e && i - g <= kChainMaxInner; ++i) {
+                    if (!S(i).inner)
+                        break;
+                    turn += S(i).sweep + (i > g + 1 ? std::fabs(chainWrap(S(i).t0 - S(i - 1).t1)) : 0.0);
+                    if (!(turn <= kChainTurn))
+                        break;
+                    extendBox(inner, P.sbox[static_cast<std::size_t>(f + i)]);
+                    if (!(inner.xmin > G.xmin && inner.ymin > G.ymin && inner.xmax < G.xmax && inner.ymax < G.ymax))
+                        break;
+                    P.prefix.push_back(BoxTree::grown(inner, margin));
+                }
+                std::int32_t last = -1;
+                Box kept;
+                if (P.prefix.size() >= 2) {
+                    P.hits.clear();
+                    P.tree.overlaps(P.prefix.back(), [&P](std::int32_t x) {
+                        P.hits.push_back(x);
+                        return true;
+                    });
+                    for (std::size_t q = 0; q < P.prefix.size(); ++q) {
+                        const std::int32_t i = g + 1 + static_cast<std::int32_t>(q);
+                        bool clean = true;
+                        for (const std::int32_t x : P.hits) {
+                            const ChainSeg& o = P.seg[static_cast<std::size_t>(x)];
+                            if (o.loop == static_cast<std::int32_t>(l) && o.index >= g && o.index <= i + 1)
+                                continue;
+                            if (BoxTree::meet(P.box[static_cast<std::size_t>(x)], P.prefix[q])) {
+                                clean = false;
+                                break;
+                            }
+                        }
+                        if (!clean)
+                            break;
+                        if (q >= 1) {
+                            last = i;
+                            kept = P.prefix[q];
+                        }
+                    }
+                }
+                if (last < 0) {
+                    ++g;
+                    continue;
+                }
+                ChainSpan sp;
+                sp.loop = static_cast<std::int32_t>(l);
+                sp.j1 = g + 1;
+                sp.j2 = last;
+                sp.reach = kept;
+                sp.chord = BoxTree::grown(segBounds(L.v[static_cast<std::size_t>(g) + 1].p, L.v[static_cast<std::size_t>(last) + 1].p, 0.0), margin);
+                P.span.push_back(sp);
+                g = last + 1;
+            }
+            j = e + 1;
+        }
+    }
+    if (P.span.empty())
+        return false;
+    // No chord within 8 eps of another chain's box: the later chain is dropped.
+    P.reach.resize(P.span.size());
+    for (std::size_t i = 0; i < P.span.size(); ++i)
+        P.reach[i] = P.span[i].reach;
+    P.dead.assign(P.span.size(), 0);
+    P.reachTree.build(P.reach);
+    for (std::size_t i = 0; i < P.span.size(); ++i)
+        P.reachTree.overlaps(P.span[i].chord, [&P, i](std::int32_t x) {
+            if (static_cast<std::size_t>(x) != i)
+                P.dead[std::max(i, static_cast<std::size_t>(x))] = 1;
+            return true;
+        });
+    // The loops with chords, and the chains.
+    P.loops.resize(raw.loops.size());
+    std::size_t at = 0;
+    for (std::size_t l = 0; l < raw.loops.size(); ++l) {
+        const Path& L = raw.loops[l];
+        Path& Q = P.loops[l];
+        Q.closed = L.closed;
+        Q.v.clear();
+        for (std::size_t j = 0; j < L.v.size(); ++j) {
+            while (at < P.span.size() && (P.dead[at] || (static_cast<std::size_t>(P.span[at].loop) == l &&
+                                                         static_cast<std::size_t>(P.span[at].j2) < j)))
+                ++at;
+            const bool here = at < P.span.size() && static_cast<std::size_t>(P.span[at].loop) == l;
+            if (here && j > static_cast<std::size_t>(P.span[at].j1) && j <= static_cast<std::size_t>(P.span[at].j2))
+                continue;
+            camclip::Vertex v = L.v[j];
+            if (here && j == static_cast<std::size_t>(P.span[at].j1)) {
+                const ChainSpan& sp = P.span[at];
+                for (std::int32_t i = sp.j1; i <= sp.j2; ++i) {
+                    const ChainSeg& c = P.seg[static_cast<std::size_t>(P.segFirst[l] + i)];
+                    const camclip::Vertex& w = L.v[static_cast<std::size_t>(i)];
+                    ChainElem g;
+                    g.a = w.p;
+                    g.b = L.v[static_cast<std::size_t>(i) + 1].p;
+                    g.bulge = c.bulge;
+                    g.k = w.tag.path;
+                    g.extreme = c.extreme;
+                    P.elem.push_back(g);
+                    camclip::Vertex s = w;
+                    s.bulge = c.bulge;
+                    P.chords.seg.push_back(s);
+                }
+                v.bulge = 0.0;
+                v.tag.path = P.chords.firstTag + static_cast<std::int32_t>(P.chords.first.size()) - 1;
+                P.chords.first.push_back(static_cast<std::int32_t>(P.elem.size()));
+            }
+            Q.v.push_back(v);
+        }
+    }
+    if (P.elem.empty())
+        return false;
+    // The box of noding is unchanged (each chain was made so).
+    Box H;
+    for (const Path& Q : P.loops)
+        if (!Q.v.empty())
+            extendBox(H, pathBounds(Q));
+    return H.xmin == G.xmin && H.ymin == G.ymin && H.xmax == G.xmax && H.ymax == G.ymax;
+}
+
+// Whether the offset may be noded with chords: not while a test switch that changes or counts
+// what noding, the topology or the kernel do is on.
+bool chainsAllowed(const OffsetTestState& T)
+{
+    return T.chains && T.failChecks <= 0 && !xKernelTestHooksOn() && !nodingTestHooksOn() && !topologyTestHooksOn();
+}
+
 } // namespace
 
 void setOffsetCheckFailForTest(int count) { testState().failChecks = count; }
+void setOffsetChainsForTest(bool on) { testState().chains = on; }
 const OffsetStats& lastOffsetStats() { return testState().last; }
 
 Region roundOffset(const Region& region, const OffsetSource& src, double delta, double eps,
@@ -274,23 +647,43 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
             V.rawSeg[static_cast<std::size_t>(raw.loopFirst[l]) + i] =
                 Seg{L[i].p, L[(i + 1) % L.size()].p, L[i].bulge};
     }
+    // The chains (planChains): the first attempt is made with them, and kept where nothing in it
+    // depends on the order of the edges; else the offset is made again without them.
+    ChainPlan& plan = chainPlan();
+    const auto clockPlan = std::chrono::steady_clock::now();
+    bool chainPass = chainsAllowed(T) && planChains(raw, eps, plan);
+    S.chainSeconds = secondsSince(clockPlan);
+    if (chainPass) {
+        S.chains = static_cast<int>(plan.chords.first.size()) - 1;
+        S.chainElements = static_cast<int>(plan.elem.size());
+    }
+    const std::int32_t rawCount = static_cast<std::int32_t>(raw.elem.size());
     S.seconds[0] = secondsSince(clock0);
 
-    std::vector<NodingPath> np(raw.loops.size());
-    for (std::size_t i = 0; i < raw.loops.size(); ++i) {
-        np[i].path = &raw.loops[i];
-        np[i].channel = 0;
-        np[i].role = OffsetPiece;
-        // The raw curve lies within d of the source, inside the box of the region grown by d,
-        // which offset() found inside the domain (grownInDomain), and its eps is the operation's
-        // (offsetEps, at least the floor of that box). A raw loop on its own may be smaller than
-        // the floor of the domain (a hole that closes, a circle shrunk nearly to nothing), as a
-        // loop of a region may: the per-path check of prepareInput is not made.
-        np[i].loopOfRegion = true;
-    }
+    auto nodingPaths = [](const Paths& loops) {
+        std::vector<NodingPath> np(loops.size());
+        for (std::size_t i = 0; i < loops.size(); ++i) {
+            np[i].path = &loops[i];
+            np[i].channel = 0;
+            np[i].role = OffsetPiece;
+            // The raw curve lies within d of the source, inside the box of the region grown by d,
+            // which offset() found inside the domain (grownInDomain), and its eps is the operation's
+            // (offsetEps, at least the floor of that box). A raw loop on its own may be smaller than
+            // the floor of the domain (a hole that closes, a circle shrunk nearly to nothing), as a
+            // loop of a region may: the per-path check of prepareInput is not made.
+            np[i].loopOfRegion = true;
+        }
+        return np;
+    };
+    const std::vector<NodingPath> np = nodingPaths(raw.loops);
+    const std::vector<NodingPath> npChains = chainPass ? nodingPaths(plan.loops) : std::vector<NodingPath>();
 
     Workspace& ws = threadWorkspace();
     Topology& t = threadTopology();
+    struct ChordsOff {
+        Workspace& ws;
+        ~ChordsOff() { ws.chords = nullptr; }
+    } chordsOff{ws};
     rep = Report();
     rep.bias = bias;
     double eps0 = eps;
@@ -299,12 +692,27 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
     bool fallback = false;
     int doubtful = 0, rejected = 0;
     for (int attempt = 0; attempt < 4 && !done && !fallback; ++attempt) {
+        if (chainPass && attempt > 0) {
+            // The attempt with chords gave no result, or one that might not be the result without
+            // them: the offset without chords, from its first attempt.
+            chainPass = false;
+            attempt = 0;
+            rep = Report();
+            rep.bias = bias;
+            eps0 = eps;
+            result = Region();
+            doubtful = 0;
+            rejected = 0;
+        }
+        bool trouble = false;   // with chords: an outcome that depends on the order of the edges
         clock0 = std::chrono::steady_clock::now();
         if (attempt == 0 || attempt == 2) {
             NodingOptions opt;
             opt.eps = eps0;
             opt.epsScale = attempt == 0 ? 1.0 : 16.0;
-            const Status st = node(np.data(), np.size(), opt, ws);
+            const Status st = node(chainPass ? npChains.data() : np.data(), np.size(), opt, ws);
+            if (chainPass && (st != Status::Ok || ws.arr.vertex.empty()))
+                continue;
             if (attempt == 0)
                 eps0 = ws.stats.eps;
             Report r;
@@ -338,6 +746,38 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
         }
         const double opEps = ws.stats.eps;
         const long long kernelErrors0 = xKernelErrors();
+        // With chords: the parts of the inner elements of chain c as the edges of their own pieces
+        // have them (edgeCurvePart), two where an arc is split at its x-extreme (the vertex that
+        // buildClasses makes there), in order; f(part, lineSupport, end, end, element) returns
+        // false to stop. False if it was stopped.
+        if (chainPass) {
+            V.split.resize(plan.elem.size());
+            V.splitMade.assign(plan.elem.size(), 0);
+        }
+        auto forChainParts = [&](std::int32_t c, auto&& f) {
+            const Point o = ws.arr.origin;
+            for (std::int32_t i = plan.chords.first[static_cast<std::size_t>(c)];
+                 i < plan.chords.first[static_cast<std::size_t>(c) + 1]; ++i) {
+                const std::size_t ui = static_cast<std::size_t>(i);
+                const ChainElem& g = plan.elem[ui];
+                const Point a = sub(g.a, o), b = sub(g.b, o);
+                Point v[3];
+                int nv = 0;
+                v[nv++] = a;
+                if (g.extreme != 0) {
+                    if (!V.splitMade[ui]) {
+                        V.split[ui] = xRoundPoint(XPoint::extreme(XCurve::segment(a, b, g.bulge), g.extreme), opEps);
+                        V.splitMade[ui] = 1;
+                    }
+                    v[nv++] = V.split[ui];
+                }
+                v[nv++] = b;
+                for (int q = 0; q + 1 < nv; ++q)
+                    if (!f(curvePart(a, b, g.bulge, v[q], v[q + 1], o), g.bulge == 0.0, add(v[q], o), add(v[q + 1], o), g.k))
+                        return false;
+            }
+            return true;
+        };
         bool ok = buildFaces(ws, t);
         if (ok)
             ok = (attempt % 2 == 0) ? labelPropagate(ws, t) : labelRaySums(ws, t);
@@ -463,6 +903,42 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     if (V.sel[cl] == V.sel[cr])
                         continue;
                     V.checked[e] = 1;
+                    if (chainPass && V.edgeChain[e] >= 0) {
+                        // A chord: C8 on the parts of its inner elements, as on their own edges
+                        // (each with its own hint, as the edge's is its only owner's; a vertex
+                        // once: the answer does not depend on the hint). The chord's ends are
+                        // vertices of the arrangement, the others the chain's own.
+                        bool first = true;
+                        const bool passes = forChainParts(V.edgeChain[e], [&](const Seg& part, bool line, Point v0, Point v1,
+                                                                              std::int32_t k) {
+                            const std::int32_t hint = raw.elem[static_cast<std::size_t>(k)].item;
+                            if (check == OffsetCheck::Exact) {
+                                ++S.checkQueries;
+                                return !(sourceDistance(src, part, d) < checkLimitOf(line));
+                            }
+                            for (const Point p : {v0, v1}) {
+                                if (!first && p.x == v0.x && p.y == v0.y)
+                                    continue;      // the end of the part before
+                                ++S.checkQueries;
+                                if (sourceCloser(src, p, checkLimitOf(true), hint))
+                                    return false;
+                            }
+                            first = false;
+                            const double len = segLength(part.a, part.b, part.bulge);
+                            const double k2 = std::ceil(len / (d / 2.0));
+                            const int steps = k2 > 1.0 ? static_cast<int>(std::fmin(k2, 1e6)) : 1;
+                            for (int j = 1; j < steps; ++j) {
+                                ++S.checkQueries;
+                                if (sourceCloser(src, pointOnSeg(part.a, part.b, part.bulge, static_cast<double>(j) / steps),
+                                                 checkLimitOf(line), hint))
+                                    return false;
+                            }
+                            return true;
+                        });
+                        if (!passes)
+                            trouble = true;
+                        continue;
+                    }
                     bool lineSupport = false;
                     const Seg part = edgeCurvePart(ws, static_cast<std::int32_t>(e), &lineSupport);
                     const double checkLimit = checkLimitOf(lineSupport);
@@ -505,6 +981,10 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     }
                     if (!fails)
                         continue;
+                    if (chainPass) {
+                        trouble = true;
+                        continue;
+                    }
                     if (exact >= outputLimit - 1.5 * opEps) {
                         V.pending.push_back(static_cast<std::int32_t>(e));
                         continue;
@@ -561,6 +1041,10 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
             V.clearVotes.clear();
             V.farFirst.assign(ne + 1, 0);
             V.farOwner.clear();
+            if (chainPass) {
+                V.edgeChain.assign(ne, -1);
+                V.chainEdge.assign(plan.chords.first.size() - 1, -1);
+            }
             int edges = 0;
             // The part of raw element k that edge e stands for: the drawing where k is the
             // edge's representative, else k's own curve part.
@@ -590,6 +1074,35 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     continue;
                 ++edges;
                 std::uint8_t cover = 0;
+                if (chainPass) {
+                    // A chord: its one owner stands for the inner elements of its chain, which run
+                    // along it as it does. Each covers the side its source lies on, unmatched; the
+                    // far side is voted on below from their own parts.
+                    std::int32_t chain = -1, owners = 0;
+                    for (std::int32_t o = E.owner; o >= 0; o = arr.owner[static_cast<std::size_t>(o)].next) {
+                        ++owners;
+                        const std::int32_t c = plan.chords.chainOf(arr.owner[static_cast<std::size_t>(o)].tag);
+                        if (c >= 0)
+                            chain = c;
+                    }
+                    if (chain >= 0) {
+                        if (owners != 1 || V.chainEdge[static_cast<std::size_t>(chain)] >= 0) {
+                            trouble = true;
+                            continue;
+                        }
+                        V.chainEdge[static_cast<std::size_t>(chain)] = static_cast<std::int32_t>(e);
+                        V.edgeChain[e] = chain;
+                        const bool nearLeft = (arr.owner[static_cast<std::size_t>(E.owner)].dir > 0) == grow;
+                        cover = nearLeft ? 1 : 2;
+                        const std::int32_t first = plan.elem[static_cast<std::size_t>(plan.chords.first[static_cast<std::size_t>(chain)])].k;
+                        V.edgeHint[e] = raw.elem[static_cast<std::size_t>(first)].item;
+                        V.edgeStrong[e] = 1;
+                        V.farOwner.push_back(rawCount + chain);
+                        V.edgeCover[e] = cover;
+                        V.covered[static_cast<std::size_t>(t.cycleOf[2 * e + (cover == 1 ? 0 : 1)])] = 1;
+                        continue;
+                    }
+                }
                 // The owners that are raw elements, with whether each is matched: the drawing of
                 // the raw curve that runs along the edge and back, one element both ways or two
                 // neighbouring elements one each way (a hair of the noding at the end of an
@@ -699,6 +1212,9 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     V.covered[static_cast<std::size_t>(t.cycleOf[2 * e + 1])] = 1;
             }
             V.farFirst[ne] = static_cast<std::int32_t>(V.farOwner.size());
+            if (chainPass)
+                for (const std::int32_t e : V.chainEdge)
+                    trouble = trouble || e < 0;     // a chord that is not one live edge
             S.edges = edges;
             S.cycles = static_cast<int>(nc);
             // C8 at the limit of the guarantee (slackOf above), per edge.
@@ -735,8 +1251,36 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                         bool lineSupport = false;
                         const Seg part = edgeCurvePart(ws, static_cast<std::int32_t>(e), &lineSupport);
                         ++S.voteQueries;
-                        if (sourceCloser(src, middleOf(part), checkLimitOf(lineSupport), V.edgeHint[e]))
+                        if (sourceCloser(src, middleOf(part), checkLimitOf(lineSupport), V.edgeHint[e])) {
                             V.covered[c] = 1;
+                            trouble = trouble || chainPass;
+                        }
+                        continue;
+                    }
+                    if (V.farOwner[static_cast<std::size_t>(f0)] >= rawCount) {
+                        // A chord: the far side of each part of its inner elements, as their own
+                        // edges vote (ownValid, each the representative of its edge).
+                        const std::int32_t chain = V.farOwner[static_cast<std::size_t>(f0)] - rawCount;
+                        V.middles.clear();
+                        const bool valid = forChainParts(chain, [&](const Seg& part, bool line, Point, Point, std::int32_t k) {
+                            ++S.voteQueries;
+                            const Point mid = middleOf(part);
+                            if (sourceCloser(src, mid, d - slackOf(line) * ws.stats.eps, raw.elem[static_cast<std::size_t>(k)].item))
+                                return false;
+                            V.middles.push_back(mid);
+                            return true;
+                        });
+                        if (!valid) {
+                            V.covered[c] = 1;
+                            trouble = true;
+                            continue;
+                        }
+                        for (const Point mid : V.middles) {
+                            if (!V.clearVote[c])
+                                V.clearAt[c] = mid;
+                            V.clearVote[c] = 1;
+                            V.clearVotes.push_back(ClearVote{static_cast<std::int32_t>(c), mid});
+                        }
                         continue;
                     }
                     bool clearHere = false;
@@ -748,6 +1292,7 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     }
                     if (!clearHere) {
                         V.covered[c] = 1;
+                        trouble = trouble || chainPass;
                         continue;
                     }
                     if (!V.clearVote[c])
@@ -832,6 +1377,8 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                 V.vertexPassed.assign(arr.vertex.size(), 0);
                 runC8();
             }
+            if (chainPass && (trouble || doubtful > 0))
+                ok = false;
         }
         S.seconds[2] += secondsSince(clock0);
         clock0 = std::chrono::steady_clock::now();
@@ -840,6 +1387,9 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
             CycleSelect cs;
             cs.base = t.label.data();
             cs.sel = V.sel.data();
+            const TopologyStats t0 = t.stats;
+            if (chainPass)
+                ws.chords = &plan.chords;
             for (;;) {
                 const Status st = (attempt == 0 && doubtful == 0 && rejected == 0) ? Status::Ok : Status::Repaired;
                 ok = extractRegion(ws, t, selectCycle, &cs, st, result);
@@ -847,7 +1397,16 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
                     break;
                 runC8();
             }
-            if (!ok && rejected > 0 && grow) {
+            ws.chords = nullptr;
+            if (chainPass && ok &&
+                (t.stats.outputWelds != t0.outputWelds || t.stats.droppedSlivers != t0.droppedSlivers ||
+                 t.stats.i1Rounds != t0.i1Rounds || t.stats.i1LoopSplits != t0.i1LoopSplits ||
+                 t.stats.cutLoops != t0.cutLoops || t.stats.c5 != t0.c5)) {
+                // A weld, a sliver, a repair or a loop cut: their order is that of the loops.
+                ok = false;
+                result = Region();
+            }
+            if (!ok && rejected > 0 && grow && !chainPass) {
                 // A grow whose unbounded face had to be covered: no safe
                 // side inside the arrangement.
                 fallback = true;
@@ -866,6 +1425,7 @@ Region roundOffset(const Region& region, const OffsetSource& src, double delta, 
         S.seconds[3] += secondsSince(clock0);
         if (ok) {
             done = true;
+            S.chainsKept = chainPass;
             rep.attempt = attempt;
             rep.fanTies = ws.stats.fanTies;
             rep.droppedSlivers += t.stats.droppedSlivers + S.sliverFaces;

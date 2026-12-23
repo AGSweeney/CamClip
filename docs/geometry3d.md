@@ -36,16 +36,16 @@ inner bound, never presented as an analytical solid).
 
 - The planar API (`camclip/camclip.h` and the headers it includes) is independent of the 3D
   geometry: no planar type has a 3D member, and `Status` and `Report` are those of the planar
-  API, with their values and fields. The version is 1.4.0: `versionMajor` 1, `versionMinor`
-  4, `versionPatch` 0, `versionPreRelease` empty, `versionString()` "1.4.0" (`t_headers`),
-  CMake `project(CamClip VERSION 1.4.0)` and the package version file made from it.
+  API, with their values and fields. The version is 1.4.1: `versionMajor` 1, `versionMinor`
+  4, `versionPatch` 1, `versionPreRelease` empty, `versionString()` "1.4.1" (`t_headers`),
+  CMake `project(CamClip VERSION 1.4.1)` and the package version file made from it.
 - `camclip/camclip.h` does **not** include the 3D headers. A program that uses only the planar
   API sees none of the 3D names and calls none of the 3D code. A program that wants the
   3D geometry includes `camclip/camclip3d.h` (or one of the four headers).
 - The 3D names live in namespace `camclip` and end in `3` (`Point3`, `Status3`, `Result3`) or are
   words of their own (`LayeredSolid`); none of them shadows a planar name.
 - The CMake package keeps `SameMajorVersion` compatibility, so `find_package(CamClip 1.0)`
-  finds the 1.4.0 package. The install consumer check (`config_install`) builds a planar
+  finds the 1.4.1 package. The install consumer check (`config_install`) builds a planar
   consumer that includes only `camclip/camclip.h` and a second one that includes
   `camclip/camclip3d.h`, makes, projects and lifts through a frame, splits a helix at a level
   and joins the pieces back, subtracts a pocket from a prism and checks its volume, and cuts a
@@ -1188,9 +1188,9 @@ the benchmarks are excluded from every run below.
 
 | Platform | Default suite | Long parts of the 3D tests | Other runs |
 |---|---|---|---|
-| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 105 of 105 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,670 lines from 77 tests, 0 violated) | – | – |
+| Windows 11 x86-64, MinGW-w64 GCC 13.1 | 105 of 105 (Clipper2) | – | – |
 | Windows x86-64, MSVC 2022 (17.14, `/W4 /WX`) | 105 of 105 (Clipper2; the configuration tests in a Ninja build) | – | – |
-| Linux x86-64, glibc, GCC 15.3 | 105 of 105 | `t_geometry3` 7, `t_path3` 4, `t_layered` 4, `t_sweep3` 2, `t_ramp3` 3 | sanitizers (below) |
+| Linux x86-64, glibc, GCC 15.3 | 106 of 106 (Clipper2); the guarantee report `docs/guarantees.md` comes from this run (1,672 lines from 78 tests, 0 violated) | `t_geometry3` 7, `t_path3` 4, `t_layered` 4, `t_sweep3` 2, `t_ramp3` 3 | sanitizers (below) |
 | Linux x86-64, glibc, GCC 11.4 | 105 of 105 | `t_path3` 2, `t_ramp3` 1, `r_release3` 1 | – |
 | Alpine Linux x86-64, musl, GCC 13.2 | 105 of 105 | `t_ramp3` 2 | – |
 | Linux ARM64, glibc, GCC 13.3 | 105 of 105 | `r_release3` 2 | – |

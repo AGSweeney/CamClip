@@ -260,6 +260,8 @@ long long xKernelLowPrecision();
 // For the regression of the kernel errors only: after `after` further decisions of `family`, the
 // next one fails as a kernel error (once); after < 0 turns it off. Per thread.
 void xKernelFailForTest(XFamily family, long long after);
+// Whether an injected error is armed (xKernelFailForTest) or a stage runs alone (xKernelSetStage).
+bool xKernelTestHooksOn();
 
 // For gate G1 only: run one stage alone. A stage that cannot decide makes the call return an
 // arbitrary value and sets the flag that xKernelUndecided() reads and clears.

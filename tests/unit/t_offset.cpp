@@ -76,6 +76,11 @@
 //   O24 quickCloser against distPointSeg < limit: segments and points of every kind and scale, limits
 //       at the distance and a few parts in 2^20 to 2^52 from it; sourceCloser against the smallest
 //       distance of all segments.
+//   O25 chords (votes.cpp, the chains): dense outlines of lines and of short arcs (a flower with a
+//       hole, turned at random) and the drawings bird1 and bird2 where they are present, grown and
+//       shrunk with the checks None, Samples and Exact, each with chords and without: the same
+//       loops bit for bit and the same report, which is clean (the policy);
+//       chords kept on every dense outline.
 //   Every result of O1 to O19 also goes through G6 as sets (offset_g6.h), which measures a lost
 //   or extra loop where P9 sees no boundary, with the centres of holes, islands and pinches
 //   climbed to.
@@ -109,6 +114,7 @@
 #include "camclip/query.h"
 #include "check.h"
 #include "core/region_access.h"
+#include "dxfmin.h"
 #include "geom/primdist.h"
 #include "gen.h"
 #include "offset/offset_impl.h"
@@ -2008,9 +2014,11 @@ void o22()
 // d / spacing of them (about 18 here) and the corner boolean nodes them all against one another:
 // 14.5 to 22.3 times the round offset. Without it 5.0 to 9.7 (the corner region and the union
 // with the round result, each about the size of a round offset plus the crossings of the corners
-// with their neighbours). Bound 12.
+// with their neighbours). Bound 12. Every offset here is made without chords (votes.cpp), which
+// make the round offset of this outline much cheaper and are not what is measured.
 void o22cost()
 {
+    detail::setOffsetChainsForTest(false);
     std::vector<Point> pts;
     const int n = 720;
     for (int i = 0; i < n; ++i) {
@@ -2047,6 +2055,7 @@ void o22cost()
             worst = std::max(worst, ratio);
         }
     }
+    detail::setOffsetChainsForTest(true);
     GUARANTEE("O22 cost: kernel decisions of a miter or square offset / those of round", worst, 12.0);
 }
 
@@ -2258,6 +2267,88 @@ constexpr int kParts = 4;
 
 } // namespace
 
+// A closed outline r(t) = R (1 + a cos(k t)) about c, of n vertices, turned by phi; with arcs,
+// each element bends by a quarter of the turn at its start (a smooth outline of short arcs).
+Path flowerPath(Point c, double R, double a, int k, int n, double phi, bool arcs, bool reverse)
+{
+    Path p;
+    p.closed = true;
+    for (int i = 0; i < n; ++i) {
+        const double t = 6.283185307179586 * i / n;
+        const double r = R * (1.0 + a * std::cos(k * t));
+        Vertex v;
+        v.p = mkpt(c.x + r * std::cos(t + phi), c.y + r * std::sin(t + phi));
+        p.v.push_back(v);
+    }
+    if (reverse)
+        std::reverse(p.v.begin(), p.v.end());
+    if (arcs)
+        for (std::size_t i = 0; i < p.v.size(); ++i) {
+            const Point a0 = p.v[(i + p.v.size() - 1) % p.v.size()].p, a1 = p.v[i].p, a2 = p.v[(i + 1) % p.v.size()].p;
+            const double turn = std::atan2((a1.x - a0.x) * (a2.y - a1.y) - (a1.y - a0.y) * (a2.x - a1.x),
+                                           (a1.x - a0.x) * (a2.x - a1.x) + (a1.y - a0.y) * (a2.y - a1.y));
+            p.v[i].bulge = std::tan(turn / 4.0);
+        }
+    return p;
+}
+
+void o25(Rng& rng)
+{
+    long cases = 0, differ = 0, kept = 0, dense = 0, denseKept = 0;
+    auto compare = [&](const Region& R, double delta, OffsetCheck check, bool isDense, const char* what) {
+        OffsetOptions opt;
+        opt.check = check;
+        Report r1, r0;
+        const Region on = offset(R, delta, opt, &r1);
+        const bool keptHere = detail::lastOffsetStats().chainsKept;
+        detail::setOffsetChainsForTest(false);
+        const Region off = offset(R, delta, opt, &r0);
+        detail::setOffsetChainsForTest(true);
+        ++cases;
+        kept += keptHere ? 1 : 0;
+        if (isDense) {
+            ++dense;
+            denseKept += keptHere ? 1 : 0;
+        }
+        if (!boolcheck::sameLoops(on, off) || r1.status != r0.status || r1.attempt != r0.attempt) {
+            ++differ;
+            std::printf("O25 %s delta %.17g check %d: chords and none differ\n", what, delta, static_cast<int>(check));
+        }
+        CHECK_MSG(clean(r1), std::string("O25 ") + what + ": the policy");
+    };
+    for (int s = 0; s < 4; ++s) {
+        const double phi = rng.uniform(0.0, 6.283185307179586);
+        const bool arcs = (s & 1) != 0;
+        Paths P;
+        P.push_back(flowerPath(mkpt(0, 0), 50.0, 0.15, 5 + s, 600, phi, arcs, false));
+        P.push_back(flowerPath(mkpt(5, -3), 18.0, 0.1, 3, 240, -phi, arcs, true));
+        const Region R = makeRegion(P, FillRule::NonZero, Options());
+        for (const double d : {0.5, 3.0, 10.0})
+            for (const double sg : {1.0, -1.0})
+                compare(R, sg * d, s < 2 ? OffsetCheck::Exact : (s == 2 ? OffsetCheck::Samples : OffsetCheck::None), true,
+                        arcs ? "flower of arcs" : "flower of lines");
+    }
+    for (const char* file : {"bird1.dxf", "bird2.dxf"}) {
+        const std::string path = std::string(sampleDir()) + "/" + file;
+        DxfDrawing d;
+        std::string error;
+        if (!fileExists(path.c_str()) || !readDxf(path, d, &error)) {
+            std::printf("O25 %s not present: skipped\n", file);
+            continue;
+        }
+        Paths P;
+        for (const DxfContour& c : d.contours)
+            if (c.path.closed)
+                P.push_back(c.path);
+        const Region R = makeRegion(P, FillRule::NonZero, Options());
+        for (const double mm : {3.0, -3.0})
+            compare(R, mm / d.toMm, OffsetCheck::None, false, file);
+    }
+    std::printf("O25: %ld cases, %ld with chords kept (%ld of %ld dense outlines)\n", cases, kept, denseKept, dense);
+    GUARANTEE("O25 offsets with chords that differ from those without, cases", static_cast<double>(differ), 0.0);
+    CHECK_MSG(denseKept == dense, "O25 chords kept on every dense outline");
+}
+
 int main(int argc, char** argv)
 {
     const Args args = parseArgs(argc, argv, 8, 6);
@@ -2307,6 +2398,7 @@ int main(int argc, char** argv)
         {"O22 cost", 1, [](Rng&) { o22cost(); }},
         {"O23", 4, [full](Rng&) { o23(full); }},
         {"O24", 1, [count](Rng& r) { o24(r, count); }},
+        {"O25", 3, [](Rng& r) { o25(r); }},
     };
     Rng rng(args.seed);
     if (part > 0) {

@@ -867,6 +867,7 @@ bool xArcRootIndex(Ld qx, Ld qy, Ld qErr, Ld chx, Ld chy, Ld chErr, Point c, dou
 void setNodingWeightsForTest(bool enabled) { t_weightsOn = enabled; }
 void setNodingFastPathsForTest(bool enabled) { t_fastOn = enabled; }
 bool nodingFastPaths() { return t_fastOn; }
+bool nodingTestHooksOn() { return !t_weightsOn || nodingMoveHooksOn(); }
 void setCellShortcutsForTest(bool enabled) { t_cellShortcutsOn = enabled; }
 
 // The vertices by their discs, grown far beyond the error of a double box: ws.xvbox.

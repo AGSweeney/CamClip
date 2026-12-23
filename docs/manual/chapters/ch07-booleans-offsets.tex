@@ -781,6 +781,26 @@ distance differs from the limit by more than $2^{-44}$ of the sizes in the compu
 function answers it. \tname{t_offset} O24 compares the two on \num{5760000} questions, most of them close to the limit:
 0 answers differ.
 
+\paragraph{Chords for clean stretches.}
+A dense drawing gives a raw curve of many short elements that run alone, far from any other element. Before the
+arrangement, the offset finds such stretches (\code{planChains} in \file{src/offset/votes.cpp}) and puts each into
+the arrangement as one chord between its first and last inner element; the elements at the two ends of the stretch go
+in as they are. A stretch qualifies where each element is at least $16\tol$ long, is not a connector, turns at most
+$\pi/4$ and is not chorded for its radius; each joint turns at most $10^\circ$ and the inner elements together at most
+$\pi/4$; no box of another element comes within $8\tol$ of an inner element, the box of the inner elements lies inside
+the box of the raw curve, and no other chord's box meets its reach. An inner arc's x-extreme is at least $2\tol$ from
+its ends. The votes and the check C8 of a chord are those of its inner elements, part by part, as on edges of their own;
+extraction writes the inner elements back, bit for bit. This attempt is kept only if it is fully regular: the noding
+succeeds, each chord is one live edge with one owner, no cycle is covered by the second loop of the votes, no face is
+doubtful, no C8 check fails, and extraction makes no repair, weld, dropped sliver or loop split. Otherwise the offset is
+made again without chords, from attempt~0. Where it is kept, the result is that of the offset without chords, bit for
+bit: \tname{t_offset} O25 runs both on dense outlines and on the sample drawings, and the rows of
+\code{bench\_workload} give the same digests. On bird1 at $\pm 3$~mm, 750 chords stand for about 60\% of the raw
+elements (about \num{17200} of \num{28000}). On one core of an Intel Xeon W-2255, measured in one run with chords and
+without, the noding, faces and labels of an offset take 15 to 19~ms instead of 62 to 67~ms; finding the stretches adds
+about 7~ms, and the whole offset takes 106 to 119~ms instead of 152 to 166~ms. Chords are not used while a test hook of
+the noding, the kernel or the extraction is active.
+
 \paragraph{Joins that are nearly flat.}
 A join arc whose sagitta (the largest distance from its chord) is far below $\tol$ would be written as a line, with a
 corner at each end. Each later offset would then turn each of these corners into two, and a region that a program grows
@@ -1113,7 +1133,7 @@ These items of the offsets are open (section~\ref{sec:ch01-items}):
     A search of each covered face needs one query for each edge of the face.
   \item \textbf{The run reduction.} One input is known where the reduction of covered runs (step~2) changes the
     answer.
-  \item \textbf{Speed.} bird1 at 3~mm takes about 386~ms (section~\ref{sec:ch07-offset-time}).
+  \item \textbf{Speed.} bird1 at 3~mm takes about 286~ms, within the requirement of 300~ms but not the target of 150~ms (section~\ref{sec:ch07-offset-time}).
 \end{itemize}
 Use \code{safeSide = true} (the default) for tool paths, and read the status of each result.
 \end{warning}
@@ -1124,8 +1144,8 @@ The design sets a target of 150~ms and a requirement of 300~ms for \code{makeReg
 offset of bird1, a drawing of \num{18684} segments, in a Release build. These times are
 reported, not enforced. Table~\ref{tab:ch07-offset-now} gives the rows of \code{bench 1 30}, run alone on one
 core of an Intel Xeon W-2255 (Linux, GCC~15). Every result is correct: \code{Status::Ok} at attempt~0, no doubtful face
-and no rejected edge, P9 and G6 as sets on each offset. At 3~mm the target of 150~ms and the requirement of 300~ms are
-not met on bird1: 385.4~ms with \code{bench 1 30}, and 385.9~ms (minimum and median of three runs) with
+and no rejected edge, P9 and G6 as sets on each offset. At 3~mm bird1 meets the requirement of 300~ms but not the
+target of 150~ms: 285.1~ms with \code{bench 1 30}, and 286.3~ms (the median of three runs) with
 \code{bench 3 0 targets}. bird2 meets the requirement. The stand-in is the generated outline of \num{18688} vertices
 that runs \code{bench} where the drawings are not present.
 
@@ -1139,21 +1159,21 @@ of an Intel Xeon W-2255)}
 \toprule
 \textbf{Drawing} & \textbf{0.5~mm} & \textbf{3~mm} & \textbf{25~mm} & \textbf{76~mm} \\
 \midrule
-bird1 (\num{18684} segments) & 381.6 & 385.4 & 224.1 & 204.8 \\
-bird2 (\num{20075} segments) & 258.6 & 237.2 & 160.6 & 129.4 \\
-stand-in (\num{18688} vertices) & \num{1361} & 982 & 508 & 346 \\
+bird1 (\num{18684} segments) & 251.2 & 285.1 & 195.1 & 194.7 \\
+bird2 (\num{20075} segments) & 173.9 & 162.2 & 127.1 & 116.0 \\
+stand-in (\num{18688} vertices) & \num{1367} & 987 & 508 & 346 \\
 \bottomrule
 \end{tabular}
 \src{\code{bench 1 30}, GCC~15, Release; \file{tools/bench.cpp} (\code{kBaseline} holds reference rows).}
 \end{table}
 
-\code{makeRegion} takes 51 to 58~ms of each total. On the stand-in, the noding and the extraction take most of the
-time: the exact kernel decides the crossings of many short connectors and joins at the folds of its jitter. A remedy
-is not built: put each clean chain of the raw curve into the arrangement as a polyline, and put its own elements back
-after extraction.
+\code{makeRegion} takes 51 to 55~ms of each total. On bird1 and bird2 most of the raw curve goes into the arrangement
+as chords (section~\ref{sec:ch07-offsetsteps}). On the stand-in, the noding and the extraction take most of the
+time: the exact kernel decides the crossings of many short connectors and joins at the folds of its jitter, and its
+jitter leaves few stretches clean enough for chords.
 
 \code{OffsetCheck::Exact} is off by default. On bird1 at $\pm 3$~mm (probe, fastest of 5 runs on the same computer), an
-offset takes 140 to 154~ms with \code{OffsetCheck::None}; \code{Samples} adds about 16~ms and \code{Exact} 149 to
+offset takes 92 to 104~ms with \code{OffsetCheck::None}; \code{Samples} adds about 17~ms and \code{Exact} 149 to
 161~ms. \code{Exact} is on in every test. On a second
 test computer the time is printed against the budget but does not fail the test.
 
@@ -1316,9 +1336,8 @@ vertices. For \code{offsetSide}, this contour is opened at its first vertex.
   \item \code{offsetSide} of the opened bird1 outline: 0.38~s at $-1$~mm, 0.41~s at $+1$~mm, 1.02~s at $-5$~mm and
     1.02~s at $+5$~mm. Each result is \code{Status::Ok} with no rejected edge.
   \item Miter and square joins cost much more than round joins. An offset of a region of bird1 or bird2 at
-    $\pm 3$~mm with miter joins takes 4.8 to 5.9 times the round offset, and with square joins 6.7 to 8.5 times
-    (table~\ref{tab:ch01-joins}). On a generated outline of \num{2000} vertices (seed 2027) at $\pm 3$, the ratio is
-    5.7 to 5.9 (miter) and 8.7 to 8.9 (square).
+    $\pm 3$~mm with miter joins takes 6.5 to 9.1 times the round offset, and with square joins 9.1 to 13.7 times
+    (table~\ref{tab:ch01-joins}).
   \item The pencil: an open polyline of $N$ segments that flattens an arc of radius 5, at \code{halfWidth} 5, with
     the \code{Exact} check as in \tname{t_openoffset} (OO11). $N = 300$ takes 0.06, 0.09 and 0.12~s, $N = 1000$
     takes 0.65, 0.74 and 0.87~s, and $N = 3000$ takes 5.71, 6.62 and 6.37~s (round, miter, square). The closed
@@ -1350,9 +1369,8 @@ These cases have tests of their own:
 These items stay open (items 15 to 18 of section~\ref{sec:ch01-items}). None of them stops the use of the open
 offsets for normal tool paths:
 \begin{itemize}
-  \item \textbf{Miter and square joins are slow.} An offset with miter joins takes 7.5 to 11.0 times the round
-    offset, and with square joins 14.7 to 23.5 times (table~\ref{tab:ch01-joins}); on a generated outline of
-    \num{2000} vertices the ratio is about 9 to 10 (miter) and 19 to 21 (square). The corner booleans cause it;
+  \item \textbf{Miter and square joins are slow.} An offset of bird1 or bird2 with miter joins takes 6.5 to 9.1 times
+    the round offset, and with square joins 9.1 to 13.7 times (table~\ref{tab:ch01-joins}). The corner booleans cause it;
     corners built into
     the raw curve would remove them. This applies to \code{offset} and to \code{offsetOpen}. The results are correct;
     this is speed only.

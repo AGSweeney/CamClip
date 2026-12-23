@@ -1370,13 +1370,20 @@ bool repairOutputI1(Workspace& ws, Topology& t, ExtractScratch& X, bool checkAll
             X.trouble.resize(troubleAtPin);
         return false;
     };
+    // An output segment written for a chord (ChordChains) is an inner element of its chain, which
+    // meets no other output segment but its neighbours at their common ends (offset/votes.cpp, the
+    // chains: nothing else within 8 eps, neighbours apart from their joint): it is not paired.
+    auto ofChain = [&ws](const OutMeta& m) {
+        return ws.chords && m.seg >= 0 && ws.chords->chainOf(ws.xseg[static_cast<std::size_t>(m.seg)].tag) >= 0;
+    };
     for (int round = 0; round < 6; ++round) {
         segs.clear();
         for (std::size_t li = 0; li < loops.size(); ++li) {
             const Path& P = loops[li];
             const std::size_t n = P.v.size();
             for (std::size_t j = 0; j < n; ++j)
-                segs.push_back(OutSeg{P.v[j].p, P.v[(j + 1) % n].p, P.v[j].bulge, li, j});
+                if (!ofChain(meta[li][j]))
+                    segs.push_back(OutSeg{P.v[j].p, P.v[(j + 1) % n].p, P.v[j].bulge, li, j});
         }
         findBadPairs(segs, eps, X.outTree, X.outBoxes, bad);
         if (bad.empty()) {
@@ -2752,7 +2759,27 @@ bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ct
             const Point qa = s0.forward ? S.a : S.b, qb = s0.forward ? S.b : S.a;
             if (s0.ref.strut && strutParts)
                 strutParts->emplace_back(outputPoint(arr, s0.from), outputPoint(arr, s1.to));
-            if (S.bulge == 0.0) {
+            const std::int32_t chain = ws.chords ? ws.chords->chainOf(S.tag) : -1;
+            if (chain >= 0) {
+                // A chord that stands for a chain of input segments (ChordChains): the chain's
+                // own segments, each whole between its own points, as the run of each would be
+                // written (a line: its start; an arc: its start and its own bulge, G15).
+                const ChordChains& K = *ws.chords;
+                const std::int32_t c0 = K.first[static_cast<std::size_t>(chain)];
+                const std::int32_t c1 = K.first[static_cast<std::size_t>(chain) + 1];
+                for (std::int32_t q = 0; q < c1 - c0; ++q) {
+                    const camclip::Vertex& g = K.seg[static_cast<std::size_t>(s0.forward ? c0 + q : c1 - 1 - q)];
+                    const Point at = q == 0 ? outputPoint(arr, s0.from)
+                                            : (s0.forward ? g.p : K.seg[static_cast<std::size_t>(c1 - q)].p);
+                    const double bulge = s0.forward ? g.bulge : -g.bulge;
+                    P.v.push_back(outVertex(at, bulge, g.tag));
+                    M.push_back(OutMeta{q == 0 ? p0 : sub(at, arr.origin), s0.ref.seg,
+                                        bulge == 0.0 ? 0 : (bulge > 0.0 ? 1 : -1)});
+                    M.back().input = 1;
+                    M.back().dartFirst = s0.dart;
+                    M.back().dartLast = s1.dart;
+                }
+            } else if (S.bulge == 0.0) {
                 // A line on a line: within rho of S by Lemma O (its ends are; N(S, rho) is convex).
                 P.v.push_back(outVertex(outputPoint(arr, s0.from), 0.0, tag));
                 M.push_back(OutMeta{p0, s0.ref.seg, 0});
@@ -2932,6 +2959,8 @@ bool extractRegion(Workspace& ws, Topology& t, FaceSelect select, const void* ct
 }
 
 void setOutputCheckAllForTest(bool on) { checkAllFlag() = on; }
+
+bool extractTestHooksOn() { return checkAllFlag() || strutPartsSink() != nullptr || i1FailureSink() != nullptr; }
 
 void setStrutPartsForTest(std::vector<std::pair<Point, Point>>* sink) { strutPartsSink() = sink; }
 

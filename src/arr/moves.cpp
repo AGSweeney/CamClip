@@ -664,6 +664,7 @@ bool edgeRegions(Workspace& ws, std::int32_t e, bool& usable)
 void setNodingMovesForTest(bool enabled) { t_movesEnabled = enabled; }
 void setNodingMoveCheckForTest(bool enabled) { t_moveCheck = enabled; }
 void setNodingMoveDefectForTest(int which) { t_moveDefect = which; }
+bool nodingMoveHooksOn() { return !t_movesEnabled || t_moveDefect != 0; }
 
 bool edgeInRegion(const Workspace& ws, std::int32_t e, std::int32_t seg)
 {

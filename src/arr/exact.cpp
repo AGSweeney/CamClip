@@ -4059,6 +4059,12 @@ void xKernelFailForTest(XFamily family, long long after)
     ks.failAfter = after;
 }
 
+bool xKernelTestHooksOn()
+{
+    const KernelState& ks = kstate();
+    return ks.failAfter >= 0 || ks.stage != XStage::All;
+}
+
 bool xKernelUndecided()
 {
     KernelState& ks = kstate();

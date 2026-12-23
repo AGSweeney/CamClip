@@ -41,6 +41,7 @@ DriverTestState& testState()
 
 void setTopologyCheckFailForTest(int count) { testState().failChecks = count; }
 void setSecondLabellerCheckForTest(bool on) { testState().secondCheck = on; }
+bool topologyTestHooksOn() { return testState().failChecks > 0 || extractTestHooksOn(); }
 const TopologyStats& lastTopologyStats() { return testState().last; }
 
 Region runRegionOperation(const NodingPath* paths, std::size_t count, double eps, FaceSelect select,

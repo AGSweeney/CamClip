@@ -298,6 +298,24 @@ struct XMoveScratch {
     void release();
 };
 
+// Chains of input segments of an offset that went into noding as one chord each
+// (offset/votes.cpp). The chord of chain c carries Tag::path firstTag + c; the chain's own
+// segments are seg[first[c] .. first[c + 1]), in the direction of the chord, each as a vertex: its
+// start (original coordinates), its bulge as normalisation leaves it, and its tag. The chain ends
+// at the chord's end. Extraction writes them in place of the chord, as the runs on their own
+// edges would be written.
+struct ChordChains {
+    std::int32_t firstTag = 0;
+    std::vector<std::int32_t> first;
+    std::vector<camclip::Vertex> seg;
+    // The chain whose chord carries tag, -1 if none.
+    std::int32_t chainOf(const Tag& tag) const
+    {
+        const std::int32_t c = tag.path - firstTag;
+        return c >= 0 && static_cast<std::size_t>(c) + 1 < first.size() ? c : -1;
+    }
+};
+
 struct Workspace {
     Arrangement arr;
 
@@ -365,6 +383,9 @@ struct Workspace {
     XMoveScratch              xmv;
 
     NodingStats stats;
+
+    // Set by the offset while it extracts a result noded with chords (ChordChains); else null.
+    const ChordChains* chords = nullptr;
 
     // Empties everything and keeps the capacity.
     void clear();

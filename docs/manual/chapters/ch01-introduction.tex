@@ -561,7 +561,7 @@ This section gives the evidence for the library, its measured speed, and each li
 
 \begin{itemize}
   \item \textbf{Default suite.} Every test passes (\code{ctest -j4 -E "t\_noding\_long\_f8|bench\_offset"},
-    Release, MinGW g++~13.1): 91 tests on a clean clone, 105 with Clipper2 (section~\ref{sec:ch11-suite}). The same suite passes with MSVC (Visual Studio 2022, x86-64), on Linux x86-64
+    Release, MinGW g++~13.1): 92 tests on a clean clone, 106 with Clipper2 (section~\ref{sec:ch11-suite}). The same suite passes with MSVC (Visual Studio 2022, x86-64), on Linux x86-64
     with glibc and GCC~15.3 or GCC~11.4, on Alpine Linux x86-64 (musl, GCC~13.2), on Linux ARM64 with GCC~13.3 and
     on macOS ARM64 with Apple Clang~21 (chapter~\ref{ch:platforms}).
   \item \textbf{Guarantee report.} \file{docs/guarantees.md}, generated from one run of the default suite with
@@ -597,32 +597,32 @@ enforces only its own timing checks (section~\ref{sec:ch02-tests}).
 \endhead
 \bottomrule
 \endfoot
-bird1: \code{makeRegion} with an outside and an inside offset at 3~mm (\code{bench 3 0 targets}) & 385.9 & 385.9 & 150; requirement 300: not met \\
-bird1: \code{makeRegion} alone (same run) & 57.76 & 57.83 & 40: not met \\
-bird2: \code{makeRegion} with an outside and an inside offset at 3~mm & 237.4 & 237.7 & 150: not met; requirement 300: met \\
-Typical part: bird1 with every 18th vertex (\num{1040} lines), \code{makeRegion} with an outside and an inside offset at 3~mm (probe) & 18.60 & 18.61 & 150: met \\
-The same with every 9th vertex (\num{2078} lines) (probe) & 34.58 & 34.63 & 150: met \\
+bird1: \code{makeRegion} with an outside and an inside offset at 3~mm (\code{bench 3 0 targets}) & 286.2 & 286.3 & 150: not met; requirement 300: met \\
+bird1: \code{makeRegion} alone (same run) & 54.97 & 55.08 & 40: not met \\
+bird2: \code{makeRegion} with an outside and an inside offset at 3~mm & 162.4 & 162.4 & 150: not met; requirement 300: met \\
+Typical part: bird1 with every 18th vertex (\num{1040} lines), \code{makeRegion} with an outside and an inside offset at 3~mm (probe) & 14.65 & 14.65 & 150: met \\
+The same with every 9th vertex (\num{2078} lines) (probe) & 25.35 & 25.37 & 150: met \\
 W1 \code{sweep} of one move, line move, insert of 8 segments & 0.007 & 0.007 & 0.03: met \\
-W1 \code{sweep}, 90~degree arc move, 8 segments & 0.143 & 0.144 & 0.03: not met \\
+W1 \code{sweep}, 90~degree arc move, 8 segments & 0.143 & 0.143 & 0.03: not met \\
 W1 \code{sweep}, line move, polygon of 60 edges & 0.015 & 0.015 & 0.03: met \\
-W1 \code{sweep}, arc move, 60 edges & 1.13 & 1.13 & 0.03: not met \\
-W2 \code{subtract(stock, swept)}, line move, 8 & 0.384 & 0.385 & 0.15: not met \\
-W2, arc move, 8 & 0.302 & 0.302 & 0.15: not met \\
-W2, line move, 60 & 0.455 & 0.455 & 0.15: not met \\
-W2, arc move, 60 & 0.506 & 0.506 & 0.15: not met \\
-W3 \code{intersectionArea(swept, part)}, line move, 8 & 0.064 & 0.064 & 0.1: met \\
+W1 \code{sweep}, arc move, 60 edges & 1.12 & 1.12 & 0.03: not met \\
+W2 \code{subtract(stock, swept)}, line move, 8 & 0.385 & 0.386 & 0.15: not met \\
+W2, arc move, 8 & 0.302 & 0.303 & 0.15: not met \\
+W2, line move, 60 & 0.454 & 0.454 & 0.15: not met \\
+W2, arc move, 60 & 0.505 & 0.506 & 0.15: not met \\
+W3 \code{intersectionArea(swept, part)}, line move, 8 & 0.064 & 0.065 & 0.1: met \\
 W3, arc move, 8 & 0.004 & 0.004 & 0.1: met \\
 W3, line move, 60 & 0.133 & 0.133 & 0.1: not met \\
 W3, arc move, 60 & 0.012 & 0.012 & 0.1: met \\
-W4 back-plot frame of 8 cuts & 1.74 & 1.74 & 2 (budget 8): met \\
-W5 pocket ladder, 14 rings & 6.33 & 6.35 & 3: not met \\
-W6 \code{poolOffsets}, 8 parts & 2.35 & 2.36 & 5: met \\
+W4 back-plot frame of 8 cuts & 1.74 & 1.75 & 2 (budget 8): met \\
+W5 pocket ladder, 14 rings & 6.41 & 6.42 & 3: not met \\
+W6 \code{poolOffsets}, 8 parts & 2.38 & 2.38 & 5: met \\
 W7 lead test, for each lead & 0.004 & 0.004 & 0.02: met \\
-W8 bird1 as a pocket, 29 rings & \num{2168.5} & \num{2171.2} & \num{1000}: not met \\
-R1 (G8) bird1 \code{node} (\tname{t_region_cost}) & 34.53 & 34.54 & 30: not met \\
-R2 (G8) bird1 \code{makeRegion} (\tname{t_region_cost}) & 57.43 & 57.45 & 100: met \\
-G8 the fifty tangent circles, \code{node} (probe) & 36.5 & 36.5 & 500: met \\
-G8 the fifty tangent circles, \code{makeRegion} (probe) & 36.6 & 36.7 & 500 (whole call): met \\
+W8 bird1 as a pocket, 29 rings & \num{1731.2} & \num{1732.9} & \num{1000}: not met \\
+R1 (G8) bird1 \code{node} (\tname{t_region_cost}) & 34.36 & 34.38 & 30: not met \\
+R2 (G8) bird1 \code{makeRegion} (\tname{t_region_cost}) & 54.23 & 54.28 & 100: met \\
+G8 the fifty tangent circles, \code{node} (probe) & 36.8 & 36.9 & 500: met \\
+G8 the fifty tangent circles, \code{makeRegion} (probe) & 37.0 & 37.0 & 500 (whole call): met \\
 G8 the closed pencil of \num{1000} lines meeting within $\tol$, \code{makeRegion} (\code{bench\_workload -{}-full}; AMD EPYC 4124P, GCC~13, two runs) & \num{322736} & \num{322829} & \num{2000} for \code{node}: not met \\
 \end{longtable}
 }
@@ -632,7 +632,7 @@ most time a call three times and keep the fastest. bird1 and bird2 are large dra
 \num{20100} line segments, most of them short lines along curves. The two typical-part rows time the same calls on
 bird1 with only every 18th or every 9th vertex kept, the size of an ordinary part (the fastest of 15 calls in each probe run;
 minimum and median of three probe runs). The time grows about in proportion to the number of segments,
-about \SI{18}{\micro\second} a segment, with a floor of a few ms below 500 segments. The closed pencil is a row of the public benchmark
+about \SI{12}{\micro\second} a segment, with a floor of a few ms below 500 segments. The closed pencil is a row of the public benchmark
 (section~\ref{sec:ch11-workload}); its \code{makeRegion} includes the \code{node} of the budget. The miter and
 square joins are measured with a probe: \code{offset} of the region of bird1 and of bird2 by $\pm 3$~mm with each
 join, the fastest of 9 runs, on the same computer. Table~\ref{tab:ch01-joins} gives the times. Every result is
@@ -647,10 +647,10 @@ join, the fastest of 9 runs, on the same computer. Table~\ref{tab:ch01-joins} gi
 \toprule
 \textbf{Outline} & \textbf{Round} & \textbf{Miter} & \textbf{Square} \\
 \midrule
-bird1, $+3$~mm & 155.9 & 754.5 (4.8 times) & \num{1042.0} (6.7 times) \\
-bird1, $-3$~mm & 170.4 & 895.4 (5.3 times) & \num{1269.1} (7.4 times) \\
-bird2, $+3$~mm & 87.3 & 477.9 (5.5 times) & 639.1 (7.3 times) \\
-bird2, $-3$~mm & 95.9 & 561.6 (5.9 times) & 818.2 (8.5 times) \\
+bird1, $+3$~mm & 108.3 & 700.4 (6.5 times) & 985.6 (9.1 times) \\
+bird1, $-3$~mm & 121.2 & 834.5 (6.9 times) & \num{1199.2} (9.9 times) \\
+bird2, $+3$~mm & 53.2 & 439.1 (8.3 times) & 598.2 (11.3 times) \\
+bird2, $-3$~mm & 56.0 & 512.2 (9.1 times) & 766.5 (13.7 times) \\
 \bottomrule
 \end{tabular}
 \src{a probe linked against \file{libcamclip.a}.}
@@ -677,7 +677,7 @@ Each item below is a limit of the library as it is. The column ``Where'' names t
 1 & The cost budgets of G8 on dense input are not all met. The closed pencil of \num{1000} lines meeting within
   $\tol$: \code{makeRegion} takes 323~s (two runs) on an AMD EPYC 4124P (status Ok), against 2~s for \code{node}. The
   fifty tangent circles meet their budget of 0.5~s (\code{node} 0.04~s, \code{makeRegion} 0.04~s). bird1 meets
-  its budget for \code{makeRegion} (R2), and misses that for \code{node} (R1) on an Intel Xeon W-2255: 34.5 against 30~ms. No test measures the
+  its budget for \code{makeRegion} (R2), and misses that for \code{node} (R1) on an Intel Xeon W-2255: 34.4 against 30~ms. No test measures the
   budgets on dense input. & section~\ref{sec:ch09-open6} \\
 2 & The cost of large families of circles tangent at one point with near-equal radii is measured on one family only:
   20 circles through one stored point with radius ratios from 0.99 to $1 - 10^{-12}$ take 0.024 to 0.045~s in
@@ -702,21 +702,21 @@ Each item below is a limit of the library as it is. The column ``Where'' names t
   section~\ref{sec:ch09-open7} \\
 9 & The comment of \file{src/clip/window.cpp} says that \code{boundsInWindow} is exact within $\tol/8$; the guarantee
   is $4\tol$ (G3). & section~\ref{sec:ch09-open7} \\
-10 & W2 takes 2.1 to 3.5 times its target, and W3 1.5 times on the line move of 60 edges (table~\ref{tab:ch01-times}). & section~\ref{sec:ch07-bool-limits}
+10 & W2 takes 2.0 to 3.4 times its target, and W3 1.3 times on the line move of 60 edges (table~\ref{tab:ch01-times}). & section~\ref{sec:ch07-bool-limits}
   \\
 \multicolumn{3}{@{}l}{\textit{Offsets of a region}} \\
-11 & Speed. bird1 at 3~mm takes 385.9~ms (\code{makeRegion} with an outside and an inside offset), against the
-  requirement of 300~ms and the target of 150~ms; bird2 takes 237.7~ms and meets the requirement. &
+11 & Speed. bird1 at 3~mm takes 286.3~ms (\code{makeRegion} with an outside and an inside offset): it meets the
+  requirement of 300~ms but not the target of 150~ms; bird2 takes 162.4~ms. &
   section~\ref{sec:ch07-offset-time} \\
 12 & A wrong cover is not seen: a covered face is not searched for a clear vote, so a wrong cover keeps
   \code{Status::Ok}. & section~\ref{sec:ch07-offset-limits} \\
 13 & The margin $\tol/8$ of the stack trim is argued but has no numbered check, and the stack does not continue
   across the start of a closed path. No failure is known. & section~\ref{sec:ch07-offsetsteps} \\
-14 & \code{OffsetCheck::Exact} adds about 149 to 162~ms to an offset of bird1 at $\pm 3$~mm that takes 147 to 165~ms
-  with no check, so it is off by default; \code{Samples} adds about 16~ms. & section~\ref{sec:ch07-offset-time} \\
+14 & \code{OffsetCheck::Exact} adds about 149 to 161~ms to an offset of bird1 at $\pm 3$~mm that takes 92 to 104~ms
+  with no check, so it is off by default; \code{Samples} adds about 17~ms. & section~\ref{sec:ch07-offset-time} \\
 \multicolumn{3}{@{}l}{\textit{Miter and square joins, offsets of open paths}} \\
-15 & Miter and square joins are slow: a miter offset takes 5.1 to 6.2 times a round offset of bird1 and bird2 at
-  $\pm 3$~mm, and a square offset 8.0 to 10.2 times (table~\ref{tab:ch01-joins}). The count of exact-kernel
+15 & Miter and square joins are slow: a miter offset takes 6.5 to 9.1 times a round offset of bird1 and bird2 at
+  $\pm 3$~mm, and a square offset 9.1 to 13.7 times (table~\ref{tab:ch01-joins}). The count of exact-kernel
   decisions of O22 is 10.0 times that of round, against its bound of 12. Corners built into the raw curve would
   remove the corner booleans. The results are correct. & section~\ref{sec:ch07-open-limits} \\
 16 & \code{offsetSide}: a source segment welded away (at most $\tol/2$) is listed in \code{dropped} and makes S5

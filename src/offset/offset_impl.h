@@ -175,6 +175,10 @@ struct OffsetStats {
     int       sliverFaces = 0;           // clear faces that failed C8 left out as slivers
     long long outputMeasures = 0;        // output segments measured for pending edges of C8
     int       emptyGrows = 0;            // attempts whose grow came out empty (failed)
+    int       chains = 0;                // chains noded as chords (votes.cpp, planChains)
+    int       chainElements = 0;         //   the inner elements they stand for
+    bool      chainsKept = false;        // the result is the attempt with chords
+    double    chainSeconds = 0.0;        // planChains, inside seconds[0]
     int       attempt = 0;
     double    seconds[4] = {0, 0, 0, 0};   // raw curve, noding + faces + labels, votes + check,
                                            // extraction
@@ -202,6 +206,9 @@ Region cornerJoins(const Region& round, const OffsetSource& src, double delta, d
 // For gate P19 and the tests only (per thread): the next `count` attempts of an offset fail as if
 // C2 had fired (count < 0: off).
 void setOffsetCheckFailForTest(int count);
+// For the tests only (per thread): the clean stretches of the raw curve noded as chords
+// (votes.cpp) on (default) or off. The result does not change.
+void setOffsetChainsForTest(bool on);
 // For the tests only (per thread): the run reduction of step 2 on (default) or off. Off, the
 // raw curve keeps every piece; the result does not change.
 void setOffsetRunReductionForTest(bool on);

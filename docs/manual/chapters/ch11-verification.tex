@@ -161,7 +161,7 @@ ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset"
 
 The tests that the run contains depend on the optional data of the build (section~\ref{sec:ch02-tests}):
 \begin{itemize}
-\item On a clean clone, with no optional data, the run has 91 tests. The seven small DXF fixtures are in the
+\item On a clean clone, with no optional data, the run has 92 tests. The seven small DXF fixtures are in the
   repository (\file{tests/data/dxf}), so the tests that read them always run.
 \item With Clipper2 (\code{CAMCLIP\_FETCH\_CLIPPER2=ON}, or \code{CAMCLIP\_CLIPPER2\_DIR} set to a prepared copy),
   the build adds the differential tests: the \tname{d_*} tests of table~\ref{tab:ch11-defaults} and
@@ -172,7 +172,7 @@ The tests that the run contains depend on the optional data of the build (sectio
   \tname{bench_offset_standin}, which time the generated stand-in outline.
 \end{itemize}
 Every test of the run passes. Table~\ref{tab:ch11-defaults} lists the tests of a run with Clipper2 and the sample
-drawings, 105 tests, with the arguments of the suite, the number of checks and of guarantee lines that each prints in
+drawings, 106 tests, with the arguments of the suite, the number of checks and of guarantee lines that each prints in
 the run of the report, and its subject. Twenty-eight of them
 print no guarantee line: the harness test \tname{t_check}, the build checks \tname{t_headers}, \tname{t_readme},
 \tname{config_install}, \tname{config_noclipper}, \tname{config_subdirectory_config} and \tname{config_long_label},
@@ -217,7 +217,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{t_far} & 3 6 & \num{60484} & 23 & work far from the origin \\
 \tname{t_domain} & \num[group-separator={}]{20261130} 12 & \num{56026} & 45 & the input domain \\
 \tname{d_measure} & \num[group-separator={}]{20261129} \num{4000} & \num{186307} & 6 & area against Clipper2 \\
-\tname{t_contacts} & 2 \num{25000} & \num{1492681} & 18 & the contact kernel \\
+\tname{t_contacts} & 2 \num{25000} & \num{1492684} & 18 & the contact kernel \\
 \tname{d_contacts} & 3 \num{3000} & \num{8153} & 4 & contacts against Clipper2 \\
 \tname{t_boxtree} & 3 1 & 234 & 8 & the box tree; timing B3.8 \\
 \tname{t_boxtree_forms} & \num[group-separator={}]{20261129} \num{2000} & \num{111897} & 1 & the template forms of the box tree \\
@@ -226,9 +226,9 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{t_clip} & 1 300 & \num{6604380} & 120 & open paths against a region (G3, P20) \\
 \tname{d_clip} & 44 1 & \num{2639} & 3 & the clip against Clipper2 \\
 \multicolumn{5}{@{}l}{\textit{Noding}} \\
-\tname{t_exact_kernel} & \num[group-separator={}]{20261130} \num{18182} & \num{2993921} & 98 & the exact kernel (G1) \\
-\tname{t_construct} & 5 200 short & \num{1000116} & 10 & weld, classes, struts, crossings (G2) \\
-\tname{t_cells} & 5 10 short & \num{270953} & 18 & weights, cells, walks (G3, G4w) \\
+\tname{t_exact_kernel} & \num[group-separator={}]{20261130} \num{18182} & \num{2993922} & 98 & the exact kernel (G1) \\
+\tname{t_construct} & 5 200 short & \num{1000084} & 10 & weld, classes, struts, crossings (G2) \\
+\tname{t_cells} & 5 10 short & \num{270945} & 18 & weights, cells, walks (G3, G4w) \\
 \tname{t_noding} & 5 1 short & \num{6695} & 24 & planarity and the contract K1 to K12 (G4) \\
 \tname{t_moves} & 5 1 short & \num{21572} & 26 & the moves (G6) \\
 \tname{t_shared_end} & 5 \num{60000} & \num{237708} & 1 & the shortcuts for tangent chains of arcs \\
@@ -267,7 +267,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{d_fuzz} & 12 \num{3300} & \num{15894} & 104 & every public function, 22 groups \\
 \tname{d_fuzz_h2} & 12 0 cases \ldots & \num{2045} & 28 & 136 named cases of seed 12 \\
 \tname{t_fallback} & --- & 11 & 4 & forced \code{Fallback} results (G16) \\
-\tname{t_threads} & 5 200 & 159 & 19 & threads that use CamClip and end; the floating-point environment \\
+\tname{t_threads} & 5 200 & 149 & 16 & threads that use CamClip and end; the floating-point environment \\
 \tname{bench_targets} & 3 0 targets & --- & --- & the workloads W1 to W8; fails on a wrong result only \\
 \tname{t_workload} & \code{-{}-quick} & --- & --- & the public benchmark workload, one run of each at small sizes; fails on a wrong result only \\
 \tname{t_headers} & --- & --- & --- & each public header compiles alone \\
@@ -281,7 +281,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{t_geometry3} & --- & \num{308828} & 51 & frames, transforms, exact predicates, norms and volumes (V1 to V5) \\
 \tname{t_path3} & --- & \num{16702140} & 92 & lines, arcs and helices (V6 to V14) \\
 \tname{t_layered} & --- & \num{14203} & 29 & layered prismatic solids (V15 to V19, V26, V27) \\
-\tname{t_sweep3} & --- & \num{26595} & 40 & cutter sweeps and cuts (V20 to V23) \\
+\tname{t_sweep3} & --- & \num{26571} & 40 & cutter sweeps and cuts (V20 to V23) \\
 \tname{r_release3} & --- & \num{1635} & 24 & the release fixtures and the random invariants of cuts (V24, V25, V28) \\
 \tname{t_bench3d} & \code{-{}-quick} & --- & --- & the 3D benchmark at small sizes; fails on a wrong result only \\
 \tname{example_helix_split} & --- & --- & --- & the example \file{examples/helix\_split} \\
@@ -304,7 +304,7 @@ in a Debug build, which runs some ten times slower). The tests with timing budge
 \tname{t_bench_medial} & \code{-{}-quick} & --- & --- & the medial benchmark at small sizes \\
 \tname{example_medial_axis} & --- & --- & --- & the example \file{examples/medial\_axis} \\
 \tname{t_clearing}, \tname{_2} to \tname{_6} & \num[group-separator={}]{20261220} 40, part $k$/6 & \num{165222} & 37 & clearing with a limited engagement, by an independent meter \\
-\tname{t_curves} & --- & \num{15791} & 3 & curves to lines and arcs, both distances \\
+\tname{t_curves} & --- & \num{15758} & 3 & curves to lines and arcs, both distances \\
 \end{longtable}
 }
 \src{the \code{parseArgs} call in each file of \file{tests/unit}, \file{tests/property}, \file{tests/replay} and
@@ -538,10 +538,10 @@ guarantee is violated; it writes the report in each case. To make the report aga
 \begin{lstlisting}[language=shell]
 ctest --test-dir build -j4 -E "t_noding_long_f8|bench_offset"
 build/bin/guarantee_report build/Testing/Temporary/LastTest.log \
-    docs/guarantees.md "Release, MinGW g++ 13"
+    docs/guarantees.md "Release, Linux x86-64 GCC 15"
 \end{lstlisting}
 
-The report in the repository comes from one run of the default suite in Release with MinGW g++~13, with Clipper2 and
+The report in the repository comes from one run of the default suite in Release on Linux x86-64 with GCC~15, with Clipper2 and
 the sample drawings. Its header gives the number of guarantee lines and of tests, and 0 are violated. The long tests
 are not part of it. A run without the optional data gives fewer lines: the differential tests are not built, and the
 lines of the sample drawings are skipped.
@@ -588,7 +588,7 @@ D1.2 & Exact bracket of the inside and outside flattenings & margin $\ge -8$ ulp
 \multicolumn{5}{@{}l}{\textit{Contacts}} \\
 K1 & Crossing residual against the exact curves (\tname{t_contacts}) & $\tol/8$ & --- & 0.031 \\
 K2 & Touch residual & $g/2 + \tol/8$ & --- & 0.80 \\
-K3 & Structure against the \code{long double} reference & 0 & 0 of \num{231962} & exact \\
+K3 & Structure against the \code{long double} reference & 0 & 0 of \num{231964} & exact \\
 K4 & Crossing position $\abs{p - x}\sin(\varphi/2)$ & $\tol/16$ & --- & 0.037 \\
 K5, K7 & End contact distance; overlap deviation & $\tol + \tol/16$ & --- & 0.94 \\
 K11x & Power-of-two scaling, $2^{-960}$ to $2^{1000}$ & 0 bits & 0 of \num{35028} & exact \\
@@ -598,13 +598,13 @@ G10 & Distance used by \code{locate}, against the oracle (\tname{t_query}) & $\t
   $<10^{-5}$ \\
 Q3.8 & G10 after translation by $2^{12}$ to $2^{40}$ & $\tol/16$ & $\num{3.3e-7}\,\tol$ & $<10^{-5}$ \\
 P26 & Cost: time for $2n$ against $n$ loops of \code{nest} & ratio 6 & 3.99 & 0.66 \\
-Q3.11c & \code{nest} of ten times more identical circles: time ratio & 40 & 21.5 & 0.54 \\
-B3.8 & \num{100000} nearest queries on \file{bird1.dxf} (\tname{t_boxtree}) & 200~ms & 93.6~ms & 0.47 \\
-B3.8 & \num{100000} \code{anyCloser} queries; build & 53.6~ms; 2.00~ms & 23.7~ms; 0.36~ms & 0.44; 0.18 \\
+Q3.11c & \code{nest} of ten times more identical circles: time ratio & 40 & 34.4 & 0.86 \\
+B3.8 & \num{100000} nearest queries on \file{bird1.dxf} (\tname{t_boxtree}) & 200~ms & 147.4~ms & 0.74 \\
+B3.8 & \num{100000} \code{anyCloser} queries; build & 53.6~ms; 2.00~ms & 30.2~ms; 0.78~ms & 0.56; 0.39 \\
 G3 & Cut point; point of a \code{Boundary} piece, to the region boundary (\tname{t_clip}) & $4\tol$ & $1.1\tol$;
   $1.06\tol$ & 0.28 \\
 P20.1 & Piece point off its source path & $\tol/16$ & $\num{2.0e-6}\,\tol$ & $<10^{-4}$ \\
-C4.6 & Lead test on \file{bird1.dxf}, per lead & \SI{20}{\micro\second} & \SI{7.37}{\micro\second} & 0.37 \\
+C4.6 & Lead test on \file{bird1.dxf}, per lead & \SI{20}{\micro\second} & \SI{11.1}{\micro\second} & 0.56 \\
 D4.1 & Inside and outside length against the Clipper2 bracket (\tname{d_clip}) & the slack & 0.068 of it & 0.068 \\
 \multicolumn{5}{@{}l}{\textit{Noding}} \\
 N2.1 & A point of $P^*$ to its vertex (P1) (\tname{t_construct}) & $47\tol/90$ & $0.5\tol$ & 0.96 \\
@@ -644,7 +644,7 @@ DS1 & \code{simplify} against Clipper2 (\tname{d_simplify}) & \code{tol} & 0.999
 Z2.2 & Boolean boundary (\tname{d_fuzz}) & $4\tol$ & $1.28\tol$ & 0.32 \\
 Z2.4 & Boolean area against the tube bound & 1 & 0.270 & 0.27 \\
 Z7.2 & Miter and square corners against the corner bound & 1 & 0.983 & 0.98 \\
-Z17.3 & Distance and nearest & $\tol/16$ & $\num{2.0e-6}\,\tol$ & $<10^{-4}$ \\
+Z17.3 & Distance and nearest & $\tol/16$ & $\num{2.3e-6}\,\tol$ & $<10^{-4}$ \\
 Z20.1 & \code{flatten} distance over \code{chordTol} & 1 & 0.9993 & 1.00 \\
 Z20.9 & \code{simplify} of a region, band over $\mathit{tol} + 4\tol$ & 1 & 0.664 & 0.66 \\
 G16.3 & Smallest $\abs{\area} / (\tol \cdot \mathrm{length})$ of a forced \code{Fallback} (\tname{t_fallback}) &
@@ -716,7 +716,7 @@ kissing circles through a stored point and on closed pencils; P7 (G15); P27 and 
 G12 at the widths $1.9\tol$ and $1.95\tol$. Its tree check computes the boxes of the loops itself, not from the stored
 boxes. \tname{d_region} compares memberships, areas, ring and hole counts and the nesting with Clipper2
 \code{PolyTreeD}. \tname{t_region_cost} measures \code{node} (R1, budget 30~ms) and \code{makeRegion} (R2,
-budget 100~ms) on \textit{bird1}: 34.5 and 57.4~ms (Intel Xeon W-2255, where R1 is over its budget). Table~\ref{tab:ch07-mr-results} gives the measured results and
+budget 100~ms) on \textit{bird1}: 34.4 and 54.3~ms (Intel Xeon W-2255, where R1 is over its budget). Table~\ref{tab:ch07-mr-results} gives the measured results and
 section~\ref{sec:ch09-tests6} what each test measures.
 
 \subsection{Booleans}\label{sec:ch11-boolean}
@@ -1286,19 +1286,20 @@ of each platform.
 \toprule
 Platform & Long tests & F8 parts & Wall time \\
 \midrule
-Linux x86-64, glibc, GCC~15.3 (Intel Xeon W-2255, \code{-j20}) & 230 & 161 & \num{26704}\,s \\
-Linux x86-64, glibc, GCC~11.4 (Intel Xeon E5-2690~v2, \code{-j20}) & 123 & 76 & \num{9762}\,s \\
-Alpine Linux x86-64, musl, GCC~13.2 (AMD EPYC 4124P, \code{-j8}) & 88 & 58 & \num{11007}\,s \\
-macOS ARM64, Apple Clang~21 (Apple M4, \code{-j10}) & 125 & 89 & \num{13917}\,s \\
-Linux ARM64, glibc, GCC~13.3 (NVIDIA Jetson Orin Nano, \code{-j4}) & 16 & 16 & \num{7033}\,s \\
+Linux x86-64, glibc, GCC~15.3 (Intel Xeon W-2255, \code{-j20}) & 176 & 130 & \num{13445}\,s \\
+Linux x86-64, glibc, GCC~11.4 (Intel Xeon E5-2690~v2, \code{-j20}) & 130 & 101 & \num{12813}\,s \\
+Alpine Linux x86-64, musl, GCC~13.2 (AMD EPYC 4124P, \code{-j8}) & 87 & 53 & \num{18684}\,s \\
+macOS ARM64, Apple Clang~21 (Apple M4, \code{-j10}) & 163 & 97 & \num{15338}\,s \\
+Linux ARM64, glibc, GCC~13.3 (NVIDIA Jetson Orin Nano, \code{-j4}) & 26 & 19 & \num{10675}\,s \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-Some times, each run beside other tests: the longest is a part of \tname{t_label_long}, \num{9412}~s on the Xeon
-W-2255; a part of \tname{t_moves_long} takes \num{8835}~s on the Apple M4; a pencil part of \tname{t_noding_long} up
-to \num{5498}~s on the M4, and \tname{t_noding_long} itself \num{3451}~s there; a part of \tname{p_boolean_long} up
-to \num{2822}~s on the M4; a part of \tname{t_noding_long_f8} 791 to \num{2277}~s. A long test has a timeout of 2 to
+Some times, each run beside other tests: the longest is a part of \tname{t_moves_long}, \num{9156}~s on the Apple
+M4; a part of \tname{t_label_long} takes \num{7568}~s on the AMD EPYC 4124P; a pencil part of \tname{t_noding_long}
+up to \num{7540}~s on the EPYC, and \tname{t_noding_long} itself \num{4783}~s there; a part of
+\tname{p_boolean_long} up to \num{3408}~s on the Xeon E5-2690~v2; a part of \tname{t_noding_long_f8} 810 to
+\num{2180}~s. A long test has a timeout of 2 to
 48 hours.
 
 \section{Independent Checks}\label{sec:ch11-independent}

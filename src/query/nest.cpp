@@ -50,6 +50,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <utility>
 #include <vector>
@@ -81,12 +82,15 @@ struct Loops {
     std::vector<Piece>            piece;
     std::vector<detail::Curve>    curve;          // one per piece
     std::vector<std::size_t>      firstPiece;     // per loop, and one past the last
-    std::vector<detail::BoxTree>  pieceTree;      // per loop; item k is piece firstPiece + k
+    std::vector<detail::BoxTree>  pieceTree;      // per loop where its pieces are not its segments
+    std::vector<const detail::BoxTree*> treeOf;   // per loop: the tree of its pieces, item k is
+                                                  // piece firstPiece + k
     std::vector<detail::SegTable> seg;            // per loop: its segments, for distances and windings
     Paths                         loops;          // closed copies of the paths given
 };
 
-void addPiece(Loops& L, std::int32_t loop, Point a, Point b, double bulge)
+// box: queryBox of the piece where it is known (the segment table's box of the same segment).
+void addPiece(Loops& L, std::int32_t loop, Point a, Point b, double bulge, const Box* box = nullptr)
 {
     Piece p;
     p.a = a;
@@ -95,48 +99,72 @@ void addPiece(Loops& L, std::int32_t loop, Point a, Point b, double bulge)
     p.length = detail::segLength(a, b, bulge);
     p.loop = loop;
     p.index = static_cast<std::int32_t>(L.piece.size());
-    detail::QuerySeg q;
-    q.a = a;
-    q.b = b;
-    q.bulge = bulge;
-    p.box = detail::queryBox(q);
+    if (box != nullptr) {
+        p.box = *box;
+    } else {
+        detail::QuerySeg q;
+        q.a = a;
+        q.b = b;
+        q.bulge = bulge;
+        p.box = detail::queryBox(q);
+    }
     L.piece.push_back(p);
     L.curve.push_back(detail::makeCurve(a, b, bulge));
 }
 
+// The pieces, the segment table and the tree of the pieces of every loop. A loop whose pieces
+// are its segments one for one (no segment of no length, no arc over half a turn) has the boxes
+// of its segment table (queryBox of the same segment) and so the same tree: that one is used.
 void build(Loops& L)
 {
     const std::size_t n = L.loops.size();
+    L.pieceTree.resize(n);
+    L.seg.resize(n);
+    L.treeOf.assign(n, nullptr);
+    std::vector<Box> boxes;
     for (std::size_t i = 0; i < n; ++i) {
-        L.firstPiece.push_back(L.piece.size());
         const Path& path = L.loops[i];
+        detail::SegTable& table = L.seg[i];
+        table.seg.clear();
+        table.box.clear();
+        detail::collectSegments(path, 0, table.seg);      // as table.build(Paths(1, path))
+        table.box.reserve(table.seg.size());
+        for (const detail::QuerySeg& q : table.seg)
+            table.box.push_back(detail::queryBox(q));
+        table.tree.build(table.box);
+
+        L.firstPiece.push_back(L.piece.size());
         const std::size_t count = detail::segCount(path);
+        const bool tableBoxes = count == table.seg.size();   // table.seg[s] is segment s
+        bool oneForOne = tableBoxes;
+        const std::int32_t loop = static_cast<std::int32_t>(i);
         for (std::size_t s = 0; s < count; ++s) {
             const detail::Seg g = detail::segOf(path, s);
-            if (detail::same(g.a, g.b))
+            if (detail::same(g.a, g.b)) {
+                oneForOne = false;
                 continue;
-            const std::int32_t loop = static_cast<std::int32_t>(i);
+            }
             if (std::fabs(g.bulge) <= 1.0) {
-                addPiece(L, loop, g.a, g.b, g.bulge);
+                addPiece(L, loop, g.a, g.b, g.bulge, tableBoxes ? &table.box[s] : nullptr);
             } else {
+                oneForOne = false;
                 const Point apex = detail::arcApex(g.a, g.b, g.bulge);
                 const double half = detail::halfBulge(g.bulge);
                 addPiece(L, loop, g.a, apex, half);
                 addPiece(L, loop, apex, g.b, half);
             }
         }
+        if (oneForOne) {
+            L.treeOf[i] = &table.tree;
+        } else {
+            boxes.clear();
+            for (std::size_t k = L.firstPiece[i]; k < L.piece.size(); ++k)
+                boxes.push_back(L.piece[k].box);
+            L.pieceTree[i].build(boxes);
+            L.treeOf[i] = &L.pieceTree[i];
+        }
     }
     L.firstPiece.push_back(L.piece.size());
-    L.pieceTree.resize(n);
-    L.seg.resize(n);
-    std::vector<Box> boxes;
-    for (std::size_t i = 0; i < n; ++i) {
-        boxes.clear();
-        for (std::size_t k = L.firstPiece[i]; k < L.firstPiece[i + 1]; ++k)
-            boxes.push_back(L.piece[k].box);
-        L.pieceTree[i].build(boxes);
-        L.seg[i].build(Paths(1, L.loops[i]));
-    }
 }
 
 // Is w farther than tol from loop j?
@@ -206,7 +234,7 @@ Relation relate(const Loops& L, std::int32_t i, std::int32_t j, double tol)
         const Piece& A = L.piece[k];
         const detail::ContactPiece ca = contactPiece(L, A);
         std::vector<double>& cut = cuts[k - lo];
-        L.pieceTree[uj].overlaps(detail::BoxTree::grown(A.box, tol), [&](std::int32_t item) {
+        L.treeOf[uj]->overlaps(detail::BoxTree::grown(A.box, tol), [&](std::int32_t item) {
             const Piece& B = L.piece[base + static_cast<std::size_t>(item)];
             const detail::ContactResult res = detail::contacts(ca, contactPiece(L, B), tol);
             for (int c = 0; c < res.count; ++c)
@@ -383,6 +411,35 @@ Box boundsOf(const Paths& paths)
     return box;
 }
 
+// Bounds lo <= |area| <= hi of a loop of lines from the area in doubles, with room for the
+// rounding of the exact area to 53 bits: where lo of one loop is above hi of another, their
+// Sizes compare the same way. False for a loop with an arc, under three vertices, or terms
+// outside [2^-900, 2^900] (NaN and infinities included): its Size is needed.
+bool areaBounds(const Path& loop, double& lo, double& hi)
+{
+    const std::size_t n = loop.v.size();
+    if (n < 3)
+        return false;
+    double sum = 0.0, mag = 0.0;
+    for (std::size_t k = 0; k < n; ++k) {
+        if (loop.v[k].bulge != 0.0)
+            return false;
+        const Point p = loop.v[k].p, q = loop.v[k + 1 == n ? 0 : k + 1].p;
+        const double u = p.x * q.y, w = q.x * p.y;
+        sum += u - w;
+        mag += std::fabs(u) + std::fabs(w);
+    }
+    if (!(mag >= 0x1p-900 && mag <= 0x1p+900))
+        return false;
+    // The error of the sum is at most (n + 2) 2^-53 mag (each product, difference and addition
+    // rounded once); twice that is taken, then 2^-50 relative on each side.
+    const double a = 0.5 * std::fabs(sum);
+    const double err = 0.5 * mag * static_cast<double>(n + 4) * 0x1p-52;
+    lo = (a - err) * (1.0 - 0x1p-50);
+    hi = (a + err) * (1.0 + 0x1p-50);
+    return true;
+}
+
 bool larger(const Size& a, const Size& b)
 {
     if (a.m == 0.0 || b.m == 0.0)
@@ -455,17 +512,35 @@ Nesting nestLoops(const Paths& closedPaths, double tol)
         tol = floorTol;
 
     // The order: |area|, largest first; ties by index. Each loop on its own scale.
+    // Each Size (an exact area) is found only where the bounds of the areas in doubles do not
+    // decide a comparison: the order is the same.
     std::vector<Size> size(n);
+    std::vector<std::uint8_t> sized(n, 0), bounded(n, 0);
+    std::vector<double> lo(n, 0.0), hi(n, 0.0);
     std::vector<Box> box(n);
     for (std::size_t i = 0; i < n; ++i) {
         box[i] = detail::pathBounds(L.loops[i]);
-        size[i] = box[i].empty() ? Size() : sizeOf(L.loops[i], box[i]);
+        bounded[i] = !box[i].empty() && areaBounds(L.loops[i], lo[i], hi[i]) ? 1 : 0;
     }
+    auto sizeAt = [&](std::size_t i) -> const Size& {
+        if (!sized[i]) {
+            size[i] = box[i].empty() ? Size() : sizeOf(L.loops[i], box[i]);
+            sized[i] = 1;
+        }
+        return size[i];
+    };
     std::vector<int> order(n);
     for (std::size_t i = 0; i < n; ++i)
         order[i] = static_cast<int>(i);
     std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-        return larger(size[static_cast<std::size_t>(a)], size[static_cast<std::size_t>(b)]);
+        const std::size_t ua = static_cast<std::size_t>(a), ub = static_cast<std::size_t>(b);
+        if (bounded[ua] && bounded[ub]) {
+            if (lo[ua] > hi[ub])
+                return true;
+            if (lo[ub] > hi[ua])
+                return false;
+        }
+        return larger(sizeAt(ua), sizeAt(ub));
     });
     std::vector<int> rank(n);
     for (std::size_t k = 0; k < n; ++k)

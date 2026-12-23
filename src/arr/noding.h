@@ -409,6 +409,10 @@ void setNodingMoveCheckForTest(bool enabled);
 // inside its region; each is then counted in NodingStats::moveDefects, and node() fails with
 // Status::InvalidInput. 0 turns it off.
 void setNodingMoveDefectForTest(int which);
+// Whether a test switch that changes the arrangement is on: the weights or the moves off, or a
+// move defect to come (setNodingWeightsForTest, setNodingMovesForTest, setNodingMoveDefectForTest).
+bool nodingTestHooksOn();
+bool nodingMoveHooksOn();
 
 } // namespace detail
 } // namespace camclip

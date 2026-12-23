@@ -3,6 +3,27 @@
 All notable changes to CamClip are listed here. Versions follow
 [Semantic Versioning](https://semver.org/).
 
+## 1.4.1
+
+Faster offsets of dense drawings and a cheaper nesting check, with the same results, bit for
+bit.
+
+### Speed
+
+- An offset puts each clean stretch of its raw curve into the arrangement as one chord (long
+  elements that turn little, with nothing else near them) and writes the stretch's own elements
+  back at extraction. The attempt with chords is kept only where nothing irregular happens in it;
+  otherwise the offset is made again without them. The results are the same, bit for bit (test
+  `t_offset` O25). On bird1 at 3 mm, chords stand for about 60% of the raw elements, and an
+  offset takes 106 to 119 ms instead of 152 to 166 ms on one core of an Intel Xeon W-2255;
+  `makeRegion` of bird1 with an outside and an inside 3 mm offset takes 286 ms instead of 386 ms
+  (`bench 3 0 targets`), within the requirement of 300 ms.
+- The nesting check of every region operation's output (C5) reuses the segment table's tree for
+  a loop whose pieces are its segments, and computes the exact areas that order the loops only
+  where bounds in doubles do not decide the order. The results are the same, bit for bit. On one
+  core of an Intel Xeon W-2255 the check of bird1 and its 3 mm offsets takes 17.7 ms instead of
+  24.6 ms.
+
 ## 1.4.0
 
 An experimental header for the faces of a loose sketch, with trim and extend; faster noding,
